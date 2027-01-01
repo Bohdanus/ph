@@ -14,13 +14,13 @@ import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from '
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import { retireCanvas } from './retire-canvas.ts';
 import { retireScratch } from './retire-scratch.ts';
-import { resizeBackingPeakBytes, resizeHeightFirst, type BackingSize } from './backing-resize.ts';
+import { resizeBackingPeakBytes, type BackingSize } from './backing-resize.ts';
 import {
   CanvasFilterUnsupportedError,
   FilterArgumentUnrenderableError,
   requireCanvasFilter,
 } from '../util/canvas-filter.ts';
-import { clearCanvasBackingStore, resizeCanvas } from '../util/canvas.ts';
+import { clearCanvasBackingStore, resizeCanvas, writeBackingSize } from '../util/canvas.ts';
 import {
   drawEvaluatedPresentation,
   evaluatePresentationForDraw,
@@ -604,6 +604,10 @@ function snapshotVisibleCanvas(canvas: HTMLCanvasElement, backingSize: Size): Sn
       context = fallback.getContext('2d') as CanvasRenderingContext2D | null;
     }
     if (!context) return null;
+    // A copy that did not take the size asked of it could never put the old backing back: no paint is begun on top of it.
+    if (snapshot.width !== backingSize.width || snapshot.height !== backingSize.height) {
+      throw new Error('The private copy did not take the size of the backing it keeps');
+    }
     // Copy backing pixels 1:1 without changing the source canvas transform.
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.drawImage(canvas, 0, 0);
@@ -648,23 +652,42 @@ function restoreVisibleCanvas(
     if (!snapshot) return false;
     const context = canvas.getContext('2d');
     if (!context) return false;
-    // Check the source and destination before resizing, which clears the visible canvas. The order is resizeCanvas's own: a
-    // crop or a rotation that changes the aspect must not go back through a backing larger than both ends.
-    if (resizeHeightFirst({ width: canvas.width, height: canvas.height }, backingSize)) {
-      canvas.height = backingSize.height;
-      canvas.width = backingSize.width;
-    } else {
-      canvas.width = backingSize.width;
-      canvas.height = backingSize.height;
+    // Checked before resizing clears the visible canvas: a copy that is not the backing it is put back into is never blitted.
+    if (snapshot.width !== backingSize.width || snapshot.height !== backingSize.height) {
+      throw new Error('The private copy is not the size of the backing it is put back into');
+    }
+    // resizeCanvas's own primitive, so a crop or a rotation never goes back through a backing larger than both ends, and a
+    // height that did not shrink stops the restore before the width grows. What the canvas took is read back: a setter that
+    // was ignored is a failed restore, not a restored one.
+    writeBackingSize(canvas, backingSize.width, backingSize.height, true);
+    if (canvas.width !== backingSize.width || canvas.height !== backingSize.height) {
+      throw new Error('The canvas did not take the backing it is put back into');
     }
     if (backingScale !== 1) {
       canvas.setAttribute('data-hidpi-ratio', String(backingScale));
     } else {
       canvas.removeAttribute('data-hidpi-ratio');
     }
+    const expectedRatio = backingScale !== 1 ? String(backingScale) : null;
+    if (canvas.getAttribute('data-hidpi-ratio') !== expectedRatio) {
+      throw new Error('The canvas did not keep the ratio it is put back to');
+    }
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.drawImage(snapshot, 0, 0);
     context.setTransform(backingScale, 0, 0, backingScale, 0, 0);
+    if (typeof context.getTransform === 'function') {
+      const transform = context.getTransform();
+      // A browser may keep the matrix in single precision: a ratio such as 1.1 reads back a hair off, and is still the ratio.
+      const near = (value: number, wanted: number) => Math.abs(value - wanted) <= 1e-5 * Math.max(1, Math.abs(wanted));
+      if (
+        !near(transform.a, backingScale) ||
+        !near(transform.d, backingScale) ||
+        !near(transform.b, 0) ||
+        !near(transform.c, 0)
+      ) {
+        throw new Error('The context did not keep the transform it is put back to');
+      }
+    }
     return true;
   } catch (error) {
     console.error('Unable to restore runtime layer presentation', error);
@@ -713,22 +736,48 @@ export type PaintRestore =
   | 'superseded-partial'
   | 'superseded-unknown';
 
+/** What is left to an owner of a paint that reached the target: the held copy, and the way to put the old presentation back. */
+type PaintRollback = Readonly<{
+  readonly target: HTMLCanvasElement;
+  /** Whether the private copy is still held. */
+  readonly held: boolean;
+  /** Puts the previous presentation back from the held copy; see `PaintRestore`. Never throws. */
+  restore(): PaintRestore;
+}>;
+
 /**
  * A paint the target shows but its owner has not yet accepted. It holds the ONE private copy the renderer made of the previous
  * presentation, so that the owner can put the old pixels back without drawing or copying anything again, and gives that copy up
  * only when the paint stays or the old pixels are back.
  */
-export type PreparedPaint = Readonly<{
-  readonly target: HTMLCanvasElement;
-  /** Every visible layer was drawn. Known without telemetry; a partial paint is never an accepted presentation. */
-  readonly complete: boolean;
-  /** Whether the private copy is still held. */
-  readonly held: boolean;
-  /** The paint stays: gives the copy back. True when it is empty, false when it stays owed to the page. Never throws. */
-  accept(): boolean;
-  /** Puts the previous presentation back from the held copy; see `PaintRestore`. Never throws. */
-  restore(): PaintRestore;
-}>;
+export type PreparedPaint = PaintRollback &
+  Readonly<{
+    kind: 'prepared';
+    /** Every visible layer was drawn. Known without telemetry; a partial paint is never an accepted presentation. */
+    readonly complete: boolean;
+    /** The paint stays: gives the copy back. True when it is empty, false when it stays owed to the page. Never throws. */
+    accept(): boolean;
+  }>;
+
+/**
+ * A paint that failed AFTER it began to write the target and whose own putting back failed too: the target is cleared or
+ * partial and its old paint mark is forgotten. The one private copy is still held, so that the owner under which the paint was
+ * made puts the old pixels back with `restore()` (asked again while it says 'kept') or, for a caller that repaints anyway, gives
+ * the copy up with `abandon()`. There is nothing to accept.
+ */
+export type FailedPaint = PaintRollback &
+  Readonly<{
+    kind: 'failed';
+    /** Gives the copy back without putting anything back. True when it is empty, false when it stays owed to the page. */
+    abandon(): boolean;
+  }>;
+
+/**
+ * What a paint attempt leaves. Null: nothing was painted, or whatever was painted has been put back exactly, and every surface
+ * the attempt made is given back. A receipt: the paint stands, pending the owner's verdict. A failed paint: see `FailedPaint`;
+ * null never means "failed after writing".
+ */
+export type PaintPreparationResult = PreparedPaint | FailedPaint | null;
 
 const backingOf = (size: Size, scale: number): BackingSize => ({
   width: Math.round(size.width * scale),
@@ -762,6 +811,8 @@ function showPaint(canvas: HTMLCanvasElement, id: ShownPaint | undefined): void 
   else paintShown.set(canvas, id);
 }
 
+type PaintHold = PaintRollback & { giveBack(): boolean };
+
 function holdPaint(
   canvas: HTMLCanvasElement,
   snapshot: SnapshotSurface,
@@ -769,19 +820,17 @@ function holdPaint(
   previousBackingScale: number,
   previousPaint: ReturnType<typeof paintedDocument>,
   stillCurrent: (() => boolean) | undefined,
-  complete: boolean,
   mine: ShownPaint,
   shownBefore: ShownPaint | undefined
-): PreparedPaint {
+): PaintHold {
   let held: SnapshotSurface | null = snapshot;
   let given: boolean | null = null;
   return {
     target: canvas,
-    complete,
     get held() {
       return held !== null;
     },
-    accept() {
+    giveBack() {
       // Asked again, it says what it said: a copy that would not empty is owed to the page, not emptied by asking twice.
       if (given !== null) return given;
       const surface = held;
@@ -817,6 +866,27 @@ function holdPaint(
   };
 }
 
+const receiptOf = (hold: PaintHold, complete: boolean): PreparedPaint => ({
+  kind: 'prepared',
+  target: hold.target,
+  complete,
+  get held() {
+    return hold.held;
+  },
+  accept: () => hold.giveBack(),
+  restore: () => hold.restore(),
+});
+
+const failureOf = (hold: PaintHold): FailedPaint => ({
+  kind: 'failed',
+  target: hold.target,
+  get held() {
+    return hold.held;
+  },
+  abandon: () => hold.giveBack(),
+  restore: () => hold.restore(),
+});
+
 function prepareLayersPaintAttempt(
   canvas: HTMLCanvasElement,
   layers: readonly Layer[],
@@ -827,7 +897,7 @@ function prepareLayersPaintAttempt(
   purpose: 'display' | 'export',
   telemetry: MutableLayerRenderTelemetry | null,
   preparation: PaintPreparation
-): PreparedPaint | null {
+): PaintPreparationResult {
   const size = documentFrameSize(documentFrame);
   if (telemetry) {
     telemetry.documentWidth = size.width;
@@ -979,7 +1049,22 @@ function prepareLayersPaintAttempt(
           showPaint(canvas, shownBefore);
         }
         if (telemetry) telemetry.outcome = restored ? 'target-context-missing-restored' : 'restore-failed';
-        return null;
+        if (restored || !snapshot) return null;
+        // The target is cleared and could not be put back: the only copy stays with the owner, not retired below.
+        const failure = failureOf(
+          holdPaint(
+            canvas,
+            snapshot,
+            previousSize,
+            previousBackingScale,
+            previousPaint,
+            preparation.stillCurrent,
+            mine,
+            shownBefore
+          )
+        );
+        snapshot = null;
+        return failure;
       }
       clearCanvasBackingStore(context);
       // Staging already contains device pixels. Reset the target transform so the blit copies them
@@ -991,16 +1076,18 @@ function prepareLayersPaintAttempt(
       }
       mine.complete = skippedLayers === 0;
       // The private copy now belongs to the receipt; the staging surface is still given back below, on its own.
-      const receipt = holdPaint(
-        canvas,
-        snapshot,
-        previousSize,
-        previousBackingScale,
-        previousPaint,
-        preparation.stillCurrent,
-        skippedLayers === 0,
-        mine,
-        shownBefore
+      const receipt = receiptOf(
+        holdPaint(
+          canvas,
+          snapshot,
+          previousSize,
+          previousBackingScale,
+          previousPaint,
+          preparation.stillCurrent,
+          mine,
+          shownBefore
+        ),
+        skippedLayers === 0
       );
       snapshot = null;
       return receipt;
@@ -1012,6 +1099,24 @@ function prepareLayersPaintAttempt(
           showPaint(canvas, shownBefore);
         }
         if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
+        if (!restored && snapshot) {
+          console.error('Unable to publish runtime layer presentation', error);
+          // The target is cleared or partial and could not be put back: the only copy stays with the owner, not retired below.
+          const failure = failureOf(
+            holdPaint(
+              canvas,
+              snapshot,
+              previousSize,
+              previousBackingScale,
+              previousPaint,
+              preparation.stillCurrent,
+              mine,
+              shownBefore
+            )
+          );
+          snapshot = null;
+          return failure;
+        }
       } else if (telemetry) {
         telemetry.outcome = targetPhase === 'snapshot' ? 'snapshot-failed' : 'target-context-missing';
       }
@@ -1047,6 +1152,11 @@ function drawLayersToCanvasAttempt(
     {}
   );
   if (!prepared) return false;
+  if (prepared.kind === 'failed') {
+    // The ordinary draw has no owner to hand a failed paint to: the copy is given back as it always was, and the next draw repaints.
+    prepared.abandon();
+    return false;
+  }
   // The ordinary draw has no later owner to ask: what it painted stays, and giving the copy back cannot change that.
   prepared.accept();
   return true;
@@ -1055,7 +1165,9 @@ function drawLayersToCanvasAttempt(
 /**
  * Paints like `drawLayersToCanvas` but keeps the one private copy of the previous presentation in the returned receipt instead of
  * giving it back, so an owner that judges the paint afterwards (the History switch) can accept it or put the old pixels back
- * without drawing again. Null when nothing was painted: the target is then as it was. Dormant: no production caller yet.
+ * without drawing again. Null when nothing was painted or what was painted has been put back exactly, a `FailedPaint` (never null)
+ * when the paint failed after it began to write the target and could not put the old presentation back. Dormant: no production
+ * caller yet.
  */
 export function prepareLayersPaint(
   canvas: HTMLCanvasElement,
@@ -1065,7 +1177,7 @@ export function prepareLayersPaint(
   backingScale: number,
   requireVisibleLayerBitmaps: boolean,
   preparation: PaintPreparation = {}
-): PreparedPaint | null {
+): PaintPreparationResult {
   if (typeof document === 'undefined') return null;
   return prepareLayersPaintAttempt(
     canvas,

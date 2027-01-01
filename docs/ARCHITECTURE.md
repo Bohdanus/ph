@@ -320,7 +320,13 @@ allocates nothing, a failed restore keeps the copy for another ask, and a receip
 another paint has replaced its own. Every answer other than `'restored'` and `'kept'` wrote nothing and
 says why (`'given-back'`, `'not-current'`, or `'superseded-complete'`/`-partial`/`-unknown` for what the
 target shows instead), so an owner can tell a later paint that drew every layer from a target nobody can
-vouch for; whether that later paint was also accepted is the owner's to know. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
+vouch for; whether that later paint was also accepted is the owner's to know. Putting back is verified, not
+assumed: the backing is written by the one primitive `resizeCanvas()` uses (`writeBackingSize()`, which putting back asks to
+write both axes even at the size the canvas holds, because a write is what clears a partial paint), the size and ratio the canvas
+took are read back, and the copy must be exactly the backing it goes back into, or the answer is `'kept'` and the copy stays. A
+null result never means "failed after writing": a paint that failed after it began to write the target and could not put the old
+presentation back returns a `FailedPaint` that holds the one copy, with no `accept()`, for the owner that made the paint to
+`restore()` (again while it says `'kept'`), or `abandon()` for a caller that repaints anyway, which is what the ordinary draw does. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
 layer left out for a filter the browser cannot apply refuses it before the target is touched, and a best-effort
 paint's receipt says it is not `complete`. A copy that will not
 empty stays owed to the page as an exact receipt. The caller may state what the paint and its
