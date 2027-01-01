@@ -163,6 +163,19 @@ describe('Color Replacement, Discontinuous, planned over the brush', () => {
     ],
     ['with no smoothness', { points: [{ x: 70, y: 50 }], smoothness: 0 }],
     ['wholly outside the raster', { points: [{ x: 400, y: -300 }] }],
+    ['with a brush size that is not a number', { lineWidth: Number.NaN }],
+    ['with an endless brush size', { lineWidth: Number.POSITIVE_INFINITY }],
+    [
+      'with a point whose y is not a number',
+      {
+        points: [
+          { x: 10, y: 10 },
+          { x: 12, y: Number.NaN },
+        ],
+      },
+    ],
+    ['with a missing first point', { points: [null, { x: 5, y: 5 }] as unknown as ColorReplacementToolArgs['points'] }],
+    ['with a hole before its point', { points: Object.assign(new Array(2), { 1: { x: 5, y: 5 } }) }],
   ])('matches the whole-raster plan %s', (label, overrides) => {
     const size = { width: 120, height: 90 };
 
@@ -182,6 +195,24 @@ describe('Color Replacement, Discontinuous, planned over the brush', () => {
 
     expect(expectSameAsWholePlan(pixels, size, odd, 'not a number').windowed).toBe(false);
     expect(expectSameAsWholePlan(pixels, size, wide, 'wide brush').windowed).toBe(false);
+  });
+
+  it('takes a window of up to half the raster', () => {
+    const size = { width: 40, height: 30 };
+    const pixels = speckled(size, seeded(13));
+    const spanning = (x: number) =>
+      args({
+        lineWidth: 2,
+        smoothness: 0,
+        points: [
+          { x: 5, y: 4 },
+          { x, y: 24 },
+        ],
+      });
+
+    // 24 x 25 is exactly half of the 1200 pixels, and 25 x 25 is more.
+    expect(expectSameAsWholePlan(pixels, size, spanning(24), 'half').windowed).toBe(true);
+    expect(expectSameAsWholePlan(pixels, size, spanning(25), 'over half').windowed).toBe(false);
   });
 
   it('plans Contiguous over the whole raster', () => {
@@ -235,8 +266,8 @@ describe('Color Replacement, Discontinuous, planned over the brush', () => {
     });
 
     expect(changed).toBeGreaterThan(0);
-    // The brush is 40 px across, plus 2 px of Smoothness on each side.
-    expect(Math.max(...lengths)).toBeLessThan(60 * 60);
+    // The brush is 41 px across, plus 2 px of Smoothness on each side.
+    expect(Math.max(...lengths)).toBe(45 * 45);
   });
 
   it('gives the processor the same pixels as the whole-raster plan', () => {
@@ -271,6 +302,6 @@ describe('Color Replacement, Discontinuous, planned over the brush', () => {
     }, ['Float32Array']);
 
     expect(firstDifferingByte(output!, pixels)).not.toBe(-1);
-    expect(Math.max(...lengths)).toBeLessThan(30 * 30);
+    expect(Math.max(...lengths)).toBe(17 * 17);
   });
 });

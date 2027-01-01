@@ -406,18 +406,18 @@ const strokeCoverageWithin = (
  */
 const brushWindow = (width: number, height: number, points: Point[], lineWidth: number, halo: number): PlanWindow => {
   const whole = { x: 0, y: 0, width, height };
-  if (!points.every((point) => Number.isFinite(point.x) && Number.isFinite(point.y))) return whole;
-
   const reach = strokeRadius(lineWidth);
   let minX = Infinity;
   let minY = Infinity;
   let maxX = -Infinity;
   let maxY = -Infinity;
-  for (const { x, y } of points) {
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x);
-    maxY = Math.max(maxY, y);
+  // `for...of` also visits the holes of a sparse list.
+  for (const point of points) {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return whole;
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x);
+    maxY = Math.max(maxY, point.y);
   }
 
   const left = Math.max(0, Math.floor(minX - reach) - halo);
