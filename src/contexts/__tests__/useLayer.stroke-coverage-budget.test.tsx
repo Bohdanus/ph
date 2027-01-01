@@ -271,7 +271,7 @@ describe('one-dab coverage scratch and readback', () => {
     const first = made.length;
     const report = vi.spyOn(console, 'error').mockImplementation(() => {});
     const readback = vi.spyOn(PixelContext.prototype, 'getImageData');
-    // Enough for the dab square alone, much less than today's frame-wide Float32 plane.
+    // Less than the coverage of the dab's own square, which is all the tool allocates (PEWORK-2102).
     const meter = measureArrays(brush.size ** 2 * Float32Array.BYTES_PER_ELEMENT);
     try {
       await act(async () => {
@@ -284,7 +284,8 @@ describe('one-dab coverage scratch and readback', () => {
     }
 
     expect(report).toHaveBeenCalledWith(meter.budgetFailure);
-    expect(meter.refused).toEqual([area * Float32Array.BYTES_PER_ELEMENT]);
+    // The pixels from `dab - size / 2` to `dab + size / 2`, both ends included.
+    expect(meter.refused).toEqual([(brush.size + 1) ** 2 * Float32Array.BYTES_PER_ELEMENT]);
     expect(meter.floats).toEqual([]);
     expect(meter.bytes).toEqual([]);
     expect(readback).not.toHaveBeenCalled();
