@@ -3,7 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { SmudgeToolArea } from '../SmudgeToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { SmudgeToolArgs } from '../../../tools/smudge.ts';
-import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import { estimateSmudgeSeconds, estimateSmudgeStrokeWork } from '../../../tools/smudgePickup.ts';
 
 const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
@@ -875,6 +875,101 @@ describe('SmudgeToolArea', () => {
     expect(updateLayerByToolMock).toHaveBeenCalledTimes(2);
   });
 
+  describe('0% Strength', () => {
+    const at = (clientX: number, altKey = false) => ({ button: 0, pointerId: 1, clientX, clientY: 20, altKey });
+    const area = () => <SmudgeToolArea className="test-smudge-area" overlayCtxRef={{ current: null }} />;
+    const setStrength = (view: ReturnType<typeof renderArea>['view'], strength: number) => {
+      toolState.toolArgs = { ...toolState.toolArgs!, strength };
+      view.rerender(area());
+    };
+    const variants = [false, true].flatMap((fingerPainting) =>
+      [false, true].flatMap((sampleAllLayers) =>
+        [false, true].map((altKey) => ({ fingerPainting, sampleAllLayers, altKey }))
+      )
+    );
+    const expectNothingStarted = () => {
+      expect(pointerState.activePointer).toBeNull();
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(tempUpdateLayerMock).not.toHaveBeenCalled();
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+      expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+      expect(createLayerFromToolMock).not.toHaveBeenCalled();
+    };
+
+    it.each(variants)(
+      'starts nothing for a drag or a click (Finger Painting $fingerPainting, Sample All $sampleAllLayers, Alt $altKey)',
+      ({ fingerPainting, sampleAllLayers, altKey }) => {
+        toolState.toolArgs = { ...smudgeArgs(), strength: 0, fingerPainting, sampleAllLayers };
+        const { toolArea } = renderArea();
+
+        fireEvent.pointerDown(toolArea, at(20, altKey));
+        expectNothingStarted();
+        fireEvent.pointerMove(toolArea, at(100, altKey));
+        fireEvent.pointerUp(toolArea, at(100, altKey));
+        fireEvent.pointerDown(toolArea, at(50, altKey));
+        fireEvent.pointerUp(toolArea, at(50, altKey));
+
+        expectNothingStarted();
+        expect(screen.queryByRole('dialog')).toBeNull();
+        expect(toolArea.className).toContain('cursor-crosshair');
+      }
+    );
+
+    it.each([1, 100])('still previews and commits a %i%% stroke', (strength) => {
+      toolState.toolArgs = { ...smudgeArgs(), strength };
+      const { toolArea } = renderArea();
+
+      stroke(toolArea, [20, 20], [100, 20]);
+
+      expect(previewCalls().map((call) => call.toolArgs.strength)).toEqual([strength]);
+      expect(commitCalls().map((call) => call.toolArgs.strength)).toEqual([strength]);
+    });
+
+    it('keeps the latched strength of a running stroke, commits it once, and refuses the next press', () => {
+      const { toolArea, view } = renderArea();
+
+      fireEvent.pointerDown(toolArea, at(20));
+      setStrength(view, 0);
+      fireEvent.pointerMove(toolArea, at(60));
+      fireEvent.pointerUp(toolArea, at(100));
+
+      expect(previewCalls().map((call) => call.toolArgs.strength)).toEqual([60]);
+      expect(commitCalls().map((call) => call.toolArgs.strength)).toEqual([60]);
+      expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+
+      stroke(toolArea, [30, 30], [60, 30]);
+
+      expect(tempUpdateLayerMock).toHaveBeenCalledTimes(1);
+      expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      { fingerPainting: false, altKey: false, dips: false },
+      { fingerPainting: false, altKey: true, dips: true },
+      { fingerPainting: true, altKey: false, dips: true },
+      { fingerPainting: true, altKey: true, dips: false },
+    ])(
+      'leaves a refused press dead and accepts the next one (Finger Painting $fingerPainting, Alt $altKey)',
+      ({ fingerPainting, altKey, dips }) => {
+        toolState.toolArgs = { ...smudgeArgs(), strength: 0, fingerPainting };
+        const { toolArea, view } = renderArea();
+
+        fireEvent.pointerDown(toolArea, at(20, !altKey));
+        setStrength(view, 60);
+        fireEvent.pointerMove(toolArea, at(60));
+        fireEvent.pointerUp(toolArea, at(60));
+        expectNothingStarted();
+
+        fireEvent.pointerDown(toolArea, at(20, altKey));
+        fireEvent.pointerMove(toolArea, at(100));
+        fireEvent.pointerUp(toolArea, at(100));
+
+        expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+        expect(commitCalls()[0].toolArgs).toMatchObject({ strength: 60, fingerPainting: dips });
+      }
+    );
+  });
+
   describe('a huge stroke', () => {
     /**
      * Only the PLAN is computed to decide this, so a genuinely slow stroke costs nothing to make
@@ -983,6 +1078,19 @@ describe('SmudgeToolArea', () => {
 
       // A second click on the gone button, or a late repeat, cannot commit again.
       expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('Wait commits a held stroke with its own strength after the toolbar moves to 0%', async () => {
+      const { toolArea, view } = renderArea();
+      hugeStroke(toolArea);
+
+      toolState.toolArgs = { ...hugeArgs(), strength: 0 };
+      view.rerender(<SmudgeToolArea className="test-smudge-area" overlayCtxRef={{ current: null }} />);
+      fireEvent.click(screen.getByTestId('confirm-dialog-confirm-button'));
+
+      await waitFor(() => expect(updateLayerByToolMock).toHaveBeenCalledTimes(1));
+      expect(commitCalls()[0].toolArgs.strength).toBe(60);
+      expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
     });
 
     it.each([
