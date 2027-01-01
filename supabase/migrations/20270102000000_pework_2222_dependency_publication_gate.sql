@@ -81,12 +81,22 @@ create trigger publication_receipts_serialization before insert on public.public
 create trigger dependency_requirements_serialization
   before insert or update or delete or truncate on public.dependency_requirements
   for each statement execute function public.lock_publication_proof();
--- Rework after the mark stops the receipt counting, with nothing to revoke. Events of one card commit in id order,
--- so rework still uncommitted here lands above the mark too.
+-- A receipt is recorded only while its card is settled; a withdrawal at any time. Rework after the mark stops the
+-- receipt counting, with nothing to revoke.
 create function public.stamp_publication_receipt() returns trigger
 language plpgsql volatile set search_path = public, pg_temp as $$
-declare previous public.publication_receipts;
+declare
+  previous public.publication_receipts;
+  card_state text;
 begin
+  if new.status = 'published' then
+    -- FOR SHARE waits for an uncommitted state change and keeps the card settled until this row commits.
+    select w.state into card_state from public.work_items w where w.code = new.work_item_code for share;
+    if card_state is null or card_state not in ('Review', 'Ready for publication', 'Done') then
+      raise exception 'publication receipt: % is not in Review, Ready for publication or Done', new.work_item_code
+        using errcode = 'check_violation';
+    end if;
+  end if;
   new.after_event_id := coalesce((
     select max(e.id) from public.work_item_events e join public.work_items w on w.id = e.work_item_id
     where w.code = new.work_item_code), 0);

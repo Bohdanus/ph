@@ -142,6 +142,8 @@ On application, every card with a `PEWORK-` dependency is refused until each edg
      --recorded-by <agent uuid> --path scripts/lib/a.mjs
    ```
 
+A receipt is recorded only while its card is `Review`, `Ready for publication` or `Done`; in any other state the insert is refused, while a revoke row is always accepted. A statement printed before a rework and run after the card has settled again is not detected, so print it just before running it.
+
 Run the receipt statement in its own transaction. A transaction that also changes the card can deadlock with a claim of a dependent.
 
 The newest receipt of a card is its current state. **Paths are cumulative**: each receipt replaces the earlier ones, so name every path still published. One that drops a path is refused; to drop a renamed or deleted path, revoke first. A receipt counts only for the card's current attempt while the card is `Review`, `Ready for publication` or `Done`, and stops counting once the card has gone from those states back to work: record a new one after the rework is published. A replacement made without leaving those states is not seen.

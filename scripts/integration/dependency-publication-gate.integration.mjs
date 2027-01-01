@@ -123,6 +123,7 @@ async function item(code, state = 'Proposed', dependencies = [], extra = {}) {
     ]
   );
 }
+const NOT_SETTLED = { code: '23514', message: /is not in Review, Ready for publication or Done/ };
 const require_ = (dependent, dependency, paths = ['src/a.ts'], candidate = null) =>
   db.query(
     `insert into dependency_requirements(dependent_code,dependency_code,required_paths,candidate_sha,declared_by)
@@ -218,7 +219,7 @@ test('a current receipt releases a settled prerequisite and no unsettled one', a
     await item(dependency, state, [], { attempt: 1 });
     await item(dependent, 'Proposed', [dependency]);
     await require_(dependent, dependency);
-    await publish(dependency);
+    await assert.rejects(publish(dependency), NOT_SETTLED, state);
     assert.deepEqual(await blockers(dependent), [`prerequisite-unresolved:${dependency}`], state);
   }
 });
@@ -252,6 +253,7 @@ test('each defective proof is refused with its own reason', async () => {
   await expect('publication-receipt-revoked');
   await assertRefused('PEWORK-2', /publication-receipt-revoked/);
   // A receipt for another card proves nothing here.
+  await item('PEWORK-9', 'Done', [], { attempt: 2 });
   await publish('PEWORK-9', { attempt: 2, paths: ['src/a.ts', 'src/b.ts'] });
   await expect('publication-receipt-revoked');
 });
@@ -307,6 +309,8 @@ test('direct SQL cannot claim past the gate or drop the edges while claiming', a
 });
 
 test('receipts are owner-written, paired and append-only', async () => {
+  await item('PEWORK-1', 'Done');
+  await assert.rejects(publish('PEWORK-404'), NOT_SETTLED);
   await assert.rejects(publish('PEWORK-1', { client: service }), { code: '42501' });
   await assert.rejects(
     service.query("insert into dependency_requirements values ('PEWORK-2','PEWORK-1','{a}',null,$1)", [ACTOR]),
@@ -373,17 +377,36 @@ test('rework in the same attempt stops a receipt releasing until a new one is re
   assert.deepEqual(await blockers('PEWORK-2'), []);
 });
 
-test('a receipt recorded while rework is still uncommitted does not survive it', async () => {
+test('a receipt run after rework committed is refused, and the earlier one stays spent', async () => {
+  await item('PEWORK-1', 'Review');
+  await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
+  await require_('PEWORK-2', 'PEWORK-1');
+  await publish('PEWORK-1');
+  await setState('PEWORK-1', 'In progress');
+  await assert.rejects(publish('PEWORK-1'), NOT_SETTLED);
+  assert.deepEqual(await blockers('PEWORK-2'), ['prerequisite-unresolved:PEWORK-1']);
+  await setState('PEWORK-1', 'Review');
+  assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-before-rework:PEWORK-1']);
+  await assertRefused('PEWORK-2', /before-rework/);
+  // A withdrawal is accepted whatever the card is doing.
+  await setState('PEWORK-1', 'In progress');
+  await revoke('PEWORK-1');
+});
+
+test('a receipt waits for uncommitted rework and is then refused', async () => {
   await item('PEWORK-1', 'Review');
   await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
   await require_('PEWORK-2', 'PEWORK-1');
   const author = await connect();
+  const publisher = await connect();
   await author.query('begin');
   await setState('PEWORK-1', 'In progress', author);
-  await publish('PEWORK-1');
+  const recording = assert.rejects(publish('PEWORK-1', { client: publisher }), NOT_SETTLED);
+  await waitsForLock(publisher);
   await author.query('commit');
+  await recording;
   await setState('PEWORK-1', 'Review');
-  assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-before-rework:PEWORK-1']);
+  assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-missing:PEWORK-1']);
 });
 
 test('a later receipt cannot silently drop a published path', async () => {
@@ -464,10 +487,10 @@ test('a revocation waits for an in-flight claim, which keeps its lease', async (
 
 // Runs last: it removes the gate.
 test('rollback restores the deployed pickup and keeps the evidence tables', async () => {
+  await item('PEWORK-1', 'Review');
   await publish('PEWORK-1');
   await db.query(rollback);
   assert.equal(await md5(SIGNATURE), live.pickup.digest);
-  await item('PEWORK-1', 'Review');
   await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
   assert.equal((await claim('PEWORK-2')).rows[0].state, 'Claimed');
   assert.equal((await db.query('select count(*)::int as n from publication_receipts')).rows[0].n, 1);
