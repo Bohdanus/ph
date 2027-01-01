@@ -10,7 +10,7 @@ import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor, type CreatorToolParams } from '../tools/toolProcessors.ts';
 import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
-import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from './painted-document.ts';
+import { forgetPaintedDocument, presentationOf, restorePaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import { retireCanvas } from './retire-canvas.ts';
 import { retireScratch } from './retire-scratch.ts';
@@ -836,7 +836,7 @@ function holdPaint(
   snapshot: SnapshotSurface,
   previousSize: BackingSize,
   previousBackingScale: number,
-  previousPaint: ReturnType<typeof paintedDocument>,
+  previousPaint: ReturnType<typeof presentationOf>,
   stillCurrent: (() => boolean) | undefined,
   mine: ShownPaint,
   shownBefore: ShownPaint | undefined
@@ -1048,7 +1048,7 @@ function prepareLayersPaintAttempt(
       return null;
     }
 
-    const previousPaint = paintedDocument(canvas);
+    const previousPaint = presentationOf(canvas);
     const previousBackingScale = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
     // Publish resizes and clears the target before blitting. Keep the old pixels aside in every
     // case so a failure midway through the write can restore the last complete presentation.

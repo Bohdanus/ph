@@ -20,6 +20,7 @@ import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { MaterializedLayer } from '../materialization.ts';
 import { beginHeavyResource, pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
+import { markPaintedDocument, paintedDocument, presentationUnavailable } from '../painted-document.ts';
 import { StoreProvider, useStore, type HistoryPlan, type StoreData } from '../StoreContext.tsx';
 
 const created = vi.hoisted(() => ({ authorities: [] as unknown[] }));
@@ -247,7 +248,7 @@ function harness(overrides: Partial<HistoryCommandPorts<Intent>> = {}, canvas?: 
     },
     attach: (operation) => beginHeavyResource(operation.owner),
     publish: (plan, operation, paint) => mounted.rendered().publishHistoryPlan(plan, operation, paint),
-    paint: { canvas: () => visible, devicePixelRatio: () => 1 },
+    paint: { canvas: () => visible, devicePixelRatio: () => 1, stamp: () => ({}) },
     showWaiting: calls.showWaiting,
     retryDisplayBacking: calls.retryDisplayBacking,
     requestRedraw: calls.requestRedraw,
@@ -982,7 +983,7 @@ describe('a paint that has nowhere to go, or nothing left to go for, is refused 
     target.width = cropped.width;
     target.height = cropped.height;
     const surface: { canvas: HTMLCanvasElement | null } = { canvas: null };
-    const h = harness({ paint: { canvas: () => surface.canvas, devicePixelRatio: () => 1 } });
+    const h = harness({ paint: { canvas: () => surface.canvas, devicePixelRatio: () => 1, stamp: () => ({}) } });
     const before = h.mounted.store();
     const composite = vi.mocked(durableCompositor.composeDurableDocument);
 
@@ -1037,10 +1038,12 @@ describe('the way back outlives the command that made the paint', () => {
       debt: undefined as ReturnType<typeof oweMemory> | undefined,
       armed: true,
       moved: false,
+      /** What the canvas is meant to show: the owner's stamp, asked before the paint. */
+      stamp: { meant: 'the accepted state before the command' } as object,
     };
     const h = harness(
       {
-        paint: { canvas: () => state.canvas, devicePixelRatio: () => 1 },
+        paint: { canvas: () => state.canvas, devicePixelRatio: () => 1, stamp: () => state.stamp },
         stillPlanned: (plan) =>
           !state.moved &&
           h.mounted.live() &&
@@ -1161,7 +1164,13 @@ describe('the way back outlives the command that made the paint', () => {
     });
 
     expect(geometry(original), 'the canvas of the command is as the failed paint left it').toEqual(after);
-    if (state.canvas !== original) expect(geometry(state.canvas), 'the other canvas is untouched').toEqual([7, 5]);
+    expect(presentationUnavailable(original)?.expected, 'and it still says it is not the accepted presentation').toBe(
+      state.stamp
+    );
+    if (state.canvas !== original) {
+      expect(geometry(state.canvas), 'the other canvas is untouched').toEqual([7, 5]);
+      expect(presentationUnavailable(state.canvas), 'and is not marked').toBeNull();
+    }
     expect(h.calls.requestRedraw, 'the accepted state is drawn again, once').toHaveBeenCalledTimes(1);
     expect(pageView().operationHeld()).toBe(false);
     expect(h.commands.recovering()).toBe(false);
@@ -1186,6 +1195,74 @@ describe('the way back outlives the command that made the paint', () => {
     state.debt?.settle();
     h.commands.dispose();
     h.mounted.unmount();
+  });
+
+  it('says the canvas is unavailable before the command ends, and the rollback that puts the old pixels back ends it', async () => {
+    let issued: EditorOperation | undefined;
+    let atRelease: unknown = 'not released';
+    const k: ReturnType<typeof kept> = kept({
+      hold: (label) => {
+        const result = k.h.mounted.authority.holdOperation(label);
+        if (!('held' in result)) return result;
+        const real = result.held;
+        issued = real;
+        return {
+          held: {
+            ...real,
+            release: () => {
+              atRelease = presentationUnavailable(k.state.canvas);
+              real.release();
+            },
+          },
+        };
+      },
+      publish: (plan, _operation, paint) => {
+        k.state.operation = issued;
+        return k.h.mounted.rendered().publishHistoryPlan(plan, issued!, (layers, shown) => {
+          k.fault.after = 1;
+          const drawn = paint(layers, shown);
+          k.state.debt = oweMemory();
+          return drawn;
+        });
+      },
+    });
+    markPaintedDocument(k.state.canvas, 'command-doc');
+    const before = paintedDocument(k.state.canvas);
+
+    const end = await k.h.press();
+
+    expect(end).toMatchObject({ reason: 'recovery-required', paint: { state: 'kept' } });
+    expect(atRelease, 'marked before the rejected owner ended').toMatchObject({
+      unavailable: true,
+      expected: k.state.stamp,
+    });
+    expect(presentationUnavailable(k.state.canvas)?.expected).toBe(k.state.stamp);
+    expect(paintedDocument(k.state.canvas), 'no paint is believed').toBeNull();
+
+    k.fault.after = Infinity;
+    expect(k.h.commands.recover()).toEqual({ state: 'restored' });
+
+    expect(presentationUnavailable(k.state.canvas), 'the exact preceding record is back').toBeNull();
+    expect(paintedDocument(k.state.canvas)).toBe(before);
+    k.state.debt?.settle();
+    k.h.mounted.unmount();
+  });
+
+  it('marks nothing on a command that published, and a dispose does not end the mark of one that was kept', async () => {
+    const fine = harness();
+    expect(await fine.press()).toMatchObject({ status: 'published' });
+    expect(presentationUnavailable(fine.visible)).toBeNull();
+    fine.mounted.unmount();
+    cleanup();
+
+    const k = kept();
+    await k.h.press();
+    const record = presentationUnavailable(k.state.canvas);
+    expect(record).not.toBeNull();
+    k.h.commands.dispose();
+    expect(presentationUnavailable(k.state.canvas), 'still not the accepted presentation').toBe(record);
+    k.state.debt?.settle();
+    k.h.mounted.unmount();
   });
 
   describe('dispose', () => {
@@ -1416,7 +1493,7 @@ describe('the owner going inside an attempt, and a release that fails', () => {
     const debts: ReturnType<typeof oweMemory>[] = [];
     const h = harness(
       {
-        paint: { canvas: () => target.canvas, devicePixelRatio: () => 1 },
+        paint: { canvas: () => target.canvas, devicePixelRatio: () => 1, stamp: () => ({}) },
         publish: (plan, operation, paint) =>
           h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
             target.fault.after = 1;
@@ -1460,7 +1537,7 @@ describe('the owner going inside an attempt, and a release that fails', () => {
     let askDispose = false;
     const h = harness(
       {
-        paint: { canvas: () => target.canvas, devicePixelRatio: () => 1 },
+        paint: { canvas: () => target.canvas, devicePixelRatio: () => 1, stamp: () => ({}) },
         // The rollback authority is asked by the attempt itself: the owner goes while the canvas is being put back.
         stillPlanned: () => {
           if (askDispose) h.commands.dispose();

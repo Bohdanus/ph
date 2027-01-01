@@ -1031,7 +1031,10 @@ const MODULE_STATE: Readonly<Record<string, readonly [ModuleStateVerdict, string
     'app-global',
     'what the preview says at startup: its risk, or why it stayed off',
   ],
-  'src/contexts/painted-document.ts paints': ['app-global', 'a monotonic count of marked canvas paints'],
+  'src/contexts/painted-document.ts paints': [
+    'app-global',
+    'a monotonic count of marked canvas paints and explicit unavailable markings',
+  ],
   'src/contexts/render-telemetry.ts lastNotificationAt': ['app-global', 'telemetry'],
   'src/contexts/autosave-activity.ts running': [
     'app-global',
@@ -1212,7 +1215,7 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   ],
   'src/contexts/painted-document.ts painted': [
     'app-global',
-    'a WeakMap keyed by canvas element identity; the value names the document drawn on it',
+    'a WeakMap keyed by canvas element identity; the value names the document drawn on it, or says explicitly that the canvas cannot be read as the accepted presentation',
   ],
   'src/contexts/render-telemetry.ts listeners': ['app-global', 'subscribers to render telemetry'],
   'src/contexts/render-telemetry.ts ring': ['app-global', 'a fixed-size telemetry ring buffer'],

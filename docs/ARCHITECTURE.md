@@ -423,6 +423,32 @@ the attempt is over). The host takes the two authorities as two ports, `holdsTar
 `left`. It has no production caller yet, and the ledger admission of the paint's own backing is
 the `admit` its caller passes.
 
+A canvas that cannot be read as the accepted presentation says so, explicitly
+(`painted-document.ts`, the same per-canvas record as the paint mark, not a second gate): a
+canvas without a record is the legacy "unmarked", benign for the readers that always accepted it;
+an UNAVAILABLE record (`markPresentationUnavailable`) means a paint the accepted state does not
+hold may be on the canvas, and it is an obligation. The host asks its owner for the stamp of the
+presentation the canvas is meant to show (`stamp`, opaque here: the Store and the Workspace keep
+the revisions, this module keeps no counter of them) before anything is written, and when the
+putting back is `kept` it marks the canvas before the command ends. Only two things end it: the
+guarded rollback that reinstates the exact preceding record (`restorePaintedDocument`, a mark, an
+earlier unavailability or none), and `acceptPaintedPresentation`, an accepted paint that the
+owner's judgement says covers the stamp (a judge that says no, or throws, leaves it, and so does
+one that itself changed the canvas's record: the record it left is newer than the one it judged
+and is compared, not overwritten). A generic
+mark is refused, a forget does nothing, and a repaint that nobody accepted changes nothing; a
+canvas whose first putting back ended `left` (it belongs to a successor) is not marked by the
+command, one that was marked while `kept` stays marked when it later ends `left` or the copy is
+given up (its pixels are unknown), and another canvas is never touched.
+`isPaintedForOtherDocument` already treats an unavailable canvas as no document's pixels, which
+covers the readers that ask it (the wand, quick selection, the lasso, display sampling,
+thumbnails); the readers that take an unmarked canvas as benign (copy, cut, layer via copy,
+merge, save) ask `presentationUnavailable`, the one question, when History is activated (P6.6).
+Activation also owes the way out: the accepted path of the host and the display repaint must end
+an unavailability through `acceptPaintedPresentation` (a legacy mark or repaint cannot), with an
+owner's judge that also accepts a paint of a later lifetime or activation of the same element,
+since a canvas is reused from photo to photo. Until then nothing marks a canvas unavailable.
+
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
 `ctx.filter = getLayerFilter(layer.operations)` before the draw, the string itself
