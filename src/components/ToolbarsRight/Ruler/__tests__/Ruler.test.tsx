@@ -6,6 +6,7 @@ import {
   setRulerMeasurement,
   useRulerMeasurement,
 } from '../../../../tools/ruler-measurement-store.ts';
+import { StoreProvider } from '../../../../contexts/StoreContext.tsx';
 import Ruler from '../Ruler.tsx';
 
 const h = vi.hoisted(() => ({ toolName: 'ruler' as string }));
@@ -27,7 +28,8 @@ const renderBar = () =>
     <>
       <Ruler />
       <Probe />
-    </>
+    </>,
+    { wrapper: StoreProvider }
   );
 
 const readout = (el: HTMLElement, id: string) => el.querySelector(`[data-testid="${id}"]`)?.textContent ?? null;

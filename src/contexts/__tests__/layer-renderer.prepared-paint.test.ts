@@ -113,6 +113,8 @@ function trackResizes(canvas: HTMLCanvasElement) {
 }
 
 const fault = { emptying: false };
+/** A test's hand on each surface the renderer makes, by order: 0 is the staging canvas, 1 the copy. */
+let onCreated: ((element: HTMLCanvasElement, index: number) => void) | null = null;
 /** The surfaces the renderer made through `document.createElement`, in order: the staging canvas, then the snapshot. */
 const made: HTMLCanvasElement[] = [];
 
@@ -142,12 +144,14 @@ beforeEach(() => {
     if (element instanceof HTMLCanvasElement) {
       made.push(element);
       refuseEmptying(element);
+      onCreated?.(element, made.length - 1);
     }
     return element;
   }) as typeof document.createElement);
 });
 afterEach(() => {
   overrideCanvasFilterSupport(null);
+  onCreated = null;
   fault.emptying = false;
   openPhysicalScope().retryUnsettledMemory();
   resetOpenPhysicalScopeForTests();
@@ -567,15 +571,25 @@ describe('putting back after a crop', () => {
   });
 });
 
-/** A canvas whose setter for one axis ignores writes while `ignoring.on` is set, as a native port may; reads stay honest. */
+/**
+ * A canvas whose setter for one axis ignores writes while `ignoring.on` is set, the next `ignoring.next` writes, and every write
+ * after the first `ignoring.after` that took, as a native port may; reads stay honest.
+ */
 function ignoreAxis(canvas: HTMLCanvasElement, axis: 'width' | 'height') {
-  const ignoring = { on: false };
+  const ignoring = { on: false, next: 0, after: Infinity, taken: 0 };
   const real = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, axis)!;
   Object.defineProperty(canvas, axis, {
     configurable: true,
     get: () => real.get!.call(canvas),
     set: (value: number) => {
-      if (!ignoring.on) real.set!.call(canvas, value);
+      if (ignoring.on) return;
+      if (ignoring.next > 0) {
+        ignoring.next -= 1;
+        return;
+      }
+      if (ignoring.taken >= ignoring.after) return;
+      ignoring.taken += 1;
+      real.set!.call(canvas, value);
     },
   });
   return ignoring;
@@ -898,6 +912,194 @@ describe('a paint that failed after it began to write the target', () => {
     expect(isAll(stale, BLUE) && isAll(refused, BLUE)).toBe(true);
     expect(made.every((surface) => surface.width === 0 && surface.height === 0)).toBe(true);
   });
+});
+
+describe('the surfaces a paint is made on are read back before it is reported', () => {
+  const LEFT = [10, 20, 30, 255];
+  const RIGHT = [200, 100, 50, 255];
+  /** A 3x2 picture whose left column and right column differ, drawn at scale 2 onto a 6x4 backing. */
+  const asymmetric = () => {
+    const rows: [number, number, number, number, number][] = [];
+    for (let y = 0; y < 2; y++) {
+      rows.push([0, y, LEFT[0]!, LEFT[1]!, LEFT[2]!], [1, y, LEFT[0]!, LEFT[1]!, LEFT[2]!]);
+      rows.push([2, y, RIGHT[0]!, RIGHT[1]!, RIGHT[2]!]);
+    }
+    return layerOf(3, 2, LEFT, { bitmap: bitmapFrom(imageDataFrom(3, 2, rows)) });
+  };
+  const paintAt2 = (target: HTMLCanvasElement, preparation?: Parameters<typeof prepareLayersPaint>[6]) =>
+    prepareLayersPaint(target, [asymmetric()], frameOf(3, 2), undefined, 2, true, preparation);
+  const pixelAt = (canvas: HTMLCanvasElement, x: number, y: number) =>
+    Array.from(canvas.getContext('2d')!.getImageData(x, y, 1, 1).data);
+
+  it('paints a healthy 3x2 document at scale 2 onto 6x4 and says it is complete', () => {
+    const target = targetOf(4, 3, BLUE);
+    const receipt = paintAt2(target);
+    expect(receipt?.kind).toBe('prepared');
+    expect([target.width, target.height]).toEqual([6, 4]);
+    expect(target.getAttribute('data-hidpi-ratio')).toBe('2');
+    expect((receipt as PreparedPaint).complete).toBe(true);
+  });
+
+  it('paints the exact pixels of an asymmetric picture when nothing was ignored', () => {
+    const target = targetOf(4, 3, BLUE);
+    const receipt = prepare(target, [asymmetric()], frameOf(3, 2), undefined, 1, true)!;
+    expect([target.width, target.height]).toEqual([3, 2]);
+    expect(pixelAt(target, 0, 0)).toEqual(LEFT);
+    expect(pixelAt(target, 1, 1)).toEqual(LEFT);
+    expect(pixelAt(target, 2, 0)).toEqual(RIGHT);
+    expect(pixelAt(target, 2, 1)).toEqual(RIGHT);
+    expect(receipt.complete).toBe(true);
+  });
+
+  it.each(['width', 'height'] as const)(
+    'refuses, before anything is drawn or the target is touched, a staging surface that ignored its %s',
+    (axis) => {
+      const target = targetOf(4, 3, BLUE);
+      markPaintedDocument(target, 'doc');
+      const before = paintedDocument(target);
+      onCreated = (element, index) => {
+        if (index === 0) ignoreAxis(element, axis).next = 1;
+      };
+
+      expect(paintAt2(target)).toBeNull();
+
+      expect(made, 'no copy was made of a target nobody touches').toHaveLength(1);
+      expect([target.width, target.height]).toEqual([4, 3]);
+      expect(isAll(target, BLUE)).toBe(true);
+      expect(paintedDocument(target)).toBe(before);
+      expect([made[0]!.width, made[0]!.height], 'the staging surface is given back').toEqual([0, 0]);
+    }
+  );
+
+  it('refuses a staging surface whose context does not draw at the ratio it was resized at', () => {
+    const target = targetOf(4, 3, BLUE);
+    onCreated = (element, index) => {
+      if (index !== 0) return;
+      (element.getContext('2d') as unknown as { getTransform: () => unknown }).getTransform = () => ({
+        a: 1,
+        b: 0,
+        c: 0,
+        d: 1,
+        e: 0,
+        f: 0,
+      });
+    };
+    expect(paintAt2(target)).toBeNull();
+    expect(isAll(target, BLUE)).toBe(true);
+    expect([target.width, target.height]).toEqual([4, 3]);
+  });
+
+  it.each(['width', 'height'] as const)(
+    'puts BLUE and the mark back when the target ignored its %s before anything was drawn on it',
+    (axis) => {
+      const target = targetOf(4, 3, BLUE);
+      markPaintedDocument(target, 'doc');
+      const before = paintedDocument(target);
+      ignoreAxis(target, axis).next = 1;
+
+      expect(paintAt2(target), 'restored exactly: null, not a paint').toBeNull();
+
+      expect([target.width, target.height]).toEqual([4, 3]);
+      expect(isAll(target, BLUE)).toBe(true);
+      expect(paintedDocument(target)).toBe(before);
+      expect(made.every((surface) => surface.width === 0 && surface.height === 0)).toBe(true);
+    }
+  );
+
+  it('puts BLUE back when the target did not keep the ratio', () => {
+    const target = targetOf(4, 3, BLUE);
+    const realSet = target.setAttribute.bind(target);
+    let ignore = 1;
+    target.setAttribute = ((name: string, value: string) => {
+      if (ignore > 0) {
+        ignore -= 1;
+        return;
+      }
+      realSet(name, value);
+    }) as typeof target.setAttribute;
+
+    expect(paintAt2(target)).toBeNull();
+
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(target.getAttribute('data-hidpi-ratio')).toBeNull();
+  });
+
+  it('holds the copy as a failed paint when the target keeps ignoring its size, and puts BLUE back once it takes it', () => {
+    const target = targetOf(4, 3, BLUE);
+    markPaintedDocument(target, 'doc');
+    const before = paintedDocument(target);
+    // The width takes its first write (6) and then refuses, the height refuses throughout: the paint finds 6x3, and putting back
+    // finds a width that will not come back to 4.
+    const width = ignoreAxis(target, 'width');
+    width.after = 1;
+    const height = ignoreAxis(target, 'height');
+    height.on = true;
+
+    const failed = failedPaint(target, [asymmetric()], frameOf(3, 2), undefined, 2, true);
+
+    expect(failed.held).toBe(true);
+    expect(paintedDocument(target)).toBeNull();
+    expect(failed.restore(), 'still refused').toBe('kept');
+    width.after = Infinity;
+    height.on = false;
+    expect(failed.restore()).toBe('restored');
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(paintedDocument(target)).toBe(before);
+  });
+
+  it('leaves the ordinary draw as it was: it does not read the surfaces back', () => {
+    const target = targetOf(4, 3, BLUE);
+    onCreated = (element, index) => {
+      if (index === 0) ignoreAxis(element, 'width').next = 1;
+    };
+    // The ordinary draw keeps what it always did; only a paint an owner judges afterwards is refused for a size it did not get.
+    expect(drawLayersToCanvas(target, [asymmetric()], frameOf(3, 2), undefined, 2, false)).toBe(true);
+  });
+});
+
+describe('a copy that leaves by any way leaves once, and a copy that would not empty is never reported as given back', () => {
+  const arrange = (terminal: 'restored' | 'not-current' | 'superseded-complete') => {
+    const target = targetOf(4, 3, BLUE);
+    let current = true;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+      stillCurrent: () => current,
+    })!;
+    const copy = made[1]!;
+    if (terminal === 'superseded-complete') {
+      expect(drawLayersToCanvas(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)).toBe(true);
+    }
+    if (terminal === 'not-current') current = false;
+    return { target, receipt, copy };
+  };
+
+  it.each(['restored', 'not-current', 'superseded-complete'] as const)(
+    'stays false for accept after %s when the copy did not empty, and the page still owes it',
+    (terminal) => {
+      const { receipt, copy } = arrange(terminal);
+      fault.emptying = true;
+
+      expect(receipt.restore()).toBe(terminal);
+
+      expect(openPhysicalScope().retirementStarted(copy), 'the copy is owed to the page').toBe(true);
+      expect(receipt.accept(), 'not a true for a copy that is still there').toBe(false);
+      expect(receipt.accept(), 'and the same answer again').toBe(false);
+      fault.emptying = false;
+      expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
+      expect([copy.width, copy.height], 'the page settled it').toEqual([0, 0]);
+      expect(receipt.accept(), 'the first answer stands').toBe(false);
+    }
+  );
+
+  it.each(['restored', 'not-current', 'superseded-complete'] as const)(
+    'says true for accept after %s when the copy emptied',
+    (terminal) => {
+      const { receipt, copy } = arrange(terminal);
+      expect(receipt.restore()).toBe(terminal);
+      expect([copy.width, copy.height]).toEqual([0, 0]);
+      expect(receipt.accept()).toBe(true);
+    }
+  );
 });
 
 describe('a surface the paint could not empty', () => {
