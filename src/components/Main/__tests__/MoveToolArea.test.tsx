@@ -78,6 +78,9 @@ const layers: Record<LayerId, TestLayer> = {
 };
 
 const storeState = {
+  documentId: 'test-document',
+  documentRevision: 0,
+  isStoreMounted: () => true,
   containerRef: { current: container },
   toolOverlayRef: { current: toolOverlay },
   rectOverlayRef: { current: rectOverlay },
@@ -87,6 +90,8 @@ const storeState = {
   viewState: { zoom: 1, fitScaleCompensation: 1 },
   documentFrame: null as { x: number; y: number; width: number; height: number } | null,
 };
+
+Object.assign(storeState, { getCurrentState: () => storeState });
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [storeState, h.dispatch],
@@ -119,6 +124,8 @@ vi.mock('../../../hooks/useAnts.ts', () => ({
 
 vi.mock('../../../contexts/layer-utils.ts', () => ({
   getLayerIdByPoint: h.getLayerIdByPoint,
+  getLiveLayer: (live: typeof storeState, id: string, layerId: LayerId) =>
+    live.documentId === id ? live.layers[layerId] : undefined,
 }));
 
 // These layers have no pixels, so every press here takes the rectangle test.
@@ -192,6 +199,10 @@ describe('MoveToolArea', () => {
     h.cancelLayerPreview.mockReset();
     h.updateLayerByTool.mockReset();
     h.setActiveLayer.mockReset();
+    h.setActiveLayer.mockImplementation((id: LayerId | null) => {
+      storeState.activeLayerId = id;
+      return true;
+    });
     h.clearSelection.mockReset();
     h.dispatch.mockReset();
     h.antsDraw.mockReset();

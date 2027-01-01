@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { useOptionalWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useApp } from '../../hooks/useApp.ts';
-import { getLayerIdByPoint } from '../../contexts/layer-utils.ts';
+import { getLayerIdByPoint, getLiveLayer } from '../../contexts/layer-utils.ts';
+import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
 import { getLayerIdByPixel } from '../../contexts/layer-pixel-hit.ts';
 import type { Point, Pos, RectXYSorted } from '../../contexts/general-types.ts';
 import { useMarchingAnts } from '../../hooks/useAnts.ts';
@@ -19,6 +21,7 @@ import {
   canvasToDocumentPoint,
   canvasToDocumentPos,
   documentFrameFromSize,
+  documentFrameEquals,
   documentToCanvasPos,
 } from '../../contexts/document-frame.ts';
 import {
@@ -136,10 +139,16 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       layers,
       totalSize,
       documentFrame: currentFrame,
+      documentId,
+      documentRevision,
+      getCurrentState,
+      isStoreMounted,
       viewState,
     },
   ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
+  const workspace = useOptionalWorkspace();
+  const activationEpoch = workspace?.workspace.getSnapshot().activationEpoch;
   const { tempUpdateLayer, cancelLayerPreview, setActiveLayer, updateLayerByTool, beginTextLayerEdit } = useLayers();
   const { setToolArgs, toolArgs: toolSettings } = useCurrentTool();
   const autoSelect = isAutoSelectOn(toolSettings);
@@ -386,6 +395,45 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     };
   }
 
+  function currentDocument() {
+    if (!isStoreMounted()) return null;
+    const live = getCurrentState();
+    const frame = live.documentFrame ?? documentFrameFromSize(live.totalSize);
+    if (
+      live.documentId !== documentId ||
+      live.documentRevision !== documentRevision ||
+      !documentFrameEquals(frame, documentFrame) ||
+      (workspace !== null && workspace.workspace.getSnapshot().activationEpoch !== activationEpoch)
+    )
+      return null;
+    return live;
+  }
+
+  function matchesRenderedTarget(id: LayerId | null, rendered: Layer | null, expectedActive = activeLayerId) {
+    const live = currentDocument();
+    if (!live || live.activeLayerId !== expectedActive) return false;
+    if (id === null) return true;
+    const current = getLiveLayer(live, documentId, id);
+    if (
+      !current ||
+      !rendered ||
+      Boolean(current.locked) !== Boolean(rendered.locked) ||
+      (current.visible !== false) !== (rendered.visible !== false) ||
+      Boolean(current.isBedrock) !== Boolean(rendered.isBedrock)
+    )
+      return false;
+    try {
+      const before = getLayerPresentationCorners(rendered);
+      const after = getLayerPresentationCorners(current);
+      return (
+        before.length === after.length &&
+        before.every((point, index) => point.x === after[index]?.x && point.y === after[index]?.y)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function wasLayerResized(layerId: LayerId, newPos: Pos) {
     const oldPos = interactionStartBoundsRef.current ?? (layers[layerId] && getLayerRect(layers[layerId]));
     if (!oldPos) return false;
@@ -396,7 +444,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   // todo in future when optimizing this do cache all the layers below the active one and above, to only  reposition the current
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
-    if (moveSelection.isDragging()) return;
+    if (!currentDocument() || moveSelection.isDragging()) return;
     // useRect refuses a second pointer while the owner is still down. Its boolean result also
     // means "accepted, but not a drag handle", so do not use that return value as acceptance.
     // The wrapper must preserve its own layer and pointer snapshots when useRect rejects the press.
@@ -441,6 +489,10 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     // `false` also means "accepted, not a handle", so acceptance is read from the live pointer: a press refused for
     // capture or viewport gets no pointer-up, and nothing may be selected, claimed or recorded for it (PEWORK-1877).
     if (!isMouseDown.current || pointerIdRef.current !== pointerId) return;
+    if (!matchesRenderedTarget(targetLayerId, layer)) {
+      handlePointerCancel_useRect(event);
+      return;
+    }
     if (dragHandleClicked) {
       startLayerInteraction(selectedLayerIdRef.current, pointerId);
       // The resize half of the gesture, and the reason this claim is taken on
@@ -448,6 +500,15 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       // drag-handle branch returns here, and it is a drag like any other.
       claimDocumentGestureForPress(pointerId);
       return;
+    }
+
+    // The Store may refuse a rendered target after it was removed or the document changed.
+    // Give the accepted pointer capture back before starting any layer interaction.
+    if (targetLayerId !== activeLayerId) {
+      if (setActiveLayer(targetLayerId) === false || !matchesRenderedTarget(targetLayerId, layer, targetLayerId)) {
+        handlePointerCancel_useRect(event);
+        return;
+      }
     }
 
     if (isRefused) {
@@ -463,10 +524,6 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     }
 
     ants.clear();
-
-    if (targetLayerId !== activeLayerId) {
-      setActiveLayer(targetLayerId);
-    }
 
     // The selection half. A press on no layer and a press on the bedrock layer
     // both leave `isInteractionActiveRef` false, so neither takes a claim: there
@@ -645,6 +702,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function handleDoubleClick(event: React.MouseEvent<HTMLDivElement>) {
+    if (!currentDocument()) return;
     const point = canvasToDocumentPoint(
       getLocalCoords(event as unknown as React.PointerEvent<HTMLDivElement>),
       documentFrame
@@ -654,12 +712,26 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     const isAuto = autoSelect !== invertsAutoSelect(event);
     const layerId = getLayerIdByPoint(isAuto || !activeLayer ? layers : { [activeLayer.id]: activeLayer }, point);
     const layer = layerId && (isAuto || layerId === activeLayerId) ? layers[layerId] : undefined;
-    const target = layer ? textLayerEditTarget(layer, documentFrame) : null;
+    if (!layer) return;
+    const liveTarget = (expectedActive: LayerId | null) => {
+      if (!matchesRenderedTarget(layer.id, layer, expectedActive)) return null;
+      const live = currentDocument();
+      const current = live ? getLiveLayer(live, documentId, layer.id) : undefined;
+      // beginTextLayerEdit uses the rendered layer. Refuse logical changes while allowing
+      // disposable presentation caches to advance independently.
+      if (!current || !sameLayerExceptPresentation(layer, current) || current.locked || current.visible === false)
+        return null;
+      return textLayerEditTarget(current, live!.documentFrame ?? documentFrameFromSize(live!.totalSize));
+    };
+    const target = liveTarget(activeLayerId);
     if (!target) return;
     if (goToTool('text') === false) return;
+    if (!liveTarget(activeLayerId)) return;
     if (setActiveLayer(target.layerId) === false) return;
+    if (!liveTarget(target.layerId)) return;
     beginTextLayerEdit(target.layerId);
-    setToolArgs(target.args);
+    const accepted = liveTarget(target.layerId);
+    if (accepted) setToolArgs(accepted.args);
   }
 
   useEffect(() => {
