@@ -433,7 +433,7 @@ waited for. The page says it is idle only when no heavy entry remains. A Store's
 owns its operation and ends it on unmount. No production code takes one yet (PEWORK-1672).
 
 **While an operation holds the page only its own write changes the document.** The Store asks
-the page (`operationHeld`, true from the moment an operation is taken, waiting or not, in any
+the page (`operationHeld`, true from the moment an operation is taken, waiting, working or draining, in any
 Store) before every action, and `OPERATION_ACTION_POLICY` decides each kind: every owner write
 and the generic state changes among the settlements (the durable status, the selection
 clipboard, the cancel of a draft) are refused unless the action is the exact object the
@@ -459,6 +459,15 @@ in any Store; a Save, an autosave or a photo census asks `hasPendingHistoryRepla
 which is true for as long as a command holds the page, so none certifies a document a command
 is about to replace. (The gesture module's "held operation" is another thing: a pending
 asynchronous edit.)
+
+**A cancelled command drains; it does not vanish.** Releasing an operation ends its authority
+at once (`ready()` and `isHeld()` are false, so nothing it composed publishes and no permit is
+issued), but the page entry stays until the last child of the command has finished, and
+`operationHeld` stays true until then: the independent writes stay refused, no second command
+and no producer is admitted, and no child is attached for the old one. Only what settles the
+command's own earlier work (the leased adoption, the receipts) passes, as before. A waiting
+command released before any child leaves at once, and the earlier optional holder it waited for
+is untouched. The user-facing side is a plain "Cancelling..." that changes nothing.
 
 A departing document's memory charge is held by `AssetRegistry.holdDocumentReleases()`
 and settled through `DocumentPresentationScope.whenClosed()`, which waits until every
@@ -741,3 +750,33 @@ geometry the preview draws` pins the gesture-to-commit relation, and `renders a
 committed shape at its preview bounds through a non-zero frame` pins the
 renderer side. Keep a non-zero frame in both cases; a zero origin hides a
 dropped offset.
+
+**A refused write consumes nothing.** `createLayerFromTool()` and `replaceLayerSource()`
+answer a layer only when the Store accepted the exact action they dispatched
+(`wasDocumentEditAccepted`). Refused, the Text draft, the overlay, the preview, the timeline
+and the pixels stay as they were, and only the raster the call itself built, which is
+private until published, is given back. Both refuse before they build anything while a file
+opens, a release runs, or a semantic command that is not the flush holds the page (they
+ask `refusesEdits`, which says so for every layer writer). The command's own Text flush
+passes `owned` through `commitDirtyTool` to the two leaves: a submit that spends the
+command's one-shot permit on the exact action immediately before it is dispatched (no
+permit, no dispatch). It is the Text draft's commit alone, never another tool's, and nothing
+is permitted for a stretch of code: an independent write made meanwhile, from inside the
+build, is refused.
+
+**A Text draft is frozen while a command holds the page.** The command reads the draft once,
+through its own flush, so what is typed, pasted, composed or styled after it was asked for
+must not become that draft (including while it still waits behind an earlier holder, and
+while a released command drains). `TextEditOverlay` refuses native input before the browser
+changes the element (a cancelable `beforeinput`; paste; the keys that break the line or
+commit), says so once through the page's notice, and measures and publishes nothing. An IME
+composition cannot be cancelled: the candidate stays until it ends, then the element shows
+the draft again, and nothing typed meanwhile is queued or replayed. The Text options bar
+refuses the same way while a draft is open (style, colour, decorations, font, Convert,
+Commit, Discard), without writing the preference that would have followed; with no draft
+open a control only sets what the next draft starts from and is not refused. The question is
+asked at the route, not in `setToolArgs`, which hydration and the command's own flush also
+use. The public `commitDirtyTool()` already refuses at its entry, before the three Text
+branches that write nothing (an emptied new draft, a placeholder never typed into, a draft
+naming a layer that is no longer Text), so an independent Save cannot discard a draft
+meanwhile.

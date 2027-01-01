@@ -142,11 +142,13 @@ function editOpacity() {
   });
 }
 
-/** A transition that appends nothing to History. */
+/** A transition that appends nothing to History. It names the canvas the layer holds, which composing an edit replaces. */
 const promote = () =>
   api.dispatch({
     type: 'PROMOTE_LAYER_PRESENTATIONS',
-    payload: { promotions: [{ layerId: 'a', canvas: staged, bitmap: createMockImageBitmap(80, 60) }] },
+    payload: {
+      promotions: [{ layerId: 'a', canvas: live().layers.a!.tmpCanvas!, bitmap: createMockImageBitmap(80, 60) }],
+    },
   });
 
 /** Runs `work` from the synchronous release of an accepted transition, whose sweep closes a raster nothing names. */
@@ -283,12 +285,15 @@ describe('a one-press selection', () => {
     expect(live().selections).toHaveLength(1);
   });
 
-  it('keeps the selection and leaves no draft open when a quick selection that empties it is refused', () => {
+  it('keeps the selection and leaves no draft open when a quick selection that empties it is refused', async () => {
     const element = mount(QuickSelectionToolArea as Area, quickArgs);
     pointer(element, 'pointerdown', 10, 10);
     pointer(element, 'pointerup', 10, 10);
     const selected = live().selections;
     expect(selected).toHaveLength(1);
+    // The accepted edit is composed in the background and holds the page, which the next stroke waits for (PEWORK-2053).
+    const settled = () => act(() => vi.waitFor(() => expect(pageView().heavyHeld()).toBe(false)));
+    await settled();
 
     const erase = () => {
       pointer(element, 'pointerdown', 10, 10, { altKey: true });
@@ -300,6 +305,7 @@ describe('a one-press selection', () => {
     expect(live().selections).toBe(selected);
     expect(live().selectionDraft.status).toBe('idle');
 
+    await settled();
     erase();
     pointer(element, 'pointerup', 10, 10, { altKey: true });
     expect(live().selections).toHaveLength(0);

@@ -11,6 +11,7 @@ import { useResizeObserverRAF } from '../../hooks/useResizeObserver.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
+import { refuseWhilePageOperationHeld } from '../../contexts/foreground-authority.ts';
 import { isTextToolArgs } from '../../util/typeGuards.ts';
 import {
   insertPlainTextAtCaret,
@@ -412,6 +413,47 @@ export const TextEditOverlay = () => {
   }, [editing, readCaretOffset]);
 
   /**
+   * The text the draft holds, put back in the element.
+   *
+   * A command that holds the page has frozen the draft at the text it had when it was asked for (PEWORK-1672, PEMSG-11342). The browser
+   * cancels what it lets a page cancel (the `beforeinput` below); an IME composition it does not, so the candidate it has already
+   * written stays in the element until the composition ends. Then the element is made to show the draft again, and nothing is queued
+   * to be replayed into it: what was typed meanwhile is not kept.
+   */
+  const showAccepted = useCallback(
+    (host: HTMLElement) => {
+      const accepted = args?.text ?? '';
+      if (host.textContent === accepted) return;
+      const caret = caretOffsetRef.current;
+      host.textContent = accepted;
+      restoreCaretOffset(host, Math.min(caret ?? accepted.length, accepted.length));
+    },
+    [args?.text, restoreCaretOffset]
+  );
+
+  /**
+   * While a command holds the page the element takes no input: it is refused before the browser changes the element, which is
+   * before anything is measured or published, and the user is told once (the page's own notice). A composition's updates cannot be
+   * cancelled, so those are left to `showAccepted` when the composition ends.
+   */
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!editing || !host) return;
+    const refuse = (event: Event) => {
+      if (refuseWhilePageOperationHeld() && event.cancelable) event.preventDefault();
+    };
+    host.addEventListener('beforeinput', refuse);
+    return () => host.removeEventListener('beforeinput', refuse);
+  }, [editing]);
+
+  const handleCompositionEnd = useCallback(
+    (event: React.CompositionEvent<HTMLDivElement>) => {
+      if (refuseWhilePageOperationHeld()) showAccepted(event.currentTarget);
+    },
+    [showAccepted]
+  );
+
+  /**
    * Adopt whatever the browser put in the element, flattened.
    *
    * The element is `contenteditable="true"` and this handler is the only thing standing between the
@@ -425,6 +467,11 @@ export const TextEditOverlay = () => {
       if ((event.nativeEvent as InputEvent).isComposing) return;
       const host = hostRef.current;
       if (!host) return;
+      // A command holds the page: the draft is frozen at the text it had, and what the browser has put in the element since is not kept.
+      if (refuseWhilePageOperationHeld()) {
+        showAccepted(host);
+        return;
+      }
       const input = event.nativeEvent as InputEvent;
       const previous = args?.text ?? '';
       const expectedOffset = caretOffsetRef.current;
@@ -454,7 +501,7 @@ export const TextEditOverlay = () => {
       publish(host.textContent ?? '');
       caretOffsetRef.current = readCaretOffset(host);
     },
-    [args?.text, publish, readCaretOffset, restoreCaretOffset]
+    [args?.text, publish, readCaretOffset, restoreCaretOffset, showAccepted]
   );
 
   /**
@@ -468,6 +515,7 @@ export const TextEditOverlay = () => {
   const handlePaste = useCallback(
     (event: React.ClipboardEvent<HTMLDivElement>) => {
       event.preventDefault();
+      if (refuseWhilePageOperationHeld()) return;
       const plain = event.clipboardData.getData('text/plain');
       if (!plain) return;
       publish(insertPlainTextAtCaret(event.currentTarget, plain));
@@ -542,6 +590,11 @@ export const TextEditOverlay = () => {
         if (nextFocus !== null && setTextSelectionOffsets(host, anchorOffset, nextFocus)) {
           caretOffsetRef.current = null;
         }
+        return;
+      }
+      // The keys that break the line or commit are refused before they do either; the other keys are text, and `beforeinput` refuses that.
+      if ((event.key === 'Enter' || event.key === 'Escape') && !event.altKey && refuseWhilePageOperationHeld()) {
+        event.preventDefault();
         return;
       }
       if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -660,6 +713,7 @@ export const TextEditOverlay = () => {
       spellCheck={false}
       className={lift < 0 ? "before:block before:content-[''] before:mb-[var(--text-lift)]" : undefined}
       onInput={handleInput}
+      onCompositionEnd={handleCompositionEnd}
       onPaste={handlePaste}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}

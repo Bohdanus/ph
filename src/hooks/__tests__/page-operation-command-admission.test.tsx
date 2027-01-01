@@ -46,7 +46,7 @@ function Providers({ children }: PropsWithChildren) {
 function useHarness() {
   const [store, dispatch] = useStore();
   const app = useApp();
-  const { setActiveLayer } = useLayers();
+  const { setActiveLayer, applyCanvasSize, applyImageSize, convertBedrockLayer } = useLayers();
   const { undo } = useHistory();
   useKeyDownShortcut({
     key: 'z',
@@ -56,7 +56,7 @@ function useHarness() {
       void undo();
     },
   });
-  return { store, dispatch, app, setActiveLayer };
+  return { store, dispatch, app, setActiveLayer, applyCanvasSize, applyImageSize, convertBedrockLayer };
 }
 
 function openDocument() {
@@ -131,6 +131,37 @@ describe.each([
   ['waiting for an earlier holder', true],
   ['holding the page', false],
 ] as const)('while a command is %s', (_label, waiting) => {
+  it.each(['canvas size', 'image size', 'bedrock conversion'] as const)(
+    'refuses the %s command, says so once, and leaves the document as it was',
+    (command) => {
+      const result = openDocument();
+      const before = result.current.store;
+      const operation = takeOperation(waiting);
+      const { told, stop } = listen();
+
+      act(() => {
+        if (command === 'canvas size')
+          expect(result.current.applyCanvasSize({ width: 2, height: 2 }, 'center')).toBe(false);
+        else if (command === 'image size')
+          expect(result.current.applyImageSize({ width: 2, height: 2 }, null)).toMatch(/could not be resized now/);
+        else void result.current.convertBedrockLayer(left);
+      });
+
+      const after = result.current.store;
+      expect({
+        told: told.length,
+        sameHistory: after.history === before.history,
+        sameLayers: after.layers === before.layers,
+      }).toEqual({
+        told: 1,
+        sameHistory: true,
+        sameLayers: true,
+      });
+      stop();
+      operation.end();
+    }
+  );
+
   it.each(['Undo shortcut', 'tool switch', 'layer selection'] as const)(
     'refuses %s, says so, and leaves the document, the draft and the tool as they were',
     (command) => {

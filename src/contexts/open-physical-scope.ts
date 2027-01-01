@@ -672,11 +672,14 @@ export class OpenPhysicalScope {
   }
 
   /**
-   * Whether a semantic command (an operation) holds the page, waiting or not, in any Store. A Store refuses the writes that are not
-   * the command's own while it does: the page is one, so this is asked of the page and not of one provider's flag.
+   * Whether a semantic command (an operation) holds the page, in any Store: waiting, working, or DRAINING. A command that was
+   * released or cancelled has no authority left (`ready()` and `isHeld()` say so at once, so nothing it composed can publish and no
+   * permit is issued), but the entry leaves the page only when its last child has finished, and until then the page is not free:
+   * independent writes stay refused, and no other operation or producer is admitted. A Store refuses the writes that are not the
+   * command's own while this holds: the page is one, so this is asked of the page and not of one provider's flag.
    */
   operationHeld(): boolean {
-    for (const entry of this.#heavy) if (entry.operation && !entry.operation.ended) return true;
+    for (const entry of this.#heavy) if (entry.operation) return true;
     return false;
   }
 

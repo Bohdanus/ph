@@ -752,7 +752,6 @@ async function runSequence(seed: number): Promise<string[]> {
       }
       case 'recover': {
         if (!oracle.alive || !api.autosaveMetadata) break;
-        const hadCopy = double.slot !== null;
         await asUser(() =>
           act(async () => {
             await api.recoverFromAutosave();
@@ -763,7 +762,8 @@ async function runSequence(seed: number): Promise<string[]> {
         await act(async () => {
           for (let turn = 0; turn < 8; turn += 1) await Promise.resolve();
         });
-        if (hadCopy) oracle.hold = false;
+        // Either way the hold ends: the copy is opened, or the completed read found none to protect (PEWORK-2050).
+        oracle.hold = false;
         break;
       }
       case 'wipe':
