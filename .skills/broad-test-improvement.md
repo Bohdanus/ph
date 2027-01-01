@@ -129,8 +129,8 @@ The coordinator runs these commands from the verified task worktree. Free/read-o
 not run npm commands or builds; they only summarize bounded output supplied by the coordinator.
 
 ```bash
-# Capture baseline for regression detection (`npm test` already supplies --run)
-npm test -- --reporter=json > /tmp/test-baseline.json 2>&1
+# Capture baseline for the files in scope (`npm test` already supplies --run); the full run belongs to hosted CI
+npm test -- <test files in scope> --reporter=json > /tmp/test-baseline.json 2>&1
 npm run lint:check > /tmp/lint-baseline.txt 2>&1
 npm run tsc > /tmp/tsc-baseline.txt 2>&1
 npm run build > /tmp/build-baseline.txt 2>&1
@@ -819,7 +819,7 @@ npm run tsc
 rg -n --glob '*.test.ts' --glob '*.test.tsx' "pattern" src
 
 # Baseline capture
-npm test -- --reporter=json > /tmp/test-baseline.json
+npm test -- <test files in scope> --reporter=json > /tmp/test-baseline.json
 # Run helper unit tests separately when they are in scope; they are not in the default Vitest baseline.
 npm run test:e2e:unit
 # Broad browser E2E validation uses the mirror workflow, not a local full-suite run.

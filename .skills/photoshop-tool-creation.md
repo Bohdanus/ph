@@ -53,7 +53,7 @@ own programme, and Phase 3 here is explicit about what it will not touch).
 | 5     | [unit tests](#phase-5--unit-tests)                                               | every new test proven red without its fix                                            |
 | 6     | [e2e](#phase-6--e2e)                                                             | spec green headless, mutation-checked, no skip                                       |
 | 7     | [delegation](#phase-7--delegation)                                               | never two subagents on one file; the spine stayed with you                           |
-| 8     | [gates](#phase-8--gates)                                                         | full gate sweep green, `Test Files` count not decreased                              |
+| 8     | [gates](#phase-8--gates)                                                         | focused gates green, full run in hosted CI, `Test Files` count not decreased         |
 | 9     | [the handoff doc](#phase-9--the-handoff-doc)                                     | every citation re-verified against the tree you are leaving                          |
 | 10    | [integration](#phase-10--integration)                                            | one gate per merge, never batched                                                    |
 
@@ -218,7 +218,7 @@ one app instance.
 
 ```bash
 cd /Users/bkalynovskyi/ph/.kilo/worktrees/<name>
-PLAYWRIGHT_PORT=5199 npm run test:e2e
+PLAYWRIGHT_PORT=5199 npm run test:e2e -- e2e/<your-spec>.spec.ts
 ```
 
 Pick a port nobody has claimed.
@@ -2578,7 +2578,7 @@ get green.
 
 Find these **before** writing code. Procedure: (1) `git grep -n "Object.keys(defaultSettings)\|toolNames" src` for every suite that
 _derives_ its roster and updates itself; (2) classify each hard-coded roster below and record the decision in the commit body; (3) run
-`npm run test` with no behaviour change, so every failure is classified rather than discovered piecemeal.
+those suites with no behaviour change, so every failure is classified rather than discovered piecemeal.
 
 | Suite                                                                              | Line                                                                                                                                                                                                                                                                                                                                                                | What it pins                                                                                            |
 | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -2634,7 +2634,7 @@ One step at a time, verifying each before the next; the full suite runs in hoste
 | 6    | add the icon, the `toolbarMap` entry, `availableTools`                                | `npm run test -- src/components/SidebarLeft/__tests__`                                          |
 | 7    | write the gesture surface, wire `Main.tsx`                                            | `npm run test -- src/components/Main/__tests__/Main.toolAreas.test.tsx`                         |
 | 8    | write the options bar and its component test                                          | `npm run test -- src/components/ToolbarsRight/__tests__`                                        |
-| 9    | classify every red test from the inventory                                            | `npm run test`                                                                                  |
+| 9    | classify every red test from the inventory                                            | the inventory's suites; hosted PR CI runs all                                                   |
 
 ---
 
@@ -3552,7 +3552,7 @@ relevant here: <constraint>; <constraint>.
 ## Verification
 
 From the repo root: `npm run lint:check`, `npm run tsc` (report the real exit code, not a pipe),
-`npm run test`. All three must pass. If a test fails because it was asserting a documented bug, fix
+`npm test -- <the suites the change touches>`. All three must pass. If a test fails because it was asserting a documented bug, fix
 or invert the test per the plan — do not weaken an assertion to make it pass.
 
 ## Deliverable
@@ -3670,8 +3670,8 @@ from this description, TRUST THE CODE and report the discrepancy in your final m
 VERIFY (all must pass, report exact output): `npx vitest run <the two files>`;
 the test files related to the change (report the final summary line); `npm run tsc ; npm run lint:check`. The full suite runs in hosted PR CI.
 
-Final message must contain: the exact assertions you changed per test, the full-suite summary line,
-tsc and lint results, and any place where real behaviour surprised you.
+Final message must contain: the exact assertions you changed per test, the focused test summary line
+(and the hosted CI status if you saw one), tsc and lint results, and any place where real behaviour surprised you.
 ```
 
 The devices that make it work, in order of how much they mattered:
@@ -3742,13 +3742,16 @@ check `git config core.hooksPath` before assuming the gate passed.
 ```bash
 npm run tsc                                    # type errors first: cheapest to fix
 npm run lint:check                             # formatting + lint, whole tree
-npm run test                                   # jsdom: 0 failed AND no lost test files
-npm run test:e2e:unit                         # node-env helper tests
+npm test -- <test files of the change>         # named suites: 0 failed
+npm run test:e2e:unit                         # node-env helper tests, when e2e/ changed
 npm run build                                 # bundler-only failures (sass, wasm, PostCSS)
-PLAYWRIGHT_PORT=5199 npm run test:e2e          # headless, last: slowest, most environmental
+PLAYWRIGHT_PORT=5199 npm run test:e2e -- <specs>   # headless, last: only the specs that cover the change
 ```
 
-- **The `Test Files` count DECREASED** versus the branch point. A decreased count with 0 failures
+The full unit, helper and browser suites run in hosted CI, not on a coding machine. A new tool is usually broad work: it
+takes the PR route (`docs/ORCHESTRATION.md`, "Choosing the delivery route").
+
+- **The `Test Files` count DECREASED** in the hosted run, compared exactly with the base commit's hosted inventory. A decreased count with 0 failures
   means files were deleted or renamed out of the glob: "a merge that silently drops test files is
   a failed merge."
 - **`prettier --check` failing on the two files you just wrote.** This happened for real. It is not
@@ -4031,9 +4034,9 @@ A blocked commit has not staged the fix, but it has not lost it. The second roun
 ```bash
 cd /Users/bkalynovskyi/ph/.kilo/worktrees/<integration-line>
 git merge --no-ff <leaf-branch>
-npm run tsc && npm run lint:check && npm run test && npm run test:e2e:unit
+npm run tsc && npm run lint:check && npm test -- <test files of the leaf>
 npm run build
-PLAYWRIGHT_PORT=5199 npm run test:e2e
+PLAYWRIGHT_PORT=5199 npm run test:e2e -- <specs of the leaf>
 ```
 
 Batching merges and then debugging four sets of failures at once is what `08-merge-plan.md` §"5. Cross-cutting state at merge time" — the "Rebase onto current main BEFORE merging, one worktree at a time" bullet explicitly warns against; the full gate after each merge is what makes "which merge broke it" answerable. The model is `f534335`, "merge: 15 review branches from the untouched-code campaign": 15 `rev2/*` leaves into `rev2/integration`, then that line into `main` with a body listing the highlights, the gates run, and the pin delta. The handoff doc ships inside the merge.
@@ -4077,9 +4080,9 @@ Do not use the worktree count as a test. `git worktree list` disagrees with `.gi
 
 - [ ] Up to date with `main`: `git log --oneline main..HEAD` empty, `git status --short` empty.
 - [ ] `npm run tsc` clean. `npm run lint:check` clean, including the files you wrote.
-- [ ] `npm run test`: 0 failed **and** the `Test Files` count has not decreased.
+- [ ] The change's test files pass locally; in the PR's hosted CI 0 failed **and** the `Test Files` count has not decreased.
 - [ ] `npm run test:e2e:unit` clean. `npm run build` clean.
-- [ ] `PLAYWRIGHT_PORT=<free port> npm run test:e2e` clean; any failure located in `e2e/OPEN_PROBLEMS.md` or declared a new defect.
+- [ ] `PLAYWRIGHT_PORT=<free port> npm run test:e2e -- <specs>` clean and hosted browser CI clean; any failure located in `e2e/OPEN_PROBLEMS.md` or declared a new defect.
 - [ ] Every new test fails without its fix, with the failure count recorded.
 - [ ] Handoff entry in the same commit as the finding; fixed entries deleted, not reworded.
 - [ ] `package.json` and `package-lock.json` unchanged; no new runtime dependency.
