@@ -10,6 +10,8 @@ import { AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { clickToolButton } from './helpers/toolbar-helpers';
 
 const banner = (page: Page) => page.getByTestId('autosave-recovery-banner');
+const slotNotice = (page: Page) => page.getByTestId('autosave-slot-notice');
+const WAITING = 'Another editor tab keeps the recovery copy';
 const RECOVERY_RELOAD_KEY = 'pework-1632-recovery-reload';
 
 const test = base.extend<{
@@ -24,6 +26,7 @@ const test = base.extend<{
         const police = new ConsolePolice(tab);
         police.attach();
         pages.set(tab, police);
+        await tab.addInitScript(countSlotOps);
         await tab.addInitScript(
           ({ key, bootWithCanvas }) => {
             localStorage.setItem('lightshopy_landing_viewed', 'true');
@@ -47,6 +50,30 @@ const test = base.extend<{
     }
   },
 });
+
+interface SlotOps {
+  reads: number;
+  writes: number;
+}
+
+function countSlotOps() {
+  const ops = { reads: 0, writes: 0 };
+  (window as Window & { slotOps?: SlotOps }).slotOps = ops;
+  const proto = IDBObjectStore.prototype as unknown as Record<string, (...args: unknown[]) => IDBRequest>;
+  const count = (methods: string[], kind: keyof SlotOps) => {
+    for (const method of methods) {
+      const original = proto[method]!;
+      proto[method] = function (this: IDBObjectStore, ...args: unknown[]) {
+        if (this.transaction.db.name === 'lightshop-autosave') ops[kind] += 1;
+        return original.apply(this, args);
+      };
+    }
+  };
+  count(['get', 'getAll', 'getKey', 'count', 'openCursor'], 'reads');
+  count(['put', 'add', 'delete', 'clear'], 'writes');
+}
+
+const NOTHING: SlotOps = { reads: 0, writes: 0 };
 
 interface StoredCopy {
   metadata: AutosaveMetadata;
@@ -148,37 +175,16 @@ async function reloadIntoRecovery(page: Page) {
   }
 }
 
-// Observe the transaction that finishes B's checkpoint attempt. Never wait for B's
-// bytes to *replace* A. An exclusive writer that refuses before IDB will need to
-// expose its explicit refusal here as a second terminal outcome.
-async function observePeerWrite(page: Page) {
-  await page.evaluate(() => {
-    const state = window as Window & { peerWrite?: string };
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (...args: Parameters<IDBObjectStore['put']>) {
-      const request = put.apply(this, args);
-      const tx = this.transaction;
-      if (tx.db.name === 'lightshop-autosave' && this.name === 'documents' && args[0]?.key === 'current') {
-        IDBObjectStore.prototype.put = put;
-        tx.addEventListener(
-          'complete',
-          () => {
-            state.peerWrite = 'complete';
-          },
-          { once: true }
-        );
-        tx.addEventListener(
-          'abort',
-          () => {
-            state.peerWrite = 'abort';
-          },
-          { once: true }
-        );
-      }
-      return request;
-    };
+/** What the tab's own code has asked of the recovery database since it loaded. Read it before any `readCopy` there. */
+const slotOps = (page: Page) => page.evaluate(() => (window as Window & { slotOps?: SlotOps }).slotOps);
+
+const canvasDigest = (page: Page) =>
+  getWorkspaceCanvas(page).evaluate(async (element) => {
+    const canvas = element as HTMLCanvasElement;
+    const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+    const digest = await crypto.subtle.digest('SHA-256', pixels);
+    return `${canvas.width}x${canvas.height}:${Array.from(new Uint8Array(digest)).join('.')}`;
   });
-}
 
 interface DismissProbe {
   observed?: { mode: IDBTransactionMode; metadata: AutosaveMetadata };
@@ -229,7 +235,9 @@ async function dismissObservation(page: Page) {
 const releaseDismiss = (page: Page) =>
   page.evaluate(() => (window as Window & { dismissProbe?: DismissProbe }).dismissProbe?.release?.());
 
-test.describe('PEWORK-1632 two-tab recovery qualification', () => {
+// One tab owns the recovery slot for as long as it is open (PEWORK-1651). A second tab therefore reads, writes and
+// offers nothing while the first one lives, and takes the slot over when it closes.
+test.describe('PEWORK-1632 two-tab recovery custody', () => {
   test.use({ initialEntry: 'start-page' });
   test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
 
@@ -243,142 +251,154 @@ test.describe('PEWORK-1632 two-tab recovery qualification', () => {
     await page.goto('/');
   });
 
-  test('a recovery copy is available from the same origin profile only', async ({
+  async function firstStroke(page: Page) {
+    await drawInBand(page, 0, [true, false, false]);
+    const copy = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
+    expect(psdInkBands(copy.psd)).toEqual([true, false, false]);
+    return copy;
+  }
+
+  test('a second tab of the same profile gets the copy only after the first one closes, and the same picture', async ({
     browser,
     page,
     context,
     openTab,
   }) => {
-    await drawInBand(page, 0, [true, false, false]);
-    const original = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
-    expect(psdInkBands(original.psd)).toEqual([true, false, false]);
+    const original = await firstStroke(page);
+    const picture = await canvasDigest(page);
 
     const sameProfile = await openTab(context, false);
-    await expect(banner(sameProfile)).toBeVisible();
-    expect(copyIdentity(await readCopy(sameProfile))).toEqual(copyIdentity(original));
+    await expect(slotNotice(sameProfile)).toContainText(WAITING);
+    await expect(banner(sameProfile)).toBeHidden();
+    expect(await slotOps(sameProfile)).toEqual(NOTHING);
 
     const isolatedContext = await browser.newContext();
     try {
       const isolated = await openTab(isolatedContext, true);
       await expect(getWorkspaceCanvas(isolated)).toBeVisible();
       await expect(banner(isolated)).toBeHidden();
+      await expect(slotNotice(isolated)).toBeHidden();
       expect(await readCopy(isolated)).toBeNull();
       expect(copyIdentity(await readCopy(page))).toEqual(copyIdentity(original));
     } finally {
       await isolatedContext.close();
     }
+
+    await page.close();
+    await expect(banner(sameProfile)).toBeVisible();
+    await expect(slotNotice(sameProfile)).toBeHidden();
+    expect(copyIdentity(await readCopy(sameProfile))).toEqual(copyIdentity(original));
+
+    await sameProfile.bringToFront();
+    await sameProfile.getByTestId('autosave-recovery-recover-button').click();
+    await expect(banner(sameProfile)).toBeHidden();
+    const { bands } = await canvasGeometry(sameProfile);
+    await waitForBands(sameProfile, bands, [true, false, false], { description: 'B recovered the A stroke' });
+    await expect.poll(() => canvasDigest(sameProfile), { message: 'the same bytes A showed' }).toBe(picture);
   });
 
-  test('a second live editor cannot take over an already committed recovery copy', async ({
+  test('a second live editor reads and writes nothing while the first one owns the slot', async ({
     page,
     context,
     openTab,
   }) => {
     await expect(getWorkspaceCanvas(page)).toBeVisible();
     const peer = await openTab(context, true);
-    await expect(getWorkspaceCanvas(peer)).toBeVisible();
+    await expect(slotNotice(peer)).toContainText(WAITING);
 
-    await drawInBand(page, 0, [true, false, false]);
-    const a = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
-    expect(psdInkBands(a.psd)).toEqual([true, false, false]);
-    expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(a));
-    await expect(banner(peer)).toBeHidden();
-
-    await observePeerWrite(peer);
+    // B draws first: once A's later stroke is checkpointed, B's own checkpoint delay has passed as well.
     await drawInBand(peer, 2, [false, false, true]);
-    await expect
-      .poll(() => peer.evaluate(() => (window as Window & { peerWrite?: string }).peerWrite), {
-        message: 'B reached a terminal autosave transaction',
-        timeout: 30_000,
-      })
-      .toBe('complete');
-    const seenByB = await readCopy(peer);
-    expect(copyIdentity(await readCopy(page))).toEqual(copyIdentity(seenByB));
-    if (!seenByB) throw new Error('B left no recovery copy');
-    expect.soft(copyIdentity(seenByB), 'B should leave the exact A copy intact').toEqual(copyIdentity(a));
-    expect.soft(psdInkBands(seenByB.psd), 'A’s stroke should survive B’s checkpoint').toEqual([true, false, false]);
+    const copy = await firstStroke(page);
+    expect(await slotOps(peer)).toEqual(NOTHING);
+    expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(copy));
+    await expect(banner(peer)).toBeHidden();
     await peer.close();
 
     await reloadIntoRecovery(page);
     await expect(banner(page)).toBeVisible();
-    const offered = await readCopy(page);
-    expect(copyIdentity(offered), 'reloading A should still offer A’s committed copy').toEqual(copyIdentity(a));
+    expect(copyIdentity(await readCopy(page)), 'reloading A still offers A’s copy').toEqual(copyIdentity(copy));
   });
 
-  test('Dismiss preserves a newer checkpoint already committed before comparison', async ({
+  test('a second editor with unsaved work is offered the first one’s copy, intact, when it takes over', async ({
     page,
     context,
     openTab,
   }) => {
-    await drawInBand(page, 0, [true, false, false]);
-    const original = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
-    expect(psdInkBands(original.psd)).toEqual([true, false, false]);
-    const peer = await openTab(context, false);
-    await expect(banner(peer)).toBeVisible();
-    expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(original));
+    await expect(getWorkspaceCanvas(page)).toBeVisible();
+    const peer = await openTab(context, true);
+    await expect(slotNotice(peer)).toContainText(WAITING);
+    await drawInBand(peer, 2, [false, false, true]);
+    const copy = await firstStroke(page);
+    expect(await slotOps(peer)).toEqual(NOTHING);
 
-    await drawInBand(page, 2, [true, false, true]);
-    const newer = await waitForCopy(
-      page,
-      'A commits before B dismisses',
-      (metadata) => metadata.documentId === original.metadata.documentId && metadata.historyIndex === 2
-    );
-    expect(psdInkBands(newer.psd)).toEqual([true, false, true]);
+    await page.close();
+    await expect(banner(peer)).toBeVisible();
+    expect(copyIdentity(await readCopy(peer)), 'A’s copy is intact while it is on offer').toEqual(copyIdentity(copy));
+  });
+
+  test('Dismiss in the tab that took over removes the offered copy in one readwrite transaction', async ({
+    page,
+    context,
+    openTab,
+  }) => {
+    const original = await firstStroke(page);
+    const peer = await openTab(context, false);
+    await expect(slotNotice(peer)).toContainText(WAITING);
+    await page.close();
+    await expect(banner(peer)).toBeVisible();
+
     await pauseDismissCompletion(peer);
     try {
       await peer.getByTestId('autosave-recovery-dismiss-button').click();
-      await expect.poll(() => dismissObservation(peer)).toMatchObject({ metadata: newer.metadata });
+      await expect
+        .poll(() => dismissObservation(peer))
+        .toMatchObject({ mode: 'readwrite', metadata: original.metadata });
+      expect(await readCopy(peer), 'the transaction that read the copy has already deleted it').toBeNull();
     } finally {
       await releaseDismiss(peer);
     }
-    await expect(banner(peer)).toBeVisible();
-    expect(copyIdentity(await readCopy(page))).toEqual(copyIdentity(newer));
-    await peer.bringToFront();
-    await peer.getByTestId('autosave-recovery-recover-button').click();
     await expect(banner(peer)).toBeHidden();
-    const { bands } = await canvasGeometry(peer);
-    await waitForBands(peer, bands, [true, false, true], {
-      description: 'B recovered both strokes from the newer checkpoint',
-    });
+    expect(await readCopy(peer)).toBeNull();
   });
 
-  test('Dismiss cannot erase a newer checkpoint committed after its comparison read', async ({
-    page,
-    context,
-    openTab,
-  }) => {
-    await drawInBand(page, 0, [true, false, false]);
-    const original = await waitForCopy(page, 'A commits its first stroke', ({ historyIndex }) => historyIndex === 1);
-    expect(psdInkBands(original.psd)).toEqual([true, false, false]);
+  // No supported UI schedule lets a second tab write while a first one is offered a copy, so the two commit orders are
+  // asked of the storage functions themselves, in the one tab that owns the slot.
+  test('the compare-delete never erases a newer checkpoint, whichever commits first', async ({ page }) => {
+    await firstStroke(page);
+    const result = await page.evaluate(async () => {
+      const load = (modulePath: string) => import(new URL(modulePath, window.location.origin).href);
+      const storage = (await load(
+        '/src/contexts/autosave-storage.ts'
+      )) as typeof import('../src/contexts/autosave-storage');
+      const original = (await storage.loadAutosave())!;
+      const newer = { buffer: original.buffer.slice(0), metadata: { ...original.metadata, savedAt: 1 } };
+      const offered = ({ metadata }: { metadata: { savedAt: number } }) =>
+        metadata.savedAt === original.metadata.savedAt;
+      const kept = async () => (await storage.loadAutosave())?.metadata.savedAt ?? null;
 
-    const peer = await openTab(context, false);
-    await expect(banner(peer)).toBeVisible();
-    expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(original));
+      await storage.saveAutosave(newer);
+      const committedFirst = await storage.clearAutosaveIfCurrent(offered);
+      const keptAfterFirst = await kept();
 
-    await pauseDismissCompletion(peer);
-    let newer: StoredCopy;
-    try {
-      await peer.getByTestId('autosave-recovery-dismiss-button').click();
-      await expect.poll(() => dismissObservation(peer)).toMatchObject({ metadata: original.metadata });
-      const comparison = await dismissObservation(peer);
-      // A completed atomic match has already deleted the original. The legacy
-      // split path still has its delete ahead of it and must not erase the next write.
-      expect(copyIdentity(await readCopy(page))).toEqual(
-        comparison?.mode === 'readwrite' ? null : copyIdentity(original)
-      );
-      await drawInBand(page, 2, [true, false, true]);
-      newer = await waitForCopy(page, 'A commits a newer checkpoint while the read result is held', (metadata) => {
-        return metadata.documentId === original.metadata.documentId && metadata.historyIndex === 2;
+      await storage.saveAutosave(original);
+      let concurrent: Promise<void> | undefined;
+      const committedSecond = await storage.clearAutosaveIfCurrent((record) => {
+        concurrent = storage.saveAutosave(newer);
+        return offered(record);
       });
-      expect(psdInkBands(newer.psd)).toEqual([true, false, true]);
-      expect(newer.digest).not.toBe(original.digest);
-    } finally {
-      await releaseDismiss(peer);
-    }
-    await expect(banner(peer)).toBeHidden();
-    expect(
-      copyIdentity(await readCopy(page)),
-      'Dismiss of the original copy must preserve the newer checkpoint'
-    ).toEqual(copyIdentity(newer));
+      await concurrent;
+      return {
+        committedFirst: committedFirst.status,
+        keptAfterFirst,
+        committedSecond: committedSecond.status,
+        keptAfterSecond: await kept(),
+      };
+    });
+    expect(result).toEqual({
+      committedFirst: 'other-copy',
+      keptAfterFirst: 1,
+      committedSecond: 'deleted',
+      keptAfterSecond: 1,
+    });
   });
 });
