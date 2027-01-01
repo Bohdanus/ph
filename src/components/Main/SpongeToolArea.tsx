@@ -61,6 +61,7 @@ export const SpongeToolArea = ({ className }: SpongeToolAreaProps) => {
       documentRevision,
       branchRevision,
       historyIndex,
+      previewLayers,
     },
   ] = useStore();
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
@@ -106,6 +107,7 @@ export const SpongeToolArea = ({ className }: SpongeToolAreaProps) => {
               id: activeLayerId,
               toolArgs: strokeArgs(points),
             }),
+          readPreview: () => previewLayers.current[activeLayerId],
           dropPreview: () => cancelLayerPreview(activeLayerId),
         });
         previewLayerIdRef.current = null;

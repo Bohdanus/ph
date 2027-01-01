@@ -26,6 +26,7 @@ const toolState = vi.hoisted((): { toolArgs: DodgeBurnToolArgs | null } => ({ to
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
+      previewLayers: { current: {} },
       containerRef: { current: document.createElement('div') },
       totalSize: { width: 200, height: 120 },
       get layers() {

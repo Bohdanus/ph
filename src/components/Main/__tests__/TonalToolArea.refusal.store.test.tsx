@@ -209,7 +209,7 @@ describe.each([
       expectSettled();
     };
 
-    return { layerId, press, drag, release, snapshot, expectSettled, expectNextStrokeAccepted };
+    return { layerId, area, press, drag, release, snapshot, expectSettled, expectNextStrokeAccepted };
   }
 
   it('is not said of a stroke that is accepted', async () => {
@@ -280,6 +280,43 @@ describe.each([
     // A tool switch flushes whatever preview is left: a stroke said to be refused must not be written by it.
     await run(() => now().layers.commitDirtyTool());
     expect(stroke.snapshot()).toEqual(before);
+  });
+
+  it('leaves the preview of a stroke begun before its refusal arrived', async () => {
+    const stroke = await openDocument();
+    const before = stroke.snapshot();
+    await stroke.press();
+    await stroke.drag();
+    const preview = () => now().store.previewLayers.current[stroke.layerId];
+    const refused = preview();
+    const operation = openPhysicalScope().holdOperation('a History command');
+    if (!('held' in operation)) throw new Error(`The page was not held: ${operation.refused}`);
+
+    let newer: unknown;
+    let kept: unknown;
+    // One task, so the next stroke starts before the refused commit's answer is read.
+    await act(async () => {
+      fireEvent.pointerUp(stroke.area, { button: 0, pointerId: 1, clientX: 8, clientY: 4 });
+      operation.held.release();
+      fireEvent.pointerDown(stroke.area, { button: 0, pointerId: 2, clientX: 2, clientY: 2 });
+      fireEvent.pointerMove(stroke.area, { pointerId: 2, clientX: 5, clientY: 2 });
+      newer = preview();
+      await Promise.resolve();
+      kept = preview();
+      fireEvent.pointerUp(stroke.area, { button: 0, pointerId: 2, clientX: 5, clientY: 2 });
+    });
+
+    expect(newer).toBeDefined();
+    expect(newer).not.toBe(refused);
+    expect(kept).toBe(newer);
+    const after = stroke.snapshot();
+    expect(after.history).toBe(before.history + 1);
+    const at = (pixels: number[], x: number, y: number) =>
+      pixels.slice((y * SIZE.width + x) * 4, (y * SIZE.width + x) * 4 + 4);
+    // The accepted stroke is written, and the refused one, which alone reached the far right, is not.
+    expect(at(after.pixels, 3, 2)).not.toEqual(at(before.pixels, 3, 2));
+    expect(at(after.pixels, 10, 4)).toEqual(at(before.pixels, 10, 4));
+    stroke.expectSettled();
   });
 
   it('is not carried to another layer, and does not come back', async () => {
