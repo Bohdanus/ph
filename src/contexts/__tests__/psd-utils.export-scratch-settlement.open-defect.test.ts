@@ -155,13 +155,16 @@ beforeEach(() => {
 });
 afterEach(() => {
   encoder.fault = null;
+  // The scope reset keeps memory debts, as the page would. Each test pays its own, or the next one starts refused.
+  healed = true;
+  pageView().retryUnsettledMemory();
   resetOpenPhysicalScopeForTests();
   vi.restoreAllMocks();
 });
 
 describe('savePsd scratch canvases: controls', () => {
   it.each(cases(['healthy', 'thrown', 'ignored', 'effective then thrown']))(
-    '%s reset, %s: the result and the borrowed rasters are the ones a healthy reset gives',
+    '%s reset, %s: the healthy bytes or the failure it had, and the borrowed rasters unchanged',
     async (reset, outcome) => {
       const reference = await exportWith(HEALTHY);
       const layers = twoLayers();
@@ -172,6 +175,7 @@ describe('savePsd scratch canvases: controls', () => {
       if (outcome === 'success') {
         expect(result.failure).toBeNull();
         expect(result.bytes).toEqual(reference.bytes);
+        // More than the 26 bytes of a PSD header, so that equality above is not between two stubs.
         expect(result.bytes!.length).toBeGreaterThan(26);
       } else {
         expect(result.bytes).toBeNull();
