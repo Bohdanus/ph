@@ -714,6 +714,44 @@ describe('a plan whose presentation is the legacy layers', () => {
     mounted.unmount();
   });
 
+  it('is refused before any drawing when giving back a refused composition leaves a debt: the fallback to the legacy layers does not paint', async () => {
+    // The composition is taken over and then found not renderer-identical, as in the test above; what it gives back leaves a real
+    // retirement unsettled, which is the debt the legacy fallback must then meet before it draws.
+    const made = composed();
+    (made.composite.layers as Record<string, MaterializedLayer>)[layerId] = {
+      ...made.composite.layers[layerId],
+      bounds: { ...pos, width: pos.width + 50 },
+    };
+    let owed: ReturnType<typeof oweMemory> | undefined;
+    made.releaseDetached.mockImplementation(() => {
+      owed = oweMemory();
+    });
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const before = mounted.store();
+    const paint = vi.fn(() => true);
+    expect(await publish(mounted, planTo(mounted, 0), operation, paint)).toEqual({
+      status: 'refused',
+      reason: 'memory',
+    });
+    expect(made.releaseDetached, 'what it had taken over was given back').toHaveBeenCalledTimes(1);
+    expect(made.releaseComposite).toHaveBeenCalledTimes(1);
+    expect(paint, 'the canvas in front of the user is not touched').not.toHaveBeenCalled();
+    expect(mounted.store(), 'the accepted state, and with it the backing it shows, is as it was').toBe(before);
+    expect(pageView().hasUnsettledMemory(), 'the debt the give-back left is still held').toBe(true);
+    // Once it is settled the same operation asks again and publishes through the legacy layers.
+    made.releaseDetached.mockImplementation(() => undefined);
+    owed!.settle();
+    expect(await publish(mounted, planTo(mounted, 0), operation, paint)).toEqual({
+      status: 'published',
+      presentation: 'legacy',
+    });
+    expect(paint).toHaveBeenCalledTimes(1);
+    operation.release();
+    mounted.unmount();
+  });
+
   it('is refused when the drawing leaves a debt, with no bitmap of its own to transfer: it has drawn, so the host restores, and nothing is installed', async () => {
     const mounted = mountOpen();
     const operation = hold(mounted);
