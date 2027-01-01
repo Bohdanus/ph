@@ -793,3 +793,21 @@ use. The public `commitDirtyTool()` already refuses at its entry, before the thr
 branches that write nothing (an emptied new draft, a placeholder never typed into, a draft
 naming a layer that is no longer Text), so an independent Save cannot discard a draft
 meanwhile.
+
+**The Text and Crop boxes are claimed like every other drag.** Both place, move, resize and rotate
+their box through `useRect`, which starts tracking, captures the pointer and previews as soon as
+it accepts a press, and then writes the draft's rectangle and angle from its own refs, so the
+route is refused at the press and not at the write. `useRectDragClaim` takes the existing document
+claim before the press reaches the hook: a command that holds the page refuses it (said once)
+before anything is tracked, captured, measured or previewed, and a drag already in flight keeps
+the claim until the hook has nothing pressed, so a command asked for meanwhile is refused and a
+stale release cannot land over it. The claim is given back for a press the hook refused, at the
+release, a cancel or a lost capture, and on unmount; the Text box gives it back first thing in
+its own release, because the implicit commit that release may cause refuses while a gesture is
+open. Crop's window-capture Escape leaves a held page alone (neither clears the draft nor
+swallows the key, which is the command's own cancel). The optional Small Caps preview answers
+'deferred' at its lower entry while a command holds the page, before it measures, allocates,
+renders, installs or paints, which its caller already reads as no fallback layout, no retry
+and no chrome; a draw-only retry that fires meanwhile drops that attempt and is not re-armed,
+and the next ordinary draw paints the accepted preview. The same-owner flush still clears its own preview. Composition that crosses the end of
+a command (the IME) is not handled here: it needs a native witness.
