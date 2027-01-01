@@ -12,7 +12,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const TYPED_ARRAY_NAMES = ['Float32Array', 'Uint8Array', 'Int32Array', 'Uint8ClampedArray'] as const;
+const TYPED_ARRAY_NAMES = ['Float64Array', 'Float32Array', 'Uint8Array', 'Int32Array', 'Uint8ClampedArray'] as const;
 type TypedArrayName = (typeof TYPED_ARRAY_NAMES)[number];
 
 type Allocation = { constructor: TypedArrayName; bytes: number };
@@ -21,6 +21,8 @@ type BufferConstructor = new (...args: unknown[]) => ArrayBufferView;
 
 const SIDE = 64;
 const PIXELS = SIDE * SIDE;
+/** What the blur holds at Smoothness 25, a radius of 6 pixels: 13 rows of floats and one row of double sums. */
+const RING_BYTES = 13 * SIDE * 4 + SIDE * 8;
 
 /**
  * A SIDE x SIDE blue field with a green stripe, built once before any stubbing so the fixture's own
@@ -122,11 +124,11 @@ describe('Color Replacement allocation footprint (measured in the test)', () => 
     expect(result.bytesPerPixel).toBe(5);
   });
 
-  it('contiguous, smoothness 25: adds the blur’s second Float32 buffer', () => {
+  it('contiguous, smoothness 25: adds the blur’s ring of rows, not a second Float32 buffer', () => {
     const result = measure('contiguous', 25);
 
     expect(result.changed).toBeGreaterThan(0);
-    expect(result.bytesPerPixel).toBe(13);
+    expect(result.bytesPerPixel * PIXELS).toBe(9 * PIXELS + RING_BYTES);
   });
 
   it('contiguous, nothing under the brush matches the sample: the flood queue is never allocated', () => {
@@ -139,11 +141,11 @@ describe('Color Replacement allocation footprint (measured in the test)', () => 
     expect(result.bytesPerPixel).toBe(5);
   });
 
-  it('discontinuous, smoothness 25: Float32 coverage + Uint8 eligibility + blur buffer', () => {
+  it('discontinuous, smoothness 25: Float32 coverage + Uint8 eligibility + the blur’s ring of rows', () => {
     const result = measure('discontinuous', 25);
 
     expect(result.changed).toBeGreaterThan(0);
-    expect(result.bytesPerPixel).toBe(9);
+    expect(result.bytesPerPixel * PIXELS).toBe(5 * PIXELS + RING_BYTES);
   });
 });
 
