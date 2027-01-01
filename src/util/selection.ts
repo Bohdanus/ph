@@ -1032,12 +1032,23 @@ function rasterizePackedMaskCoverage(
   return { values, preservesCoverage: true };
 }
 
-function chamferDistanceFromSeeds(seedMask: Uint8Array, width: number, height: number): Float32Array {
+/**
+ * Each pixel's chamfer distance to the nearest seed, a pixel whose coverage byte is within `lowest`..`highest`. A pixel
+ * past the end of `coverage` has no byte (it compares false both ways) and is never a seed.
+ */
+function chamferDistanceFromSeeds(
+  coverage: Uint8Array,
+  width: number,
+  height: number,
+  lowest: number,
+  highest: number
+): Float32Array {
   const distance = new Float32Array(width * height);
   const infinity = 1_000_000;
 
   for (let i = 0; i < distance.length; i++) {
-    distance[i] = seedMask[i] ? 0 : infinity;
+    const byte = coverage[i]!;
+    distance[i] = byte >= lowest && byte <= highest ? 0 : infinity;
   }
 
   for (let y = 0; y < height; y++) {
@@ -1118,21 +1129,9 @@ function featherAlphaMask(
     return hardMask;
   }
 
-  const outsideSeeds = new Uint8Array(binaryMask.length);
-  const insideSeeds = new Uint8Array(binaryMask.length);
-
-  for (let i = 0; i < binaryMask.length; i++) {
-    if (useCoverage) {
-      insideSeeds[i] = binaryMask[i] === 255 ? 1 : 0;
-      outsideSeeds[i] = binaryMask[i] === 0 ? 1 : 0;
-    } else {
-      insideSeeds[i] = binaryMask[i];
-      outsideSeeds[i] = binaryMask[i] ? 0 : 1;
-    }
-  }
-
-  const distanceToOutside = chamferDistanceFromSeeds(outsideSeeds, width, height);
-  const distanceToInside = chamferDistanceFromSeeds(insideSeeds, width, height);
+  // A byte of 0 is outside. Of a coverage mask only a full byte is inside; of the 0/1 fallback, any set one.
+  const distanceToOutside = chamferDistanceFromSeeds(binaryMask, width, height, 0, 0);
+  const distanceToInside = chamferDistanceFromSeeds(binaryMask, width, height, useCoverage ? 255 : 1, 255);
   // Each pixel below reads only its own coverage and the finished distance planes, so the result may replace it.
   const alphaMask = ownsBinaryMask ? binaryMask : new Uint8Array(binaryMask.length);
 
@@ -1456,7 +1455,7 @@ function rectContour({ x, y }: Point, { width, height }: Size): Point[] {
  * Every mask is feathered from the pixels selected inside the document, so a selection that lies
  * wholly outside it has no halo either, however close it is.
  */
-function getMaskedCopyBounds(outline: Point[], featherRadius: number, imageSize: Size): Pos | null {
+export function getMaskedCopyBounds(outline: Point[], featherRadius: number, imageSize: Size): Pos | null {
   if (!getSelectionCanvasBounds(outline, 0, imageSize)) return null;
   return getSelectionCanvasBounds(outline, Math.ceil(Math.max(0, featherRadius)), imageSize);
 }

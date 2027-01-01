@@ -16,8 +16,8 @@ const SNAPSHOT = 4;
 const MASKED = SNAPSHOT + 4 + 1 + 1;
 /** The canvas a contour is filled on to find its coverage, and that canvas's readback. */
 const DRAWN_COVERAGE = 4 + 4;
-/** Two seed planes and two float distance planes. */
-const FEATHER = 2 + 8;
+/** Two float distance planes. */
+const FEATHER = 8;
 
 /** The most bytes a pixel of the snapshot the copy of `selection` holds at once, the retained snapshot included. */
 export function selectionCopyBytesPerPixel(selection: Selection): number {

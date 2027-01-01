@@ -452,9 +452,11 @@ describe('magicEraser opacity boundary', () => {
   });
 
   describe('with a selection', () => {
+    // The fifth vertex keeps this outline on the whole-raster mask, which these cases stand in for (PEWORK-2110).
     const selection = {
       points: [
         { x: 0, y: 0 },
+        { x: 0.5, y: 0 },
         { x: 1, y: 0 },
         { x: 1, y: 4 },
         { x: 0, y: 4 },

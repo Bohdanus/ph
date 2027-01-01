@@ -5,7 +5,12 @@
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createFeatheredAlphaMask, createSelectionAlphaMask, createSelectionRegionMask } from '../selection.ts';
+import {
+  alphaFromSignedDistance,
+  createFeatheredAlphaMask,
+  createSelectionAlphaMask,
+  createSelectionRegionMask,
+} from '../selection.ts';
 import { encodeRasterSelectionMask } from '../selection-mask.ts';
 import type { Size } from '../../contexts/general-types.ts';
 
@@ -26,7 +31,109 @@ const packedAt = (bits: Size, x: number, y: number, fill: number, random: () => 
   return { points: [], rasterMask: { ...encoded!, x, y } };
 };
 
+/** The distance transform as it was before PEWORK-2111, reading a seed plane of its own. */
+function distanceFromSeedPlane(seeds: Uint8Array, width: number, height: number): Float32Array {
+  const distance = new Float32Array(width * height);
+  for (let i = 0; i < distance.length; i++) distance[i] = seeds[i] ? 0 : 1_000_000;
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const index = y * width + x;
+      let best = distance[index]!;
+      if (x > 0) best = Math.min(best, distance[index - 1]! + 1);
+      if (y > 0) best = Math.min(best, distance[index - width]! + 1);
+      if (x > 0 && y > 0) best = Math.min(best, distance[index - width - 1]! + Math.SQRT2);
+      if (x < width - 1 && y > 0) best = Math.min(best, distance[index - width + 1]! + Math.SQRT2);
+      distance[index] = best;
+    }
+  }
+  for (let y = height - 1; y >= 0; y--) {
+    for (let x = width - 1; x >= 0; x--) {
+      const index = y * width + x;
+      let best = distance[index]!;
+      if (x < width - 1) best = Math.min(best, distance[index + 1]! + 1);
+      if (y < height - 1) best = Math.min(best, distance[index + width]! + 1);
+      if (x < width - 1 && y < height - 1) best = Math.min(best, distance[index + width + 1]! + Math.SQRT2);
+      if (x > 0 && y < height - 1) best = Math.min(best, distance[index + width - 1]! + Math.SQRT2);
+      distance[index] = best;
+    }
+  }
+  return distance;
+}
+
+/** The feather as it was before PEWORK-2111: a full plane of seeds for each side of the edge. */
+function featherWithSeedPlanes(
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  radius: number,
+  antiAlias: boolean,
+  preservesCoverage: boolean
+): Uint8Array {
+  const useCoverage = preservesCoverage || mask.some((value) => value > 1);
+  if (Math.max(0, radius) === 0) {
+    return mask.map((value) => {
+      if (useCoverage) return antiAlias ? value : value >= 128 ? 255 : 0;
+      return value ? 255 : 0;
+    });
+  }
+  const outside = new Uint8Array(mask.length);
+  const inside = new Uint8Array(mask.length);
+  for (let i = 0; i < mask.length; i++) {
+    inside[i] = useCoverage ? (mask[i] === 255 ? 1 : 0) : mask[i]!;
+    outside[i] = useCoverage ? (mask[i] === 0 ? 1 : 0) : mask[i] ? 0 : 1;
+  }
+  const toOutside = distanceFromSeedPlane(outside, width, height);
+  const toInside = distanceFromSeedPlane(inside, width, height);
+  return mask.map((value, i) => {
+    const signed = useCoverage && value > 0 && value < 255 ? value / 255 - 0.5 : value ? toOutside[i]! : -toInside[i]!;
+    return alphaFromSignedDistance(signed, radius, antiAlias);
+  });
+}
+
 afterEach(() => vi.unstubAllGlobals());
+
+describe('distance planes filled straight from the coverage', () => {
+  it('give the bytes the seed planes gave, whatever the coverage, its length and the radius', () => {
+    const random = seeded(2111);
+    const pick = <T>(values: readonly T[]) => values[Math.floor(random() * values.length)]!;
+    const byte = () => Math.floor(random() * 256);
+    // The 0/1 fallback, a canvas mask, every byte, only partial bytes (no seed on either side), one value throughout.
+    const kinds: Record<string, () => number> = {
+      binary: () => pick([0, 1]),
+      solid: () => pick([0, 255]),
+      any: byte,
+      sparse: () => (random() < 0.9 ? pick([0, 255]) : byte()),
+      partial: () => 1 + Math.floor(random() * 254),
+      faint: () => pick([0, 1, 254]),
+      none: () => 0,
+      all: () => 255,
+      set: () => 1,
+    };
+
+    for (const [kind, value] of Object.entries(kinds)) {
+      for (let run = 0; run < 40; run += 1) {
+        const width = pick([1, 2, 9, 17, 40]);
+        const height = pick([1, 3, 8, 23]);
+        // Shorter and longer than the raster too: a pixel the input has no byte for is a seed of neither side.
+        const length = Math.max(0, width * height + pick([0, 0, 0, -1, -width, 5]));
+        const coverage = Uint8Array.from({ length }, value);
+        const radius = pick([-3, 0, 0.2, 1, 2, 3.8, 7, 15, 250, 1_000_000, 2_000_000, Number.NaN]);
+        for (const antiAlias of [true, false]) {
+          for (const preservesCoverage of [true, false]) {
+            const given = coverage.slice();
+
+            const actual = createFeatheredAlphaMask(given, width, height, radius, antiAlias, preservesCoverage);
+
+            const expected = featherWithSeedPlanes(coverage, width, height, radius, antiAlias, preservesCoverage);
+            const name = `${kind} ${run}: ${width}x${height} length ${length} r${radius} ${antiAlias} ${preservesCoverage}`;
+            expect(firstDifferingByte(actual, expected), name).toBe(-1);
+            expect(firstDifferingByte(given, coverage), `${name}: the input`).toBe(-1);
+          }
+        }
+      }
+    }
+  });
+});
 
 describe('selection alpha written into its own coverage', () => {
   it('equals the detached feather of that coverage, over placements, fills, radii and anti-aliasing', () => {
@@ -179,9 +286,9 @@ describe('selection alpha written into its own coverage', () => {
 
   it.each([
     ['without a feather', 0, 1],
-    // The coverage, and a plane of seeds for each side of the edge.
-    ['with one', 3, 3],
-  ])('makes %s no second array for the result', (_, radius, rasterSized) => {
+    // The coverage alone: the distance planes are floats, and they are filled straight from it.
+    ['with one', 3, 1],
+  ])('makes %s no byte array but the coverage', (_, radius, rasterSized) => {
     const size = { width: 64, height: 48 };
     const selection = packedAt({ width: 20, height: 20 }, 10.5, 8.25, 0.6, seeded(1));
     const lengths: number[] = [];
