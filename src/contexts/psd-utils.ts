@@ -9,6 +9,7 @@ import { documentFrameSize, resolveDocumentFrame, type DocumentFrame } from './d
 import { squareResolution, toDocumentResolution, type DocumentResolution } from './document-resolution.ts';
 import { MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
 import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
+import { psdProfileWarning } from './psd-profile-warning.ts';
 import { visitPsdRecords } from './psd-preflight.ts';
 import { putRgbaPixels, type RgbaImageData } from './raster-utils.ts';
 import { inflatePsdChannel } from './psd-zip-channel.ts';
@@ -237,6 +238,8 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
   if (options.isWanted && !options.isWanted()) throw new Error('The PSD load was superseded before it was decoded');
   const layers: LayersRecord = {};
   const warnings: string[] = [];
+  const profileWarning = psdProfileWarning(buffer);
+  if (profileWarning) warnings.push(profileWarning);
   const psd = readPsd(buffer, {
     useRawData: true,
     skipThumbnail: true,
