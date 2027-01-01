@@ -132,6 +132,9 @@ const FEATHER_LIMIT = 1_000_000;
  * Whether `createSelectionRegionMask` gives exactly the whole-raster mask's coverage: a readable packed mask on whole
  * pixels whose padded region is within the helper's limit. Polygons, fractional origins and malformed or incomplete
  * snapshots (old history) keep the whole-raster path.
+ *
+ * Not `regionalSelectionMask`: it builds the whole mask for any raster over the selection pixel limit, the large photo
+ * this path is for, and it has none of the origin, feather and snapshot-shape limits held here.
  */
 const qualifiesForRegion = (selection: SelectionProcessorSnapshot, { width, height }: Size): boolean => {
   const { points, rasterMask, featherRadius, antiAlias } = selection;
