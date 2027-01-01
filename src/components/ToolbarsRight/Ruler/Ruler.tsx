@@ -1,8 +1,10 @@
-import React from 'react';
+import React, { useReducer } from 'react';
 
+import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { formatRulerAngle, formatRulerDistance, measureRuler } from '../../../tools/ruler.ts';
-import { clearRulerMeasurement, useRulerMeasurement } from '../../../tools/ruler-measurement-store.ts';
+import { clearRulerMeasurement, rulerEpoch, useRulerMeasurement } from '../../../tools/ruler-measurement-store.ts';
+import { isAcceptedPhoto } from '../../Main/samplingSource.ts';
 
 const BAR_CLASS = 'flex h-full flex-row items-center gap-5';
 const READOUT_CLASS = 'text-[10px] font-medium text-gray-700 dark:text-gray-300';
@@ -43,6 +45,9 @@ const CLEAR_CLASS =
 const Ruler: React.FC<{}> = () => {
   const { getToolArgs } = useCurrentTool();
   const measurement = useRulerMeasurement();
+  const [{ documentId, documentRevision, documentFrame, getCurrentState }] = useStore();
+  const epoch = rulerEpoch();
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
 
   // The bar belongs to the tool, so it reads as absent for any other one rather than reporting a
   // stale line's numbers under a different tool's name.
@@ -65,6 +70,14 @@ const Ruler: React.FC<{}> = () => {
       value: secondLeg === null || secondLeg === undefined ? '' : formatRulerDistance(secondLeg),
     },
   ];
+
+  // PEWORK-2189: this bar can be clicked after another photo's line is in the store and before it is redrawn. A refused
+  // click redraws it, so that a line restored unchanged to the same photo can still be cleared by the next click.
+  const handleClear = () => {
+    const rendered = { documentId, documentRevision, documentFrame };
+    if (rulerEpoch() === epoch && isAcceptedPhoto(getCurrentState(), rendered)) clearRulerMeasurement();
+    else redraw();
+  };
 
   return (
     <div className={BAR_CLASS}>
@@ -91,7 +104,7 @@ const Ruler: React.FC<{}> = () => {
         type="button"
         id="ruler-clear"
         className={CLEAR_CLASS}
-        onClick={clearRulerMeasurement}
+        onClick={handleClear}
         disabled={!measurement}
         data-testid="ruler-clear"
       >

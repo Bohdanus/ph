@@ -94,7 +94,8 @@ trusting a figure stored here.
   never by a caller). The paint callback of that command is shown `detachLayersForPaint()`
   of the layers it will install: plain metadata detached and frozen, native rasters
   borrowed, and each source object detached once so the renderer's bitmap-holds-this-source
-  cache still hits from paint to paint. The reducer accepts
+  cache still hits from paint to paint; the cache compares an opaque frozen token that a
+  source and its detached views share, never the state's own source object. The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
 - **The reducer has 40 case arms**, covering the public and internal kinds. The

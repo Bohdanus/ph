@@ -314,15 +314,42 @@ describe('a source object and the renderer’s cache of "this bitmap holds exact
     const beforeView = made.length;
     paint(view());
     expect(made.length - beforeView, 'and the paint finds what the layer left').toBe(hit);
-    expect(sourceIdentity(view().source!)).toBe(state.source);
-    expect(sourceIdentity(state.source!), 'a source that was not detached is itself').toBe(state.source);
+    expect(sourceIdentity(view().source!), 'the view and the state’s source have the one token').toBe(
+      sourceIdentity(state.source!)
+    );
   });
 
-  it('names the state’s own source object even for a view of a view', () => {
+  it('gives a source, its view and a view of a view one token, and an equal but new source another', () => {
     const state = shapeLayer(cachedBitmap());
     const once = detachLayersForPaint(recordOf(state));
     const twice = detachLayersForPaint(once);
-    expect(sourceIdentity(twice.shape!.source!)).toBe(state.source);
+    const token = sourceIdentity(state.source!);
+    expect(sourceIdentity(once.shape!.source!)).toBe(token);
+    expect(sourceIdentity(twice.shape!.source!)).toBe(token);
+    const equalButNew = shapeLayer(state.bitmap as ImageBitmap, {
+      source: structuredClone(state.source) as Layer['source'],
+    });
+    expect(sourceIdentity(equalButNew.source!), 'never a structural match').not.toBe(token);
+  });
+
+  it('gives a host that is handed the view nothing to reach the state’s source with', () => {
+    const state = shapeLayer(cachedBitmap());
+    const args = (state.source as { args: { color: string } }).args;
+    const view = detachLayersForPaint(recordOf(state)).shape!;
+
+    const token = sourceIdentity(view.source!) as Record<string, unknown>;
+
+    expect(token, 'not the state’s source, and not the view').not.toBe(state.source);
+    expect(token).not.toBe(view.source);
+    expect(Object.isFrozen(token)).toBe(true);
+    expect(Reflect.ownKeys(token)).toEqual([]);
+    expect(Object.getPrototypeOf(token)).toBe(Object.prototype);
+    refuses(() => {
+      token.args = { color: '#ff0000' };
+    });
+    expect(args.color, 'the state’s source is as it was').toBe('#000000');
+    expect((view.source as { args: { color: string } }).args.color).toBe('#000000');
+    expect(JSON.stringify(token)).toBe('{}');
   });
 
   it('misses when the source object is new, which is the comparison a new source needs', () => {
