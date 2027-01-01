@@ -291,27 +291,38 @@ const blendReplacementPixel = (
 const blurStrength = (strength: Float32Array, width: number, height: number, radius: number): Float32Array => {
   if (radius <= 0) return strength;
 
-  const horizontal = new Float32Array(strength.length);
   const window = radius * 2 + 1;
+  // Only the horizontally blurred rows one output row reads are held, each in slot `row % rows` (PEWORK-2140).
+  const rows = Math.min(height, window);
+  const ring = new Float32Array(rows * width);
+  // One output row's sums, in double precision. Adding a whole source row at a time keeps the order each pixel adds its
+  // values in, and reads the ring straight through.
+  const sums = new Float64Array(width);
+  let next = 0;
 
   for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      let sum = 0;
-      for (let offset = -radius; offset <= radius; offset++) {
-        sum += strength[y * width + clamp(x + offset, 0, width - 1)];
+    // A row is blurred across once, before the output is written over it. The horizontal pass reads only its own row, and
+    // the slot it takes last held a row above the window.
+    for (const last = Math.min(height - 1, y + radius); next <= last; next++) {
+      const slot = (next % rows) * width;
+      for (let x = 0; x < width; x++) {
+        let sum = 0;
+        for (let offset = -radius; offset <= radius; offset++) {
+          sum += strength[next * width + clamp(x + offset, 0, width - 1)];
+        }
+        ring[slot + x] = sum / window;
       }
-      horizontal[y * width + x] = sum / window;
     }
-  }
-
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      let sum = 0;
-      for (let offset = -radius; offset <= radius; offset++) {
-        sum += horizontal[clamp(y + offset, 0, height - 1) * width + x];
+    sums.fill(0);
+    for (let offset = -radius; offset <= radius; offset++) {
+      const slot = (clamp(y + offset, 0, height - 1) % rows) * width;
+      for (let x = 0; x < width; x++) {
+        sums[x] += ring[slot + x];
       }
-      // Reuse the caller's strength buffer instead of holding a second output-sized blur array.
-      strength[y * width + x] = sum / window;
+    }
+    // Reuse the caller's strength buffer instead of holding a second output-sized blur array.
+    for (let x = 0; x < width; x++) {
+      strength[y * width + x] = sums[x] / window;
     }
   }
 
