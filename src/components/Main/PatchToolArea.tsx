@@ -33,6 +33,7 @@ type DragState = {
   origin: Point & Size;
   args: PatchToolArgs;
   pointerTarget: HTMLElement;
+  hasPreview: boolean;
 };
 
 export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
@@ -82,13 +83,15 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     donorPoint: documentPointToLayerLocal(donorPoint, layerOrigin),
   });
 
-  const donorForEvent = (event: PointerEvent<HTMLDivElement>, state: DragState) => {
-    const current = getLocalCoords(event);
+  const donorAt = (current: Point, state: DragState) => {
     return {
       x: state.selectionPos.x + current.x - state.start.x,
       y: state.selectionPos.y + current.y - state.start.y,
     };
   };
+
+  // A patch onto itself is not a no-op: it composites translucent pixels over their own copy (PEWORK-2237).
+  const isAtStart = (point: Point, state: DragState) => point.x === state.start.x && point.y === state.start.y;
 
   const isDragContextCurrent = (state: DragState) => {
     const current = getCurrentState();
@@ -157,6 +160,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
         origin: { ...origin },
         args: { ...args },
         pointerTarget: event.currentTarget,
+        hasPreview: false,
       };
     } catch {
       if (pointerCaptured) releaseCapturedPointer(event.currentTarget, event.pointerId);
@@ -172,9 +176,16 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       cancel(event);
       return;
     }
+    const point = getLocalCoords(event);
+    if (isAtStart(point, state)) {
+      if (state.hasPreview) cancelLayerPreview(state.layerId);
+      state.hasPreview = false;
+      return;
+    }
+    state.hasPreview = true;
     tempUpdateLayer({
       id: state.layerId,
-      toolArgs: buildArgs(state.args, donorForEvent(event, state), state.selectionPos, state.origin),
+      toolArgs: buildArgs(state.args, donorAt(point, state), state.selectionPos, state.origin),
     });
   };
 
@@ -185,7 +196,17 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       cancel(event);
       return;
     }
-    const donorPoint = donorForEvent(event, state);
+    const point = getLocalCoords(event);
+    if (isAtStart(point, state)) {
+      if (state.hasPreview) cancel(event);
+      else {
+        dragRef.current = null;
+        releaseCapturedPointer(state.pointerTarget, state.pointerId);
+        releaseDocumentGesture('patch-tool', state.pointerId);
+      }
+      return;
+    }
+    const donorPoint = donorAt(point, state);
     dragRef.current = null;
     let committed = false;
     try {
