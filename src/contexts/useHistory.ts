@@ -1,4 +1,4 @@
-import { buildHistoryReplay } from './history-replay-build.ts';
+import { buildHistoryReplay, type HistoryReplayBuild } from './history-replay-build.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
 import type { LayersRecord } from './layer-types.ts';
@@ -206,6 +206,7 @@ export const useHistory = () => {
       documentRevision,
       clearPreviewLayers,
       getCurrentState,
+      previewLayers,
       isReleasingBackings,
       publishDurableNavigationPresentation,
       replayAnchor,
@@ -288,6 +289,22 @@ export const useHistory = () => {
   function drawReplay(replayLayers: LayersRecord, frame: DocumentFrame) {
     const canvas = canvasRef.current;
     return !canvas || drawLayersToCanvas(canvas, getSortedLayersArray(replayLayers), frame, undefined, dpr, true);
+  }
+
+  /**
+   * Gives back what a replay that was not accepted made. A tool preview staged while it was pending draws from its
+   * layers, so a preview holds its canvases as the accepted layers do.
+   */
+  function releaseReplay(built: HistoryReplayBuild | undefined) {
+    if (!built) return;
+    const { layers, deletedLayers } = getCurrentState();
+    built.releaseUnheld([
+      ...Object.values(layers),
+      ...Object.values(deletedLayers ?? {}),
+      ...Object.values(previewLayers?.current ?? {}).flatMap(({ layer, baseLayer }) =>
+        baseLayer ? [layer, baseLayer] : [layer]
+      ),
+    ]);
   }
 
   /**
@@ -427,8 +444,9 @@ export const useHistory = () => {
     // Legacy replay remains the structural substrate and complete fallback. The
     // durable publication paints the normal path when every identity, coverage,
     // and materialization gate succeeds.
+    let built: HistoryReplayBuild | undefined;
     try {
-      const built = buildHistoryReplay({
+      built = buildHistoryReplay({
         accepted: current,
         entries: replayEntries,
         targetIndex,
@@ -453,6 +471,7 @@ export const useHistory = () => {
         // A refusal writes no anchor and moves no pending attempt.
         attemptId = null;
         replayDispatched = false;
+        releaseReplay(built);
         return Promise.resolve();
       }
       if (replayAnchor) {
@@ -614,6 +633,8 @@ export const useHistory = () => {
           throw rollbackError;
         }
       }
+      // The accepted state is back, or never left: what this replay made and it does not hold has no owner any more.
+      releaseReplay(built);
       // The entry that failed, when replay names one: it can lie before the navigation's target.
       const failed =
         error instanceof HistoryReplayEntryError
