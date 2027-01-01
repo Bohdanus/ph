@@ -11,6 +11,7 @@ import {
   type WorkspaceMemoryLedger,
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { resizeHeightFirst } from './backing-resize.ts';
 import { chargedDisplayBytes, keptDisplayScale, retryDisplayBacking } from './display-backing.ts';
 import { DISPLAY_CANVAS_COUNT } from './display-canvases.ts';
 import type { DocumentSlice } from './document-slice.ts';
@@ -71,7 +72,8 @@ export function shellActivationBytes(target: PhotoToShow, ratio: number): number
 /**
  * With `outgoing` on screen: its four display canvases, the compositor's staging canvas at the new size and its copy of the
  * document canvas at the old one. Canvases of another size are resized in place, which makes a new backing for each; what
- * they replace is not deducted. Width is set before height, so one of them passes through the new width at the old height.
+ * they replace is not deducted. When both sides differ, one of them passes through a backing with the new size on one side and
+ * the old on the other, in the order `resizeHeightFirst` gives.
  * `overlayRatio` is the scale the three overlays really have, which a refused growth leaves behind `ratio`.
  */
 export function neighborActivationBytes(
@@ -93,7 +95,10 @@ export function neighborActivationBytes(
   ] as const) {
     if (size.width === to.width && size.height === to.height) continue;
     resizedCanvases += canvases;
-    passing = Math.max(passing, rgba8Bytes(to.width, size.height));
+    // One changed side is one write, straight to the new size.
+    if (size.width === to.width || size.height === to.height) continue;
+    const between = resizeHeightFirst(size, to) ? rgba8Bytes(size.width, to.height) : rgba8Bytes(to.width, size.height);
+    passing = Math.max(passing, between);
   }
   const resized = resizedCanvases ? checkedAdd(checkedMul(newBytes, resizedCanvases - 1), passing) : 0;
   return [
