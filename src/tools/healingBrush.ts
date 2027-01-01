@@ -120,7 +120,7 @@ export const healStrokes = (
 /**
  * The rectangle holding every pixel the dabs sample as donor, and whether they can write none of it. Writes stay inside
  * the union of the dab spans. The solve also samples one pixel beyond each span, so that ring counts. `null` when this
- * cannot be derived or no dab reaches the raster.
+ * cannot be derived.
  */
 const donorArea = (centers: Point[], offset: Point, radius: number, raster: Size) => {
   if (!isFinitePoint(offset) || !Number.isInteger(raster.width) || !Number.isInteger(raster.height)) return null;
@@ -138,7 +138,8 @@ const donorArea = (centers: Point[], offset: Point, radius: number, raster: Size
     right = Math.max(right, span.right);
     bottom = Math.max(bottom, span.bottom);
   }
-  if (left > right) return null;
+  // Every span is clipped away: no dab reads or writes, so no donor has to be kept.
+  if (left > right) return { untouched: true } as const;
 
   // Rounding and clamping never reorder coordinates, so the two corners bound every donor pixel.
   const first = donorPoint(Math.max(0, left - 1), Math.max(0, top - 1), offset, raster);
@@ -158,7 +159,7 @@ const donorArea = (centers: Point[], offset: Point, radius: number, raster: Size
 };
 
 /**
- * The donor the strokes read: the working buffer itself when no dab can write a donor pixel, else a copy made before the
+ * The donor the strokes read: the working buffer itself when no dab can write a donor pixel or none reaches the raster, else a copy made before the
  * first dab, of the donor rectangle alone where it is known and of the whole read-back where it is not.
  */
 const donorFor = (
