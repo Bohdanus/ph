@@ -318,6 +318,8 @@ node scripts/king-pr-intake.mjs SNAPSHOT.json
 
 `--help` summarises the input; `repository` is required too, and `scripts/lib/king-pr-intake.mjs` gives the fields of each record. Exit 3 means access was incomplete, or the `origin` and `mirror` tips were missing or differ, so the report cannot show that nothing is waiting. A lead is a suggestion for the owner's normal intake: it creates no ticket, claim or skip. Read its card first, because the report can name a lead for an unowned card that is already in `Review`.
 
+`--queue INPUT.json` takes the handoff input described below and prints one line per open PR, by lane: repair, review, CI waiting, publish ready, unknown, blocked or draft, delivered. It is a read-only projection: a PR counts as review or repair work only with an explicit handoff fact, a released writer and a complete card list. `--help` and `scripts/lib/king-pr-queue.mjs` list the facts.
+
 To turn that report into tickets (the coordination loop's job, once per normal run), use the handoff. It plans and prints SQL; it runs nothing.
 
 1. `node scripts/king-pr-intake.mjs --cards-sql PEWORK-12,...` prints a read-only query; name the parent cards your leads use. Run it, and take `cards` and `cardTotal` from its result.
