@@ -12,7 +12,7 @@ import { useBarOverflow } from '../useBarOverflow.ts';
 type Part = {
   id: string;
   w: number;
-  kind?: 'slider' | 'help' | 'button' | 'select';
+  kind?: 'slider' | 'help' | 'button' | 'select' | 'status' | 'live' | 'pin' | 'nested-status';
   text?: string;
   min?: number;
   /** A second line, with both lines grouped in one element the way the Magnetic Lasso writes its hint. */
@@ -64,6 +64,27 @@ function Bar({
                     ) : (
                       <div>{part.text ?? 'Click to start'}</div>
                     )}
+                  </div>
+                );
+              }
+              if (part.kind === 'status' || part.kind === 'live' || part.kind === 'pin') {
+                return (
+                  <div
+                    key={part.id}
+                    data-id={part.id}
+                    data-w={part.w}
+                    role={part.kind === 'status' ? 'status' : undefined}
+                    aria-live={part.kind === 'live' ? 'polite' : undefined}
+                    data-bar-pin={part.kind === 'pin' ? '' : undefined}
+                  >
+                    notice
+                  </div>
+                );
+              }
+              if (part.kind === 'nested-status') {
+                return (
+                  <div key={part.id} data-id={part.id} data-w={part.w}>
+                    <span role="status">notice</span>
                   </div>
                 );
               }
@@ -247,6 +268,19 @@ describe('useBarOverflow', () => {
     const { container } = render(<Bar width={600} parts={parts} />);
     expect(moved(container)).toEqual(['s3']);
   });
+
+  it.each(['status', 'live', 'pin', 'nested-status'] as const)(
+    'never moves a %s notice, whether the mark is on the row child or inside it (PEWORK-2031)',
+    (kind) => {
+      const parts: Part[] = [
+        { id: 'size', w: 200, kind: 'slider' },
+        { id: 'mode', w: 200 },
+        { id: 'notice', w: 300, kind },
+      ];
+      const { container } = render(<Bar width={450} parts={parts} />);
+      expect(moved(container)).toEqual(['size', 'mode']);
+    }
+  );
 
   it('never moves a pinned action button, and moves only what can move when the row cannot fit', () => {
     const parts: Part[] = [

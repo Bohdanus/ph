@@ -14,7 +14,7 @@ export function SelectionPixelBudgetNotice() {
   return (
     <div
       aria-live="polite"
-      className="min-w-60 rounded border border-amber-200 bg-amber-50 px-2 py-1 text-[10px] text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+      className="min-w-60 max-w-72 rounded border border-amber-200 bg-amber-50 px-2 py-0.5 text-[10px] leading-tight text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
       role="status"
     >
       Color-based selection is unavailable above {MAX_RASTER_SELECTION_PIXELS.toLocaleString()} pixels. This document
