@@ -13,6 +13,7 @@ import { replayDurableDocument } from '../../../contexts/durable-replay.ts';
 import { composeDurableDocument } from '../../../contexts/durable-compositor.ts';
 import { createCommittedRectangleSelection } from '../../../util/selection.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 import type { FillToolArgs } from '../../../tools/fill.ts';
 import type { Point, Pos, Selection } from '../../../contexts/general-types.ts';
 import { faults, RefusingPixelCanvas, resetFaults } from '../../../__tests__/fixtures/refusingPixelCanvas.ts';
@@ -365,110 +366,97 @@ describe('Paint Bucket All Layers', () => {
   });
 
   describe('when the browser refuses to release them (PEWORK-1542)', () => {
+    let refuseDuringCreation = false;
+    class RetriableCanvas extends RefusingPixelCanvas {
+      constructor(width: number, height: number) {
+        super(width, height);
+        const stack = new Error().stack ?? '';
+        if (
+          refuseDuringCreation &&
+          /FillToolArea\.tsx|layer-renderer\.ts|tools\/fill\.ts/.test(stack) &&
+          !/useLayer\.ts/.test(stack)
+        ) {
+          faults.widthResetRefused.add(this.index);
+          faults.heightResetRefused.add(this.index);
+        }
+      }
+    }
     beforeEach(() => {
       resetFaults();
-      vi.stubGlobal('OffscreenCanvas', RefusingPixelCanvas as unknown as typeof OffscreenCanvas);
+      refuseDuringCreation = false;
+      vi.stubGlobal('OffscreenCanvas', RetriableCanvas as unknown as typeof OffscreenCanvas);
     });
-
-    afterEach(() => resetFaults());
-
-    /**
-     * One click. When `refuse` is on, every canvas the Fill tool's own question makes (its composite, its readbacks) is
-     * created refusing to be reset. The layer hook's own cache of the document sample is made through the same
-     * constructor and is not the subject here, so it is left alone.
-     */
+    const settle = () => {
+      faults.widthResetRefused.clear();
+      faults.heightResetRefused.clear();
+      openPhysicalScope().retryUnsettledMemory();
+      expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
+    };
+    afterEach(() => {
+      settle();
+      resetFaults();
+    });
     const click = async (press: (x: number, y: number) => Promise<void>, x: number, y: number, refuse: boolean) => {
-      faults.refuseResetsCreatedUnder = refuse
-        ? (stack) => /FillToolArea\.tsx|layer-renderer\.ts|tools\/fill\.ts/.test(stack) && !/useLayer\.ts/.test(stack)
-        : null;
+      refuseDuringCreation = refuse;
       try {
         await press(x, y);
       } finally {
-        faults.refuseResetsCreatedUnder = null;
+        refuseDuringCreation = false;
       }
     };
-
-    /** The same click twice, once as the browser behaves and once refusing: the outcome must be the same. */
-    const sameOutcome = async (layerId: () => string, press: (x: number, y: number) => Promise<void>, at: Point) => {
-      await click(press, at.x, at.y, false);
+    /** A failed private reset refuses the click; after the exact debt drains a new click matches the healthy result. */
+    const refusedThenRetry = async (layerId: string, press: (x: number, y: number) => Promise<void>, at: Point) => {
+      const before = pixelsOf(layerId);
       const entries = now().store.history.length;
-      const pixels = pixelsOf(layerId());
-      await run(() => now().history.undo());
       const created = RefusingPixelCanvas.made.length;
-
       await click(press, at.x, at.y, true);
-
       expect(now().store.history).toHaveLength(entries);
-      expect(pixelsOf(layerId())).toEqual(pixels);
-      expect(consoleError).not.toHaveBeenCalled();
-      // The refusal was really exercised: something made during the click was asked to give its memory back.
-      expect(RefusingPixelCanvas.made.slice(created).some((canvas) => canvas.wasReset)).toBe(true);
+      expect(pixelsOf(layerId)).toEqual(before);
+      expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
+      expect(openPhysicalScope().holdHeavy('independent producer')).toBeNull();
+      const owed = RefusingPixelCanvas.made
+        .slice(created)
+        .filter((canvas) => canvas.wasReset && (canvas.width || canvas.height));
+      expect(owed.length).toBeGreaterThan(0);
+      expect(owed.every((canvas) => canvas.widthWrites.includes(0) && canvas.heightWrites.includes(0))).toBe(true);
+      settle();
+      expect(owed.every((canvas) => canvas.width === 0 && canvas.height === 0)).toBe(true);
+      await click(press, at.x, at.y, false);
+      expect(now().store.history).toHaveLength(entries + 1);
     };
-
-    it('an All Layers fill still goes ahead, with the same pixels', async () => {
+    it('refuses All Layers until the owed readback and composite settle, then fills', async () => {
       const { paint, click: press, arm } = await openDocument();
       arm(bucket());
-
-      await sameOutcome(() => paint, press, { x: 0, y: 0 });
-
+      await refusedThenRetry(paint, press, { x: 0, y: 0 });
       expect(pixelsOf(paint)).toEqual(expected(full, leftRegion));
     });
-
-    it('an All Layers click that matches nothing on the layer is not turned into a refusal', async () => {
-      const { click: press, arm } = await openDocument({ x: 5, y: 0, width: 3, height: 3 });
+    it('reports the debt even if the click would match nothing on the active layer', async () => {
+      const { paint, click: press, arm } = await openDocument({ x: 5, y: 0, width: 3, height: 3 });
       const entries = now().store.history.length;
+      const before = pixelsOf(paint);
       arm(bucket());
-      const created = RefusingPixelCanvas.made.length;
-
       await click(press, 0, 0, true);
-
       expect(now().store.history).toHaveLength(entries);
-      expect(now().status).toBeNull();
-      expect(consoleError).not.toHaveBeenCalled();
-      // The composite and its readback were made, asked to give their memory back, and refused.
-      expect(RefusingPixelCanvas.made.slice(created).filter((canvas) => canvas.wasReset)).toHaveLength(2);
+      expect(pixelsOf(paint)).toEqual(before);
+      expect(now().status?.refusal.message).toMatch(/could not be released/);
+      expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
+      settle();
+      await click(press, 0, 0, false);
+      expect(now().store.history).toHaveLength(entries);
+      expect(pixelsOf(paint)).toEqual(before);
     });
-
-    it('a fill on the layer itself still goes ahead, with the same pixels', async () => {
+    it('refuses an active-layer fill until the owed readback settles, then fills', async () => {
       const { paint, click: press, arm } = await openDocument();
       arm(bucket({ sampleAllLayers: false }));
-
-      await sameOutcome(() => paint, press, { x: 0, y: 0 });
-
+      await refusedThenRetry(paint, press, { x: 0, y: 0 });
       expect(pixelsOf(paint)).toEqual(expected(full, () => true));
     });
-
-    it.each([false, true])(
-      'the preflight readback of the layer is given back, with the reset refused: %s',
-      async (refuse) => {
-        const { paint, click: press, arm } = await openDocument();
-        arm(bucket({ sampleAllLayers: false }));
-        const entries = now().store.history.length;
-        const created = RefusingPixelCanvas.made.length;
-
-        await click(press, 0, 0, refuse);
-
-        // The first canvas the click makes is the readback of the active layer, made before anything is committed.
-        const readback = RefusingPixelCanvas.made[created];
-        expect([readback.createdWidth, readback.createdHeight]).toEqual([SIZE.width, SIZE.height]);
-        expect(readback.widthWrites).toEqual([0]);
-        expect(readback.heightWrites).toEqual([0]);
-        expect(now().store.history).toHaveLength(entries + 1);
-        expect(pixelsOf(paint)).toEqual(expected(full, () => true));
-        expect(consoleError).not.toHaveBeenCalled();
-      }
-    );
-
-    it('the Magic Eraser still erases, with the same pixels', async () => {
+    it('refuses Magic Eraser until the owed readback settles, then erases', async () => {
       const { lines, click: press, arm } = await openDocument();
       await run(() => now().layers.setActiveLayer(lines));
       arm(bucket({ toolName: 'magic-eraser' }));
+      await refusedThenRetry(lines, press, { x: 3, y: 0 });
       const alphaAt = (x: number, y: number) => pixelsOf(lines)[(y * SIZE.width + x) * 4 + 3];
-      expect(alphaAt(3, 2)).toBe(255);
-
-      await sameOutcome(() => lines, press, { x: 3, y: 0 });
-
-      // The black column is gone, in both runs alike.
       for (let y = 0; y < SIZE.height; y++) expect(alphaAt(3, y)).toBe(0);
     });
   });
