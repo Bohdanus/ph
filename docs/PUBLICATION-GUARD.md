@@ -148,7 +148,7 @@ git fetch origin main && git merge --no-ff --no-commit origin/main   # resolve c
 npx tsc -b && node scripts/publish-main.mjs --sha "$(git rev-parse HEAD)"
 ```
 
-The commit gate runs no unit test, the publication gate runs only the meta and smoke tests, and hosted CI runs the full
+The commit gate runs no unit test, the publication gate's only tests are the meta and smoke ones, and hosted CI runs the full
 suite: on the pull request for the PR route, on `main` after publication for a small local landing. Run only the tests
 for what you changed, and these two, which have failed a gate after otherwise green commits:
 

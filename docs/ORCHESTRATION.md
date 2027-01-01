@@ -12,7 +12,7 @@ publisher, and both use only focused tests locally.
 
 | The change                                                                                                                                   | Route                                   | Before delivery                                              | Broad run                                   |
 | -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------ | ------------------------------------------- |
-| Bounded, understood, disjoint and low-risk, such as a one-tool pixel fix or a docs fix                                                       | Guarded local landing; a PR is optional | Focused tests, and scoped review of the exact candidate      | Hosted `main` CI, after publication         |
+| Bounded, understood, disjoint and low-risk, such as a one-tool pixel fix or a docs fix                                                       | Guarded local landing; a PR is optional | Focused tests, and independent review of the exact candidate | Hosted `main` CI, after publication         |
 | A broad refactor; history, replay, state, resource ownership, persistence, security, architecture, bundled assets, CI or gates; or any doubt | Dedicated PR against mirror `main`      | Focused tests, and independent review of the exact candidate | Hosted PR CI, full pipeline, before publish |
 
 - Reuse an open PR of the same scope. A draft may be pushed early to keep work safe; do not push
@@ -24,6 +24,8 @@ publisher, and both use only focused tests locally.
 - A merge made on GitHub changes only the mirror and is not delivery. The publisher's candidate
   contains the reviewed PR head on top of current `origin/main`.
 - A change that keeps waiting in the local landing or test queue moves to the PR route.
+- If local publication cannot proceed, keep the candidate branch and hand it off with its exact
+  head, or open a PR. A changed ticket status is not publication.
 - Named native, activation and dependency gates stay. Work that depends on a change waits for its
   verified publication on `origin` and `mirror`.
 

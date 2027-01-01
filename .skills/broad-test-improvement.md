@@ -749,8 +749,8 @@ npm test -- <file>
 # 4. Confirm no lint regressions
 npm run lint:check
 
-# 5. Confirm no full-suite regressions
-npm test
+# 5. Confirm no regressions in related tests (the full suite runs in hosted CI)
+npm test -- <related test files>
 ```
 
 **If step 1 fails** → the file already has failing tests. Report as "pre-existing failure" and skip.
@@ -803,8 +803,8 @@ using it; pattern matches and old GTD scores do not establish a defect or justif
 ## Commands Reference
 
 ```bash
-# Full src/unit test run (`npm test` already supplies `--run`)
-npm test
+# Named files only; the full src/unit run belongs to hosted CI (`npm test` already supplies `--run`)
+npm test -- <test files>
 
 # Single file test
 npm test -- src/path/to/file.test.tsx
@@ -857,7 +857,7 @@ Execute the broad-test-improvement skill:
 5. Launch Phase 3 subagents for confirmed critical findings (max 5 parallel)
 6. Verify Phase 3 results with the related test files
 7. Launch Phase 4 subagents for confirmed high findings (max 5 parallel)
-8. Verify Phase 4 results with the related test files, then open a PR so hosted CI runs the full suite
+8. Verify Phase 4 results with the related test files, and take the PR route if the sweep needs the full suite to qualify it
 9. Launch Phase 5 subagents for verified coverage gaps (max 5 parallel)
 10. Verify all in-scope runners + lint + typecheck, then generate the final report
 ```

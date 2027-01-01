@@ -650,8 +650,8 @@ the child exit and signal, completeness and every contributing cause. A Linux
   under `test-results/runs/<run-id>/` and prints that path before the suite starts.
 - **The latest recorded local full headless run (2026-11-18) reported 695 passed
   and 9 failed.** See the machine-specific observations in
-  [e2e/OPEN_PROBLEMS.md](../e2e/OPEN_PROBLEMS.md), and run `npm run test:e2e`
-  for current results. Later focused checks do not establish a full-suite result.
+  [e2e/OPEN_PROBLEMS.md](../e2e/OPEN_PROBLEMS.md), and take
+  current full-suite results from hosted CI. Later focused checks do not establish a full-suite result.
   The Photopea round-trip is the only unconditional `test.skip` because
   it needs an external service. The other `test.skip(...)` calls are conditional on a
   runtime capability (for example WebGPU), platform or device pixel ratio, and one that
