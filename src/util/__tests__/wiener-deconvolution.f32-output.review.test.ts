@@ -1,8 +1,4 @@
-// PROPOSED (PEWORK-1064 review). Paste into src/util/__tests__/ as its own file, or move the `describe` into the
-// existing `guards` block of wiener-deconvolution.test.ts (helpers `failCode` and `gray` already exist there).
-// Passes at HEAD. Each case is aimed at a mutant of the changed lines that the landed single test does not kill:
-//   one-sided sign checks (=== Infinity / === -Infinity / <= MAX_VALUE), first-sample / x==0 / last-row / channel>0
-//   skips, "skip the check when a clampRange is given", stricter-than-FLT_MAX thresholds, and the rounding tie.
+// Regression cases for Float32 output bounds after restoration, blending and optional clamping.
 import { describe, expect, it } from 'vitest';
 
 import type { FloatImage } from '../frequency-separation.ts';
@@ -87,6 +83,21 @@ describe('Float32 output overflow is rejected for every sign, position and chann
       code: 'non-finite-output',
     });
     expect(outcome(img, { ...OPTIONS, clampRange: [0, 1e39] })).toMatchObject({ ok: false, code: 'non-finite-output' });
+  });
+
+  it('validates Float32 after the partial-strength blend and optional clamp', () => {
+    const options = { ...OPTIONS, strength: 0.75 };
+    const large = Math.fround(3e38);
+    const overflowing = image(4, 1, 1, [0, large, 0, -large]);
+    expect(outcome(overflowing, options)).toMatchObject({ ok: false, code: 'non-finite-output' });
+    expect(outcome(overflowing, { ...options, clampRange: [-FLT_MAX, FLT_MAX] })).toEqual({
+      ok: true,
+      data: Float32Array.of(0, FLT_MAX, 0, -FLT_MAX),
+    });
+
+    const finite = Math.fround(1e38);
+    const result = outcome(image(4, 1, 1, [0, finite, 0, -finite]), options);
+    expect(result).toEqual({ ok: true, data: Float32Array.of(0, 1.75 * finite, 0, -1.75 * finite) });
   });
 
   it('keeps a clamp at exactly +-FLT_MAX exact', () => {
