@@ -165,6 +165,20 @@ async function watchDisplayCharges(page: Page, refusing: boolean): Promise<void>
 
 const displayCalls = (page: Page) => page.evaluate(() => (window as FaultWindow).__displayFault!.calls.slice());
 
+/** The page's own custody answers. Only reads: `memoryUnconfirmed` and `retryUnsettledMemory` retry, and are not asked. */
+const custody = (page: Page) =>
+  page.evaluate(async () => {
+    const load = (modulePath: string) => import(new URL(modulePath, window.location.origin).href);
+    const { pageView } = await load('/src/contexts/open-physical-scope.ts');
+    const view = pageView();
+    return {
+      debt: view.hasUnsettledMemory() as boolean,
+      held: view.holdsPage() as boolean,
+      decoding: view.decoding() as string | null,
+      releasing: view.releaseExecuting() as boolean,
+    };
+  });
+
 const ledgerState = (page: Page) =>
   page.evaluate(async () => {
     const load = (modulePath: string) => import(new URL(modulePath, window.location.origin).href);
@@ -290,12 +304,14 @@ async function exportRaster(page: Page, testInfo: TestInfo, name: string): Promi
 /** The autosave record of the document on screen, if one is stored. */
 const storedRecovery = (page: Page) =>
   page.evaluate(async () => {
-    const db = await new Promise<IDBDatabase>((resolve, reject) => {
-      const request = indexedDB.open('lightshop-autosave', 1);
-      request.onupgradeneeded = () => request.result.createObjectStore('documents', { keyPath: 'key' });
+    // Reading must not make the store it looks for: an upgrade means the app has not made it yet, and is given up.
+    const db = await new Promise<IDBDatabase | null>((resolve, reject) => {
+      const request = indexedDB.open('lightshop-autosave');
+      request.onupgradeneeded = () => request.transaction!.abort();
       request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
+      request.onerror = () => (request.error?.name === 'AbortError' ? resolve(null) : reject(request.error));
     });
+    if (!db) return null;
     try {
       const record = await new Promise<{ metadata: { documentId: string; historyIndex: number } } | null>(
         (resolve, reject) => {
@@ -347,6 +363,7 @@ test.describe('a second photo whose display the ledger will not charge', () => {
       headroomBytes: 0,
       cancelledBytes: 0,
     });
+    await expect.poll(() => custody(page)).toEqual({ debt: false, held: false, decoding: null, releasing: false });
 
     // The drag, the Save and the counters the refusal case relies on all do something when nothing is owed.
     const before = await producers(page);
@@ -419,6 +436,8 @@ test.describe('a second photo whose display the ledger will not charge', () => {
       expect(refusal).toEqual([{ bytes: held, refused: false }, ...attempt, ...attempt]);
       expect(await releaseReports(), 'the refusal is reported once, however often it repeats').toBe(1);
       expect(owed).toMatchObject({ sameLedger: true, openReservations: 1 });
+      const custodyOwed = await custody(page);
+      expect(custodyOwed).toMatchObject({ debt: true, held: true, releasing: false });
 
       // Delayed ordinary commands, once the add is long over. Add Photo leaves the Move tool, whose first hover makes a
       // one-pixel canvas that it then keeps: that is made before counting.
@@ -457,20 +476,37 @@ test.describe('a second photo whose display the ledger will not charge', () => {
       const after = await producers(page);
       const stillOwed = await ledgerState(page);
       const laterCalls = (await displayCalls(page)).slice(refusal.length);
-      expect(after, 'no refused command starts a bitmap, surface or encode').toEqual(before);
+      expect(after, 'no refused command makes a canvas, bitmap, image URL or encode of the kinds counted').toEqual(
+        before
+      );
       expect(laterCalls, 'a refused command asks for no further charge').toEqual([]);
       expect(await saveReports()).toBe(1);
       expect(stillOwed).toEqual(owed);
+      expect(await custody(page)).toEqual(custodyOwed);
       expect(await workspaceIdentities(page)).toEqual(identities);
+
+      // The refused commands raise the file notice in the same place as this one, over "Try again": it has to be closed
+      // first. That overlap is PEWORK-2196.
+      await page.getByRole('button', { name: 'Dismiss message' }).click();
+
+      // An ordinary retry while the refusal still stands: one more attempt, and nothing given up.
+      const countBeforeRefusedRetry = (await displayCalls(page)).length;
+      await retry.click();
+      await expect.poll(async () => (await displayCalls(page)).length).toBe(countBeforeRefusedRetry + attempt.length);
+      expect((await displayCalls(page)).slice(countBeforeRefusedRetry)).toEqual(attempt);
+      await expect(retry).toBeVisible();
+      expect(await ledgerState(page)).toEqual(owed);
+      expect(await custody(page)).toEqual(custodyOwed);
+      await expectRaster(page, rasterOf(PHOTO_B), 'the refused retry leaves B');
+      await expectHistoryEnds(page, false, false);
+      expect(await releaseReports()).toBe(1);
 
       // Only the injected refusal is lifted. The visible button settles what is owed.
       const countBeforeRetry = (await displayCalls(page)).length;
       await page.evaluate(() => void ((window as FaultWindow).__displayFault!.refusing = false));
-      // The refused commands raise the file notice in the same place as this one, over "Try again": it has to be closed
-      // first. That overlap is a defect of its own, reported to this card's owner.
-      await page.getByRole('button', { name: 'Dismiss message' }).click();
       await retry.click();
       await expect(retry).toHaveCount(0);
+      await expect.poll(() => custody(page)).toEqual({ debt: false, held: false, decoding: null, releasing: false });
       const settled = await ledgerState(page);
       const retryCalls = (await displayCalls(page)).slice(countBeforeRetry);
       expect(retryCalls.filter(({ refused }) => !refused)).toHaveLength(1);
