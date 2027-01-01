@@ -761,9 +761,12 @@ ask `refusesEdits`, which says so for every layer writer). The command's own Tex
 passes `owned` through `commitDirtyTool` to the two leaves: the operation the Store's
 authority issued, which spends the command's one-shot permit on the exact action immediately
 before it is dispatched (no permit, no dispatch). A write is believed to be the command's own
-only if `isAdmittedOperation` says so at the entry, before anything is built, closed or
-discarded: the operation is one the authority issued and is still the Store's current, ready
-one (`admits()`, which decides and spends nothing). A callback, an object shaped like an
+only if the Store says so at the entry (`ownsReadyOperation`, an observation that gives
+nothing), before anything is built, closed or discarded: the operation is one THIS Store's
+authority issued and is still its current, ready one (`admits()`, which decides and spends
+nothing), so a genuine operation of another Store is not this Store's command. A permit is
+given once ever for an exact action object: after it was spent, or while it waits, the same
+object is not permitted again (a fresh action is). A callback, an object shaped like an
 operation, a command that ended and one that still waits are none, and the write is refused
 even when no command holds the page; so are the branches that close a Text draft with no
 Store write, and the dry run that keeps previews when it is asked for a Text draft. It is

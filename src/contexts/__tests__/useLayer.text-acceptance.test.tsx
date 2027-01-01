@@ -14,7 +14,7 @@ import { installTrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts'
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, REPLACE_LAYER_SOURCE_ACTION } from '../../util/constants.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
-import type { EditorAuthority } from '../editor-authority.ts';
+import { createEditorAuthority, isAdmittedOperation, type EditorAuthority } from '../editor-authority.ts';
 import type { Layer } from '../layer-types.ts';
 import { openPhysicalScope, resetOpenPhysicalScopeForTests, type RefusalReason } from '../open-physical-scope.ts';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -537,6 +537,69 @@ describe('a Text draft that writes nothing', () => {
       expect(test.overlayContext).toHaveBeenCalled();
     }
   );
+});
+
+/**
+ * A genuine operation of another Store, ready and admitted by the module-wide question, is not this Store's command (PEMSG-11389,
+ * PEMSG-11390): the page is one and that operation does hold it, but this Store never issued it and would refuse its permit. Every
+ * flush that claims it is refused at the entry, including the branches that write nothing and so reach no Store gate.
+ */
+describe('a genuine operation of another Store', () => {
+  const variants: Array<[string, Record<string, unknown>]> = [['a draft with text', {}], ...draftsThatWriteNothing];
+
+  it.each(variants)(
+    'is refused at the entry and leaves the draft, the overlay and the timeline as they were: %s',
+    (_name, patch) => {
+      const test = setup();
+      const draft = test.publishDraft({ rect: { x1: 4, y1: 3, x2: 54, y2: 28 }, ...patch });
+      const before = test.live();
+      const command = takeOwn(createEditorAuthority());
+      expect(isAdmittedOperation(command), 'it is a real, ready operation').toBe(true);
+      test.overlayContext.mockClear();
+      test.processor.mockClear();
+
+      expect(flush(test, command)).toBeNull();
+
+      expect(test.processor, 'nothing was built').not.toHaveBeenCalled();
+      expect(test.result.current.tool.getToolArgs('text'), 'the draft is the very same one').toBe(draft);
+      expect(test.overlayContext, 'the overlay was not cleared').not.toHaveBeenCalled();
+      expect(test.live().history).toBe(before.history);
+      expect(test.live().layers).toBe(before.layers);
+      command.release();
+    }
+  );
+
+  it('is refused by each writer of a Text draft on its own, before it builds anything', () => {
+    const test = setup();
+    const { layer } = editingAnAcceptedLayer(test);
+    const command = takeOwn(createEditorAuthority());
+    const before = test.live();
+    test.processor.mockClear();
+
+    let made: Layer | null | undefined;
+    let replaced: Layer | null | undefined;
+    act(() => {
+      made = test.result.current.layers.createLayerFromTool(
+        { args: test.result.current.tool.getToolArgs('text')! },
+        command
+      );
+      replaced = test.result.current.layers.replaceLayerSource(
+        layer.id,
+        {
+          ...(layer.source as object),
+          kind: 'tool',
+          args: { ...(layer.source as { args: object }).args, text: 'other' },
+        } as never,
+        command
+      );
+    });
+
+    expect(made).toBeNull();
+    expect(replaced).toBeNull();
+    expect(test.processor).not.toHaveBeenCalled();
+    expect(test.live().history).toBe(before.history);
+    command.release();
+  });
 });
 
 /**

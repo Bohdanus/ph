@@ -6,7 +6,7 @@ import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
 import { useStore, wasDocumentEditAccepted, type StoreData } from './StoreContext.tsx';
-import { isAdmittedOperation, submitOwnWrite, type EditorOperation } from './editor-authority.ts';
+import { submitOwnWrite, type EditorOperation } from './editor-authority.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
@@ -455,14 +455,18 @@ export const useLayers = () => {
       promoteLayerPresentation,
       publishRuntimePresentation,
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
+      ownsReadyOperation,
       hasPendingHistoryReplayPresentation,
     },
     dispatch,
   ] = storeContext;
   const renderedFrom = numberOfSnapshot(storeContext[0]);
 
-  /** A write that claims to be a command's own, and is not: refused before anything is built, discarded or closed. */
-  const deniesOwner = (owned: OwnedSubmit | undefined) => owned !== undefined && !isAdmittedOperation(owned);
+  /**
+   * A write that claims to be a command's own, and is not the operation THIS Store issued and still admits (a genuine operation of
+   * another Store is not this Store's command): refused before anything is built, discarded or closed.
+   */
+  const deniesOwner = (owned: OwnedSubmit | undefined) => owned !== undefined && !ownsReadyOperation(owned);
 
   /**
    * Asked at the entry of a writer: the Store would refuse its edit only after it had dropped a preview or a draft (PEWORK-1664).

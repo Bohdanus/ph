@@ -380,6 +380,31 @@ describe('the one write that the command permits for itself', () => {
     earlier?.();
   });
 
+  it('is given once ever for an exact action object: not again while it waits, not after it was spent, and a fresh action is permitted', () => {
+    const editor = mountEditor('permit-once-ever');
+    const operation = held(editor);
+    const own: PublicAction = { type: 'SET_FILE_NAME', payload: 'own.png' };
+    const next: PublicAction = { type: 'SET_FILE_NAME', payload: 'next.png' };
+
+    expect(operation.permit(own as never)).toBe(true);
+    expect(operation.permit(own as never), 'not a second time while it waits').toBe(false);
+    editor.dispatch(own);
+    expect(editor.live().fileName).toBe('own.png');
+
+    expect(operation.permit(own as never), 'not after it was spent').toBe(false);
+    expect(editor.authority.takePermit(own as never), 'and the Store has nothing to spend for it').toBe(false);
+    expect(operation.permit(next as never), 'a fresh action is').toBe(true);
+    editor.dispatch(next);
+    expect(editor.live().fileName).toBe('next.png');
+
+    editor.dispatch(own);
+    expect(
+      editor.live().fileName,
+      'the spent object is an ordinary write, refused while the command holds the page'
+    ).toBe('next.png');
+    operation.release();
+  });
+
   it('is no grant in another Store of the page: the Store that issued it is the one that spends it', () => {
     const first = mountEditor('permit-first');
     const second = mountEditor('permit-second');
@@ -473,6 +498,28 @@ describe('the operation, asked whether it is the current, ready one (PEMSG-11349
     });
     expect(operation.admits()).toBe(true);
     operation.release();
+  });
+
+  it('is believed by the Store that issued it and by no other Store, a genuine one of the same page included', () => {
+    const first = mountEditor('owns-first');
+    const second = mountEditor('owns-second');
+    const operation = held(first);
+
+    expect(first.authority.ownsReadyOperation(operation)).toBe(true);
+    expect(second.authority.ownsReadyOperation(operation), 'the operation of another Store').toBe(false);
+    expect(isAdmittedOperation(operation), 'which the module-wide question cannot tell').toBe(true);
+    expect(first.authority.ownsReadyOperation({ ...operation }), 'a copy').toBe(false);
+    expect(first.authority.ownsReadyOperation({ admits: () => true, permit: () => true }), 'the same methods').toBe(
+      false
+    );
+    expect(
+      first.authority.ownsReadyOperation(() => true),
+      'a callback'
+    ).toBe(false);
+    expect(first.authority.ownsReadyOperation(null)).toBe(false);
+
+    operation.release();
+    expect(first.authority.ownsReadyOperation(operation), 'and not once it ended').toBe(false);
   });
 
   it('is told apart from a look-alike: a copy, an object with the same methods and a callback are no operation', () => {
