@@ -88,6 +88,7 @@ describe('a stroke field held for its own rectangle', () => {
   it('has the weights of the whole-raster field, with and without a selection', () => {
     const random = seeded(2102);
     const outcomes = { covered: 0, empty: 0, smaller: 0 };
+    const coveredByKind = [0, 0, 0, 0, 0];
 
     for (let trial = 0; trial < 600; trial++) {
       const size = { width: 1 + Math.floor(random() * 40), height: 1 + Math.floor(random() * 30) };
@@ -108,6 +109,7 @@ describe('a stroke field held for its own rectangle', () => {
         continue;
       }
       outcomes.covered += 1;
+      coveredByKind[trial % 5]! += 1;
       if (field.coverage.length < size.width * size.height) outcomes.smaller += 1;
       expect(field.coverage.length, `trial ${trial}`).toBe(field.bounds.width * field.bounds.height);
       expect(firstDifference(spread(size, field)!, whole!), `trial ${trial}: weights`).toBe(-1);
@@ -116,6 +118,7 @@ describe('a stroke field held for its own rectangle', () => {
     expect(outcomes.covered).toBeGreaterThan(200);
     expect(outcomes.empty).toBeGreaterThan(50);
     expect(outcomes.smaller).toBeGreaterThan(100);
+    for (const count of coveredByKind) expect(count).toBeGreaterThan(30);
   });
 
   it('is null for no points, an empty raster, dabs off the raster and coordinates that are not numbers', () => {
@@ -127,6 +130,38 @@ describe('a stroke field held for its own rectangle', () => {
     expect(buildRegionalStrokeCoverage(size, [{ x: 40, y: 1 }], settings)).toBeNull();
     expect(buildRegionalStrokeCoverage(size, [{ x: Number.NaN, y: 1 }], settings)).toBeNull();
   });
+
+  it('leaves out a dab that is not a number and keeps the others', () => {
+    const settings = tip(5, 50);
+    const size = { width: 10, height: 10 };
+    const points = [
+      { x: Number.NaN, y: 1 },
+      { x: 5, y: 5 },
+    ];
+
+    const field = buildRegionalStrokeCoverage(size, points, settings);
+    const whole = buildStrokeCoverage(size, points, settings);
+
+    expect(whole).not.toBeNull();
+    expect(firstDifference(spread(size, field)!, whole!)).toBe(-1);
+  });
+
+  it('reads the extents of a size that computes them, and not an origin it carries', () => {
+    const settings = tip(3, 100);
+    const plain = buildStrokeCoverage({ width: 4, height: 4 }, [{ x: 1, y: 1 }], settings)!;
+    class Computed {
+      get width() {
+        return 4;
+      }
+      get height() {
+        return 4;
+      }
+    }
+
+    for (const size of [new Computed(), { x: 2, y: 1, width: 4, height: 4 }]) {
+      expect(firstDifference(buildStrokeCoverage(size, [{ x: 1, y: 1 }], settings)!, plain)).toBe(-1);
+    }
+  });
 });
 
 /** A canvas that reads back what was drawn on it and keeps what is put. */
@@ -136,18 +171,24 @@ class Surface {
   readonly height: number;
   readonly buffer: Uint8ClampedArray;
   readonly ctx: CanvasRenderingContext2D;
+  private drawn = false;
 
   constructor(width: number, height: number) {
-    this.width = width;
-    this.height = height;
-    this.buffer = new Uint8ClampedArray(width * height * 4);
+    // As a real canvas does with a fractional extent.
+    this.width = Math.floor(width);
+    this.height = Math.floor(height);
+    this.buffer = new Uint8ClampedArray(this.width * this.height * 4);
     this.ctx = createPixelCanvasContext(this);
     vi.mocked(this.ctx.drawImage).mockImplementation(((source: { pixels: Uint8ClampedArray }) => {
       this.buffer.set(source.pixels);
+      this.drawn = true;
     }) as unknown as CanvasRenderingContext2D['drawImage']);
-    vi.mocked(this.ctx.getImageData).mockImplementation(
-      () => ({ data: this.buffer.slice(), width, height, colorSpace: 'srgb' }) as ImageData
-    );
+    vi.mocked(this.ctx.getImageData).mockImplementation(() => {
+      // Only the tool's own surface is drawn on. This fake cannot fill an outline, so reading any other surface must
+      // fail, which sends the selection to its own rasterizer instead of to an empty mask.
+      if (!this.drawn) throw new Error('This surface cannot rasterize');
+      return { data: this.buffer.slice(), width: this.width, height: this.height, colorSpace: 'srgb' } as ImageData;
+    });
     vi.mocked(this.ctx.putImageData).mockImplementation(((image: ImageData) => {
       this.buffer.set(image.data);
     }) as unknown as CanvasRenderingContext2D['putImageData']);
@@ -281,9 +322,12 @@ describe.each(tools)('$name', (tool) => {
   it('leaves the buffer the whole-raster walk leaves', () => {
     const random = seeded(41);
     let changed = 0;
+    const changedByKind = [0, 0, 0, 0, 0];
 
     for (let trial = 0; trial < 60; trial++) {
       const size = { width: 8 + Math.floor(random() * 40), height: 8 + Math.floor(random() * 30) };
+      // The layer's own extent is fractional every third time; its pixels are the whole ones.
+      const layer = trial % 3 === 0 ? { width: size.width + 0.5, height: size.height + 0.25 } : size;
       const source = pixels(random, size);
       const common: Common = { ...stroke(random, size), selection: selectionFor(random, size, trial % 5) };
 
@@ -296,14 +340,18 @@ describe.each(tools)('$name', (tool) => {
       if (coverage) tool.oracle(expected, size, coverage);
 
       Surface.made.length = 0;
-      tool.run(size, source.slice(), common);
+      tool.run(layer, source.slice(), common);
 
       expect(firstDifference(Surface.made[0]!.buffer, expected), `trial ${trial}`).toBe(-1);
-      if (firstDifference(expected, source) !== -1) changed += 1;
+      if (firstDifference(expected, source) !== -1) {
+        changed += 1;
+        changedByKind[trial % 5]! += 1;
+      }
     }
 
     // Strokes off the raster, or that the selection or the tonal range leaves alone, change nothing.
     expect(changed).toBeGreaterThan(15);
+    for (const count of changedByKind) expect(count).toBeGreaterThan(0);
   });
 
   it('allocates a field for one dab, not for the raster', () => {

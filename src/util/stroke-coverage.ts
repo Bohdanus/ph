@@ -14,6 +14,10 @@ import { createSelectionAlphaMask, createSelectionRegionMask, type SelectionProc
  * carried it privately, and the Sponge wants the identical field to scale chroma with,
  * so the shape moved out rather than being written twice.
  *
+ * The Dodge, Burn and Sponge now hold the same weights for the dabs' own rectangle only
+ * (`buildRegionalStrokeCoverage`); the whole-raster field here is what the Blur and Sharpen
+ * strokes use.
+ *
  * **The field is GEOMETRY, not paint.** It is the answer to "how strongly does the tip
  * touch this pixel", which is a question about the tip and the path alone. It carries no
  * colour and no mode, so a tool whose effect is a per-pixel AMOUNT (the Dodge and Burn
@@ -35,18 +39,20 @@ import { createSelectionAlphaMask, createSelectionRegionMask, type SelectionProc
  *
  * **PRECONDITION: `size` must already be integral.** `new Float32Array(width * height)`
  * throws a `RangeError` on a fractional product, and this function only guards `=== 0`, so it
- * is not total over `Size`. That is a contract rather than a hole: both callers reduce to
- * integers first through their own `pixelExtent` (`dodgeBurn.ts:208`, `sponge.ts:288`), and the
- * two implementations of that reduction are what decide it. Flooring here instead would have
- * meant the returned field's length no longer matched the extent the caller walks it with.
+ * is not total over `Size`. That is a contract rather than a hole: a caller reduces to
+ * integers before asking. Flooring here instead would have meant the returned field's length
+ * no longer matched the extent the caller walks it with.
  */
 export const buildStrokeCoverage = (size: Size, points: Point[], settings: BrushTipSettings): Float32Array | null => {
   const centers = brushDabCenters(points, settings.size, settings.spacing);
   if (centers.length === 0 || size.width === 0 || size.height === 0) return null;
 
   const coverage = new Float32Array(size.width * size.height);
-  return unionDabs(size, centers, settings, { x: 0, y: 0, ...size }, coverage) ? coverage : null;
+  return unionDabs(size, centers, settings, wholeRaster(size), coverage) ? coverage : null;
 };
+
+/** The rectangle of a whole raster. Read field by field: a `Size` may carry an origin, or compute its extents. */
+const wholeRaster = (size: Size): Pos => ({ x: 0, y: 0, width: size.width, height: size.height });
 
 /** The square of pixels one dab can touch. */
 const dabRect = (center: Point, radius: number): Parameters<typeof forEachPixelInRect>[1] => ({
@@ -160,8 +166,8 @@ const selectionWindow = (size: Size, selection: SelectionProcessorSnapshot): Sel
 /**
  * Scale a stroke's coverage field by the selection's own 0-255 coverage, in place, so a
  * pixel outside the selection gets 0 and a feathered edge pixel gets the tip's weight times
- * the edge's. This is the ONE place a coverage-driven tool (Dodge, Burn, Sponge) meets the
- * selection: the tool's per-pixel amount is linear in the coverage it reads, so multiplying
+ * the edge's. With its regional form below, this is the ONE place a coverage-driven tool meets
+ * the selection: the tool's per-pixel amount is linear in the coverage it reads, so multiplying
  * here applies the mask exactly once, and the Eraser's per-pixel blend against the selection
  * mask is the reference for that arithmetic.
  *
@@ -175,7 +181,7 @@ export const clipCoverageToSelection = (
 ): Float32Array | null => {
   if (!coverage || !selection) return coverage;
 
-  return multiplyBySelection(coverage, { x: 0, y: 0, ...size }, size, selection) ? coverage : null;
+  return multiplyBySelection(coverage, wholeRaster(size), size, selection) ? coverage : null;
 };
 
 /** `clipCoverageToSelection` for a regional field, in place. */
