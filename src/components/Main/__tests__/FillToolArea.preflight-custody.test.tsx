@@ -245,6 +245,10 @@ const sizes = () => [...probe.surfaces].map((surface) => surface.width + surface
 
 describe('FillToolArea preflight custody (PEWORK-2054)', () => {
   let constructed: string[];
+  let blockRetirement = 0;
+  let resetWorks = true;
+  let failureMode: 'throw-both' | 'ignore-both' | 'ignore-width' | 'ignore-height' = 'throw-both';
+  let broken: { width: number; height: number } | null = null;
 
   beforeEach(() => {
     resetOpenPhysicalScopeForTests();
@@ -255,6 +259,10 @@ describe('FillToolArea preflight custody (PEWORK-2054)', () => {
     probe.ledger = null;
     rasters = new WeakMap();
     constructed = [];
+    blockRetirement = 0;
+    resetWorks = true;
+    failureMode = 'throw-both';
+    broken = null;
     const Native = OffscreenCanvas;
     vi.stubGlobal(
       'OffscreenCanvas',
@@ -262,6 +270,33 @@ describe('FillToolArea preflight custody (PEWORK-2054)', () => {
         constructor(width: number, height: number) {
           super(width, height);
           constructed.push(`${width}x${height}`);
+          if (constructed.length === blockRetirement) {
+            broken = this;
+            let w = width,
+              h = height;
+            Object.defineProperties(this, {
+              width: {
+                get: () => w,
+                set: (n: number) => {
+                  if (n === 0 && !resetWorks) {
+                    if (failureMode === 'throw-both') throw new Error('forced width retirement failure');
+                    if (failureMode === 'ignore-both' || failureMode === 'ignore-width') return;
+                  }
+                  w = n;
+                },
+              },
+              height: {
+                get: () => h,
+                set: (n: number) => {
+                  if (n === 0 && !resetWorks) {
+                    if (failureMode === 'throw-both') throw new Error('forced height retirement failure');
+                    if (failureMode === 'ignore-both' || failureMode === 'ignore-height') return;
+                  }
+                  h = n;
+                },
+              },
+            });
+          }
         }
       }
     );
@@ -277,6 +312,9 @@ describe('FillToolArea preflight custody (PEWORK-2054)', () => {
   });
 
   afterEach(() => {
+    resetWorks = true;
+    pageView().retryUnsettledMemory();
+    expect(pageView().hasUnsettledMemory()).toBe(false);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
     resetOpenPhysicalScopeForTests();
@@ -343,7 +381,7 @@ describe('FillToolArea preflight custody (PEWORK-2054)', () => {
 
       expect(constructed).toEqual([]);
       expect(committed).toEqual([]);
-      expect(probe.refusals[0]).toContain('not enough free memory');
+      expect(probe.refusals[0]).toContain('not enough memory');
       expect(ledger.snapshot()).toMatchObject({ availableBytes: 64, openReservations: 0 });
     });
 
@@ -366,7 +404,7 @@ describe('FillToolArea preflight custody (PEWORK-2054)', () => {
       probe.ledger = new WorkspaceMemoryLedger(need - 1);
       click(area, 1, 1);
       expect(committed).toEqual([]);
-      expect(probe.refusals[0]).toContain('not enough free memory');
+      expect(probe.refusals[0]).toContain('not enough memory');
 
       probe.ledger = new WorkspaceMemoryLedger(need);
       click(area, 1, 1);
@@ -401,6 +439,71 @@ describe('FillToolArea preflight custody (PEWORK-2054)', () => {
       expect(constructed).toEqual([]);
       expect(committed).toEqual([]);
     });
+  });
+
+  it.each([
+    ['paint-bucket stage', 'paint-bucket', false, 1, true, 'throw-both'],
+    ['magic-eraser stage', 'magic-eraser', false, 1, true, 'throw-both'],
+    ['paint-bucket readback', 'paint-bucket', false, 2, true, 'throw-both'],
+    ['magic-eraser readback', 'magic-eraser', false, 2, true, 'throw-both'],
+    ['all layers composite', 'paint-bucket', true, 1, true, 'throw-both'],
+    ['all layers nested readback', 'paint-bucket', true, 2, true, 'throw-both'],
+    ['ungated readback', 'paint-bucket', false, 2, false, 'throw-both'],
+    ['readback silently ignores both resets', 'paint-bucket', false, 2, true, 'ignore-both'],
+    ['readback silently ignores width reset', 'paint-bucket', false, 2, true, 'ignore-width'],
+    ['readback silently ignores height reset', 'paint-bucket', false, 2, true, 'ignore-height'],
+  ] as const)(
+    'records actual unsettled private surface and refuses edit: %s',
+    (_label, toolName, allLayers, index, qualified, mode) => {
+      failureMode = mode;
+      toolState.toolArgs = { ...toolState.toolArgs, toolName, sampleAllLayers: allLayers };
+      const ledger = qualified ? new WorkspaceMemoryLedger(1_000_000) : null;
+      probe.ledger = ledger;
+      blockRetirement = index;
+      resetWorks = false;
+      const area = renderArea();
+      clickOnLayer(area);
+      expect(broken).not.toBeNull();
+      expect(broken!.width > 0 || broken!.height > 0).toBe(true);
+      if (failureMode !== 'ignore-height') expect(broken!.width).toBeGreaterThan(0);
+      if (failureMode !== 'ignore-width') expect(broken!.height).toBeGreaterThan(0);
+      expect({
+        debt: pageView().hasUnsettledMemory(),
+        commits: probe.atCommit.length,
+        reservations: ledger?.snapshot().openReservations ?? 1,
+      }).toEqual({ debt: true, commits: 0, reservations: 1 });
+      expect(pageView().holdHeavy('unrelated work')).toBeNull();
+      expect(probe.refusals.at(-1)).toMatch(/could not be released/);
+      resetWorks = true;
+      const next = pageView().holdHeavy('retry');
+      expect(next).not.toBeNull();
+      next?.();
+      expect(broken!.width).toBe(0);
+      expect(broken!.height).toBe(0);
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      if (ledger) expect(ledger.snapshot()).toMatchObject({ availableBytes: 1_000_000, openReservations: 0 });
+      clickOnLayer(area);
+      expect(probe.atCommit).toHaveLength(1);
+    }
+  );
+
+  it('reports an unsettled composite even when All Layers matches nothing', () => {
+    toolState.toolArgs = { ...toolState.toolArgs, sampleAllLayers: true };
+    storeState.layers = { base: { ...transformedLayer(), pos: { x: 40, y: 40, width: 4, height: 4 } } };
+    probe.ledger = new WorkspaceMemoryLedger(1_000_000);
+    blockRetirement = 1;
+    resetWorks = false;
+    const area = renderArea();
+    click(area, 1, 1);
+    expect(probe.atCommit).toHaveLength(0);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    expect(probe.refusals.at(-1)).toMatch(/could not be released/);
+    expect(pageView().holdHeavy('independent producer')).toBeNull();
+    resetWorks = true;
+    pageView().retryUnsettledMemory();
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+    click(area, 1, 1);
+    expect(probe.atCommit).toHaveLength(0);
   });
 
   it('gives back what an All Layers click made when it matches nothing on the layer', () => {
