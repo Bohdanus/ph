@@ -12,10 +12,13 @@ import {
   validateDispatch,
   isSourceOnlyRecord,
 } from '../lib/dispatch-validator.mjs';
+import { compareDispatchSnapshots } from '../lib/dispatch-snapshot-delta.mjs';
 import { run } from '../king-dispatch-validator.mjs';
 
 const NOW = '2026-12-12T12:00:00.000Z';
 let nextId = 1;
+// `publicationBlockers: []` is the database saying every dependency edge is proven (PEWORK-2222); tests of the other
+// rules assume it, and the publication cases below override or remove it.
 const row = (code, dependencies = [], state = 'Proposed', extra = {}) => ({
   code,
   id: nextId++,
@@ -25,6 +28,7 @@ const row = (code, dependencies = [], state = 'Proposed', extra = {}) => ({
   claimedUntil: null,
   evidence: null,
   dependencies,
+  publicationBlockers: [],
   ...extra,
 });
 const snap = (rows, extra = {}) => ({ now: NOW, rows, ...extra });
@@ -98,13 +102,19 @@ describe('the real 250-256 strongly connected component', () => {
 
   it('applying the deltas as a classification removes every hard cycle but leaves the raw graph as it was', () => {
     const classification = Object.fromEntries(report.proposedEdgeDeltas.map((d) => [`${d.from}>${d.to}`, d.proposed]));
-    const after = validateDispatch(snap([...clusterRows(), ...external()], { classification }));
+    const unpublished = clusterRows().map((r) =>
+      r.code === P(250) ? { ...r, publicationBlockers: ['publication-receipt-missing:PEWORK-258'] } : r
+    );
+    const after = validateDispatch(snap([...unpublished, ...external()], { classification }));
     expect(after.hardCycles).toEqual([]);
     expect(after.literalCycles).toEqual(report.literalCycles);
     expect(after.order.indexOf(P(250))).toBeLessThan(after.order.indexOf(P(255)));
     expect(after.order.indexOf(P(255))).toBeLessThan(after.order.indexOf(P(256)));
     // 250 still hard-depends on 258, which is Review: Review is not Done, so it stays blocked.
-    expect(byCode(after)[P(250)].reasons).toEqual(['unmet-hard-dependency:PEWORK-258(Review)']);
+    expect(byCode(after)[P(250)].reasons).toEqual([
+      'unmet-hard-dependency:PEWORK-258(Review)',
+      'unpublished:publication-receipt-missing:PEWORK-258',
+    ]);
   });
 });
 
@@ -225,7 +235,9 @@ describe('cycles that are not all hard', () => {
 describe('unknown ids are never read as satisfied', () => {
   it('names why each token is unknown: missing PEWORK, PEDEC decision, bare number, foreign namespace, malformed', () => {
     const tokens = ['PEWORK-999', 'PEDEC-24', '92', 'notion:92', ' PEWORK-2', 'pework-2', ''];
-    const report = validateDispatch(snap([row(P(1), tokens), row(P(2), [], 'Done')]));
+    const report = validateDispatch(
+      snap([row(P(1), tokens, 'Proposed', { publicationBlockers: ['unknown-dependency:92'] }), row(P(2), [], 'Done')])
+    );
     expect(report.unknownEdges.map((e) => [e.to, e.why])).toEqual(
       [
         ['', 'malformed-token'],
@@ -411,10 +423,18 @@ describe('identity, claims and evidence', () => {
 
   it('Review and Done are never dispatchable, and a Review dependency does not satisfy a hard edge', () => {
     const report = validateDispatch(
-      snap([row(P(1), [P(2)]), row(P(2), [], 'Review'), row(P(3), [P(4)]), row(P(4), [], 'Done')])
+      snap([
+        row(P(1), [P(2)], 'Proposed', { publicationBlockers: ['publication-receipt-missing:PEWORK-2'] }),
+        row(P(2), [], 'Review'),
+        row(P(3), [P(4)]),
+        row(P(4), [], 'Done'),
+      ])
     );
     const r = byCode(report);
-    expect(r[P(1)].reasons).toEqual(['unmet-hard-dependency:PEWORK-2(Review)']);
+    expect(r[P(1)].reasons).toEqual([
+      'unmet-hard-dependency:PEWORK-2(Review)',
+      'unpublished:publication-receipt-missing:PEWORK-2',
+    ]);
     expect(r[P(2)]).toMatchObject({ lane: 'review', eligible: false });
     expect(r[P(3)].eligible).toBe(true);
     expect(r[P(4)]).toMatchObject({ lane: 'done', eligible: false });
@@ -811,8 +831,9 @@ describe('the source-only exception needs whole evidence, and receipts are read 
   });
 });
 
+// A clean verdict already counts a Review prerequisite, so the receipt rules are shown on an In progress one.
 describe('partial interface receipts', () => {
-  const rows = () => [row(P(10), [P(89)]), row(P(11), [P(89)]), row(P(89), [], 'Review')];
+  const rows = () => [row(P(10), [P(89)]), row(P(11), [P(89)]), row(P(89), [], 'In progress')];
 
   it('satisfy a hard edge only for a named dependent with a non-empty slice; the whole card is still not Done', () => {
     const receipts = [{ code: P(89), slice: 'resolver-interface', acceptedBy: [P(10)] }];
@@ -822,8 +843,8 @@ describe('partial interface receipts', () => {
       reasons: [],
       notes: ['partial-receipt-accepted:PEWORK-89:resolver-interface'],
     });
-    expect(r[P(11)]).toMatchObject({ eligible: false, reasons: ['unmet-hard-dependency:PEWORK-89(Review)'] });
-    expect(r[P(89)].lane).toBe('review');
+    expect(r[P(11)]).toMatchObject({ eligible: false, reasons: ['unmet-hard-dependency:PEWORK-89(In progress)'] });
+    expect(r[P(89)].lane).toBe('claimed');
   });
 
   it('a receipt with an empty slice, a missing acceptedBy or another card code is ignored', () => {
@@ -852,7 +873,7 @@ describe('partial interface receipts', () => {
         receipt.slice
       ).toMatchObject({
         eligible: false,
-        reasons: ['unmet-hard-dependency:PEWORK-89(Review)'],
+        reasons: ['unmet-hard-dependency:PEWORK-89(In progress)'],
         notes: [],
       });
     }
@@ -862,7 +883,7 @@ describe('partial interface receipts', () => {
     const receipts = [{ code: P(1), slice: 'api', acceptedBy: [P(3)] }];
     const judge = (first, others = []) =>
       byCode(validateDispatch(snap([first, ...others, row(P(3), [P(1)])], { partialReceipts: receipts })))[P(3)];
-    const shared = judge(row(P(1), [], 'Review', { id: 'same' }), [row(P(2), [], 'Review', { id: 'same' })]);
+    const shared = judge(row(P(1), [], 'In progress', { id: 'same' }), [row(P(2), [], 'In progress', { id: 'same' })]);
     expect(shared).toMatchObject({
       lane: 'blocked',
       eligible: false,
@@ -881,19 +902,19 @@ describe('partial interface receipts', () => {
       { value: 'same' },
       true,
     ]) {
-      expect(judge(row(P(1), [], 'Review', { id })), JSON.stringify(id)).toMatchObject({
+      expect(judge(row(P(1), [], 'In progress', { id })), JSON.stringify(id)).toMatchObject({
         eligible: false,
         reasons: ['unusable-dependency:PEWORK-1:malformed-row:id'],
         notes: [],
       });
     }
-    expect(judge(row(P(1), [], 'Review'), [row(P(1), [], 'Review')])).toMatchObject({
+    expect(judge(row(P(1), [], 'In progress'), [row(P(1), [], 'In progress')])).toMatchObject({
       eligible: false,
       reasons: ['unknown-dependency:PEWORK-1:unknown-code'],
       notes: [],
     });
     // Control: a unique, well-formed prerequisite with the same receipt still works.
-    expect(judge(row(P(1), [], 'Review'), [row(P(2), [], 'Review')])).toMatchObject({
+    expect(judge(row(P(1), [], 'In progress'), [row(P(2), [], 'In progress')])).toMatchObject({
       eligible: true,
       reasons: [],
       notes: ['partial-receipt-accepted:PEWORK-1:api'],
@@ -906,6 +927,70 @@ describe('partial interface receipts', () => {
       expect(byCode(validateDispatch(snap(rows(), { partialReceipts })))[P(10)].notes).toEqual([
         'partial-receipt-accepted:PEWORK-89:a',
       ]);
+  });
+});
+
+describe('publication verdict (PEWORK-2222)', () => {
+  const judge = (verdict, state = 'Done', extra = {}) =>
+    byCode(
+      validateDispatch(
+        snap([row(P(1), [P(2)], 'Proposed', { publicationBlockers: verdict }), row(P(2), [], state)], extra)
+      )
+    )[P(1)];
+
+  it('does not release a Done prerequisite without the database verdict, and reports each blocker', () => {
+    for (const absent of [undefined, null, 'clean', {}])
+      expect(judge(absent), JSON.stringify(absent)).toMatchObject({
+        eligible: false,
+        reasons: ['publication-unverified'],
+      });
+    expect(judge(['publication-receipt-revoked:PEWORK-2'])).toMatchObject({
+      eligible: false,
+      reasons: ['unpublished:publication-receipt-revoked:PEWORK-2'],
+    });
+  });
+
+  it('counts a published Review or Ready prerequisite, but no unsettled one', () => {
+    for (const state of ['Review', 'Ready for publication', 'Done'])
+      expect(judge([], state).eligible, state).toBe(true);
+    for (const state of ['Proposed', 'Claimed', 'In progress', 'Blocked'])
+      expect(judge([], state).eligible, state).toBe(false);
+  });
+
+  it('gates every edge kind the claim gates, and a partial receipt does not replace the verdict', () => {
+    const classification = { [`${P(1)}>${P(2)}`]: 'related' };
+    expect(judge(['publication-receipt-missing:PEWORK-2'], 'Done', { classification }).eligible).toBe(false);
+    const partialReceipts = [{ code: P(2), slice: 'api', acceptedBy: [P(1)] }];
+    expect(judge(undefined, 'Review', { partialReceipts }).eligible).toBe(false);
+  });
+
+  it('accepts a PEDEC edge only under a clean verdict, and needs none for a card without dependencies', () => {
+    const decision = (verdict) =>
+      byCode(validateDispatch(snap([row(P(1), ['PEDEC-7'], 'Proposed', { publicationBlockers: verdict })])))[P(1)];
+    expect(decision([]).eligible).toBe(true);
+    expect(decision(['decision-not-approved:PEDEC-7']).eligible).toBe(false);
+    expect(
+      byCode(validateDispatch(snap([row(P(3), [], 'Proposed', { publicationBlockers: undefined })])))[P(3)]
+    ).toMatchObject({ eligible: true, reasons: [] });
+  });
+
+  it('changes the digest and the delta verdict when a receipt is revoked', () => {
+    const before = snap([row(P(1), [P(2)]), row(P(2), [], 'Done')]);
+    const after = structuredClone(before);
+    after.rows[0].publicationBlockers = ['publication-receipt-revoked:PEWORK-2'];
+    expect(snapshotDigest(after)).not.toBe(snapshotDigest(before));
+    const delta = compareDispatchSnapshots({
+      code: P(1),
+      expectedPriorDigest: snapshotDigest(before),
+      prior: before,
+      fresh: after,
+    });
+    expect(delta.verdict).toBe('changed');
+    expect(delta.rows[0].changes).toContainEqual({
+      field: 'publicationBlockers',
+      before: [],
+      after: ['publication-receipt-revoked:PEWORK-2'],
+    });
   });
 });
 
@@ -1053,7 +1138,10 @@ describe('determinism and the digest', () => {
         { code: P(1), slice: 'a', acceptedBy: [] },
         { code: P(1), slice: 'B', acceptedBy: [] },
       ];
-      const base = snap([row(P(1), [], 'Proposed', { id: 1 })], { partialReceipts: receipts });
+      // No publication verdict: a snapshot without the field keeps the digest it had before the field existed.
+      const base = snap([row(P(1), [], 'Proposed', { id: 1, publicationBlockers: undefined })], {
+        partialReceipts: receipts,
+      });
       const d = snapshotDigest(base);
       expect(snapshotDigest({ ...base, partialReceipts: [...receipts].reverse() })).toBe(d);
       // The digest of the code-unit canonical form, pinned: it is the same on every host and every locale.
@@ -1385,7 +1473,7 @@ describe('the command line', () => {
       const receipts = [{ code: P(89), slice: 'resolver-interface', acceptedBy: [P(10)] }];
       files = {
         'snapshot.json': JSON.stringify(
-          snap([row(P(10), [P(89)]), row(P(89), [], 'Review')], { partialReceipts: receipts })
+          snap([row(P(10), [P(89)]), row(P(89), [], 'In progress')], { partialReceipts: receipts })
         ),
       };
       const c = capture();

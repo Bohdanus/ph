@@ -128,6 +128,7 @@ const BUDGETED = [
   'git-operation-marker-status.test.mjs',
   'king-card-size.test.mjs',
   'king-landed.test.mjs',
+  'king-publication-receipt.test.mjs',
   'king-reconcile-trailers.test.mjs',
   'king-pickup-report.test.mjs',
   'install-no-hooks.test.mjs',

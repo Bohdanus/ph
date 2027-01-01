@@ -37,6 +37,7 @@ select json_build_object(
     'evidence', case when length(s.e) <= 1000 then nullif(s.e, '')
       else (select string_agg(m[1], ' ... ') from regexp_matches(s.e, '(.{0,90}\m[0-9a-f]{9,40}\M.{0,60})', 'gi') m) end,
     'evidenceComplete', length(s.e) <= 1000,
+    'publicationBlockers', public.dependency_publication_blockers(w.code, w.dependencies),
     'dependencies', w.dependencies) order by w.id)
 ) as snapshot
 from work_items w
@@ -44,6 +45,8 @@ cross join lateral (select regexp_replace(coalesce(w.evidence, ''),
   '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', ' ', 'gi') as e) s
 where w.code in (select code from closure);
 ```
+
+`publicationBlockers` needs the [publication gate](#publication-gate-pework-2222) migration. Until it is applied, delete that line from the query: the validator then reports `publication-unverified` for every card that has a dependency, and each prerequisite is checked by hand. Never write the field by hand.
 
 Optional top-level keys you add by hand: `classification` (below), `phase` (`dispatch`, the default, or `closure`), `partialReceipts`, `knownShas`.
 
@@ -113,10 +116,40 @@ is not proof, so verify again instead of feeding it back as trust.
 - A recycled Proposed row requires an explicit verified prior-attempt disposition as described above.
 - A `Proposed` row whose evidence contains a commit-like word (9 to 40 hex characters in upper, lower or mixed case, an all-digit CI run id included) goes to the reconciliation lane and is not dispatched. That only ever errs towards holding a card back.
 - The one closed exception is a source-only planning record (PEWORK-405): evidence that is, as a whole, `Exact source <link> ; static source reasoning; no test execution in this planning pass.` (or the tail `actual focused source tests required`, or the reasoning `static source reasoning and executed arithmetic counterexample`; more than one link allowed; or a bare list of links), where each `<link>` is `https://github.com/Bohdanus/ph/blob/<40 hex>/<file path>` or the same on `drguz69/lightshopy.com`, with an optional `#Lnn` or `#Lnn-Lnn`. The commit in such a link is the file version a card was planned against, not a delivery. The exception applies only to a row with `evidenceComplete: true`; with `false` or no field the row is held, with the extra reason `source-only-record-not-trusted:evidence-truncated` or `...-unknown`, so a window or an old snapshot never frees a card. Recognition is whole-record: one more sentence, a second commit, a numeric run id, a different repository or host, a short commit, a query string, an empty, `.` or `..` path segment, a `/commit/`, `/compare/` or `/tree/` link, a claim that something was implemented or tested, or the notes added when work is recorded on the card, and the record is no longer recognized, so every commit-like word in it counts and the card is held, exactly as before. There is no per-link or per-word exemption, and `king-reconcile-report.mjs` keeps its own separate, report-only base-URL rule.
-- An unclassified dependency is a hard prerequisite and must be `Done`. A dependency token that is not exactly the code of one row is unknown: a missing code, a `PEDEC-` decision id, a bare number (ambiguous with a Notion number), or a foreign `source:id`. An unknown token blocks the card on a `hard` or `decision` edge, and on a `verification` edge in the `closure` phase; it does not block on a `related` edge, or on a `verification` edge in the `dispatch` phase, because those edges do not gate. An unknown token is never read as satisfied.
+- A card with dependencies is eligible only with `publicationBlockers: []`. That verdict covers every edge, whatever its classification, and under it a `Review` or `Ready for publication` prerequisite and a `PEDEC-` token count as satisfied. `Done` or a partial receipt alone releases nothing. Otherwise the reasons are `publication-unverified` or `unpublished:<blocker>`.
+- An unclassified dependency is a hard prerequisite and must be `Done` (or covered by that verdict). A dependency token that is not exactly the code of one row is unknown: a missing code, a `PEDEC-` decision id, a bare number (ambiguous with a Notion number), or a foreign `source:id`. An unknown token blocks the card on a `hard` or `decision` edge, and on a `verification` edge in the `closure` phase; it does not block on a `related` edge, or on a `verification` edge in the `dispatch` phase, because those edges do not gate. An unknown token is never read as satisfied.
 - A hard cycle blocks every card in it. The report proposes (never applies) the edge changes that would break it.
 - Duplicate codes or row ids make the rows involved unusable and are reported on each. A prerequisite with a duplicate or missing row id satisfies nothing, neither by `Done` nor by a partial receipt (`unusable-dependency`).
 - A partial receipt counts only with a non-blank text `slice` and the dependent's exact code in the `acceptedBy` list.
+
+## Publication gate (PEWORK-2222)
+
+`supabase/migrations/20270102000000_pework_2222_dependency_publication_gate.sql` is **not applied** by merging it; applying it needs owner authorization. It adds one predicate, `public.dependency_publication_blockers(code, dependencies)`, used by `pickup()`, by a trigger on every transition into `Claimed`, and by the query above. A held claim is not revoked, and resumption (`Blocked` or `Review` back to `In progress`) is not re-checked. There is no exemption for review or recovery claims.
+
+On application, every card with a `PEWORK-` dependency is refused until each edge has both rows below. A `PEDEC-` dependency needs only an `Approved`, unsuperseded decision. Other tokens are refused. Both statements are run by the database owner.
+
+1. Declare what the dependent needs from the prerequisite: the repository paths, and optionally one exact candidate.
+
+   ```sql
+   insert into public.dependency_requirements (dependent_code, dependency_code, required_paths, candidate_sha, declared_by)
+   values ('PEWORK-2', 'PEWORK-1', array['scripts/lib/a.mjs'], null, '<agent uuid>');
+   ```
+
+2. After publication, the publisher fetches both remotes and prints the receipt, then runs it:
+
+   ```sh
+   node scripts/king-publication-receipt.mjs --ticket PEWORK-1 --attempt 2 --candidate <full sha> \
+     --recorded-by <agent uuid> --path scripts/lib/a.mjs
+   ```
+
+The newest receipt of a card is its current state, and it counts only for the card's current attempt while the card is `Review`, `Ready for publication` or `Done`. The database cannot see git, so **a later revert or replacement must be withdrawn by hand**:
+
+```sql
+insert into public.publication_receipts (work_item_code, attempt, status, recorded_by, note)
+values ('PEWORK-1', 2, 'revoked', '<agent uuid>', 'reverted on main by <sha>');
+```
+
+Only the database owner can write these tables. Anyone connected as the owner can therefore record a false receipt; `recorded_by` is attribution, not authentication. Rehearse with `PG_BIN=<postgresql 17 bin> node --test scripts/integration/dependency-publication-gate.integration.mjs`, which uses only a temporary local cluster. Roll back with `supabase/rollback/pework_2222_dependency_publication_gate.sql`.
 
 ## Edge kinds (the `classification` object)
 
@@ -124,7 +157,7 @@ is not proof, so verify again instead of feeding it back as trust.
 { "classification": { "PEWORK-257>PEWORK-85": "decision", "PEWORK-250>PEWORK-251": "related" } }
 ```
 
-The key is `FROM>TO` and the value one of `hard` (default), `related` (never gates), `decision` (must be Done, in both phases), `verification` (gates only the `closure` phase). An unknown kind fails closed to `hard` and is listed in `edgeKindProblems`.
+The key is `FROM>TO` and the value one of `hard` (default), `related` (never gates; the publication verdict still covers it), `decision` (must be Done, in both phases), `verification` (gates only the `closure` phase). An unknown kind fails closed to `hard` and is listed in `edgeKindProblems`.
 
 ## What it does not do
 

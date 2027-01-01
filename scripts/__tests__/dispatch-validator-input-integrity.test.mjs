@@ -11,6 +11,8 @@ import { checkCode, reportToCsv, snapshotDigest, validateDispatch } from '../lib
 
 const NOW = '2026-12-12T12:00:00.000Z';
 let nextId = 1;
+// `publicationBlockers: []` is the database saying every dependency edge is proven (PEWORK-2222); tests of the other
+// rules assume it, and the publication cases below override or remove it.
 const row = (code, dependencies = [], state = 'Proposed', extra = {}) => ({
   code,
   id: nextId++,
@@ -20,6 +22,7 @@ const row = (code, dependencies = [], state = 'Proposed', extra = {}) => ({
   claimedUntil: null,
   evidence: null,
   dependencies,
+  publicationBlockers: [],
   ...extra,
 });
 const snap = (rows, extra = {}) => ({ now: NOW, rows, ...extra });
