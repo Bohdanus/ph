@@ -359,16 +359,34 @@ export function createSelectionMaskCanvas(selection: PaintSelectionSnapshot, siz
         ),
       };
     }
-    const expandedCoverage = createSelectionAlphaMask(rasterSelection, expandedSize, rasterSelection);
+    // Packed selections have a bounded reach even when the stroke's padded raster is much larger.
+    // Keep polygon and malformed-mask replay on their original whole-raster path.
+    const mask = rasterSelection.rasterMask;
+    const readable = mask && readRasterSelectionMask({ width: mask.width, height: mask.height, data: mask.data });
+    const regional = readable ? regionalSelectionMask(rasterSelection, expandedSize) : undefined;
+    const expandedCoverage = readable
+      ? undefined
+      : createSelectionAlphaMask(rasterSelection, expandedSize, rasterSelection);
     const image = context.createImageData(width, height);
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
-        const sourceIndex = (y + padding) * expandedSize.width + x + padding;
+        const sourceX = x + padding;
+        const sourceY = y + padding;
+        let alpha = 0;
+        if (regional) {
+          const column = sourceX - regional.bounds.x;
+          const row = sourceY - regional.bounds.y;
+          if (column >= 0 && row >= 0 && column < regional.bounds.width && row < regional.bounds.height) {
+            alpha = regional.alpha[row * regional.bounds.width + column]!;
+          }
+        } else if (expandedCoverage) {
+          alpha = expandedCoverage[sourceY * expandedSize.width + sourceX]!;
+        }
         const targetIndex = (y * width + x) * 4;
         image.data[targetIndex] = 255;
         image.data[targetIndex + 1] = 255;
         image.data[targetIndex + 2] = 255;
-        image.data[targetIndex + 3] = expandedCoverage[sourceIndex];
+        image.data[targetIndex + 3] = alpha;
       }
     }
     context.putImageData(image, 0, 0);
