@@ -1,6 +1,7 @@
 /**
  * PEWORK-2230: the scratch canvases of a shape are emptied without looking. In the strict paint (`prepareLayersPaint`)
- * one that will not empty is not recorded, and the paint goes on to allocate, compare, cache, copy and write.
+ * one that will not empty is not recorded, and the paint goes on to allocate, compare, copy and write. A verdict from a
+ * finished comparison is right whatever the reset does. The one from a thrown read is a separate defect, stated in (b).
  *
  * `it.fails` states what is wanted; make each ordinary once it holds. Every one has a `[setup]` companion that runs the
  * same schedule and stays green after a fix. The `it.fails` body returns early when the setup breaks, so only its own
@@ -322,15 +323,14 @@ describe('PEWORK-2230 (b): a comparison surface will not empty', () => {
     const first = () => {
       fault.how = how;
       for (const index of refused) fault.refused.add(index);
-      const layer = checked();
-      return { layer, painted: paint([layer]) };
+      return paint([checked()]);
     };
-    const reached = (seen: ReturnType<typeof first>) => {
-      expect(seen.painted.retained.map(({ index }) => index)).toEqual(refused);
-      expect(seen.painted.retained.every(({ width, height }) => width > 0 && height > 0)).toBe(true);
+    const reached = (seen: Painted) => {
+      expect(seen.retained.map(({ index }) => index)).toEqual(refused);
+      expect(seen.retained.every(({ width, height }) => width > 0 && height > 0)).toBe(true);
     };
 
-    openDefect('records every canvas it could not empty', first, reached, (seen) => seen.painted.unrecorded, []);
+    openDefect('records every canvas it could not empty', first, reached, (seen) => seen.unrecorded, []);
 
     openDefect(
       'frees every retained canvas on the page retry',
@@ -339,23 +339,9 @@ describe('PEWORK-2230 (b): a comparison surface will not empty', () => {
       (seen) => {
         fault.refused.clear();
         openPhysicalScope().retryUnsettledMemory();
-        return seen.painted.retained.map(({ width, height }) => width * height * 4);
+        return seen.retained.map(({ width, height }) => width * height * 4);
       },
       refused.map(() => 0)
-    );
-
-    openDefect(
-      'caches no verdict: the next paint compares again',
-      first,
-      reached,
-      (seen) => {
-        fault.refused.clear();
-        openPhysicalScope().retryUnsettledMemory();
-        reads = 0;
-        paint([seen.layer]);
-        return reads > 0;
-      },
-      true
     );
   });
 
