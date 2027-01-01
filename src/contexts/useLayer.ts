@@ -2790,6 +2790,12 @@ export const useLayers = () => {
     smallCapsPresentationRetryAttemptRef.current += 1;
     smallCapsPresentationRetryTimerRef.current = setTimeout(() => {
       smallCapsPresentationRetryTimerRef.current = null;
+      // An optional retry does not paint over a page that a command holds: that attempt is dropped, and nothing re-arms it. The
+      // accepted preview is painted by the next ordinary draw, which every accepted state and every request for it makes.
+      if (pageView().operationHeld()) {
+        smallCapsPresentationRetryAttemptRef.current = 0;
+        return;
+      }
       if ((drawAllLayersRef.current?.(false) ?? 'deferred') !== 'rendered') retrySmallCapsPresentation();
     }, delay);
   }, []);
@@ -2867,6 +2873,10 @@ export const useLayers = () => {
   );
 
   function publishSmallCapsTextDraftPreview(args: TextToolArgs, repaintRect: RectXY): SmallCapsDraftPreviewResult {
+    // The preview is optional, and a command that holds the page has frozen the draft: nothing is measured, allocated, rendered,
+    // installed or painted for it (PEMSG-11357, PEMSG-11386, PEMSG-11399). 'deferred' is the answer the caller already reads as no
+    // fallback layout, no retry and no layout or chrome, and it leaves the accepted preview and pixels as they are.
+    if (pageView().operationHeld()) return 'deferred';
     const editingLayer = args.editingLayerId ? layers[args.editingLayerId] : undefined;
     const clearAndReportUnavailable = (): SmallCapsDraftPreviewResult => {
       clearSmallCapsTextDraftPreview(args.editingLayerId, 'show-committed');

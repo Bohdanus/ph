@@ -61,7 +61,9 @@ export type DocumentGestureKind =
   | 'eraser-stroke'
   | 'color-replacement'
   | 'quick-selection'
-  | 'patch-tool';
+  | 'patch-tool'
+  | 'text-box'
+  | 'crop-box';
 
 export type DocumentGesture = {
   kind: DocumentGestureKind;

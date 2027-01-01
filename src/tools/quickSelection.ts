@@ -256,17 +256,39 @@ export function quickSelectionPreviewSize(
   return { scale: previewScale, width: Math.ceil(width / previewScale), height: Math.ceil(height / previewScale) };
 }
 
+/** An accumulator that starts from a copy of `baseMask`, which the caller keeps. */
 export function createQuickSelectionAccumulator(
   size: Size,
   baseMask: Uint8Array | null = null,
   previewPixelBudget = MAX_QUICK_SELECTION_PREVIEW_PIXELS
+): QuickSelectionAccumulator {
+  return buildQuickSelectionAccumulator(size, baseMask, previewPixelBudget, false);
+}
+
+/**
+ * `createQuickSelectionAccumulator` for a base mask that was made for this stroke and that nothing else holds, such as
+ * the result of `rasterizeSelectionState`. A mask of the raster's size becomes the accumulator's own and is written to.
+ */
+export function createQuickSelectionAccumulatorFromOwnedMask(
+  size: Size,
+  baseMask: Uint8Array | null,
+  previewPixelBudget = MAX_QUICK_SELECTION_PREVIEW_PIXELS
+): QuickSelectionAccumulator {
+  return buildQuickSelectionAccumulator(size, baseMask, previewPixelBudget, true);
+}
+
+function buildQuickSelectionAccumulator(
+  size: Size,
+  baseMask: Uint8Array | null,
+  previewPixelBudget: number,
+  ownsBaseMask: boolean
 ): QuickSelectionAccumulator {
   const width = toPixelExtent(size.width);
   const height = toPixelExtent(size.height);
   if (!isRasterSelectionSizeWithinBudget(width, height)) {
     throw new RangeError(`Quick Selection is limited to ${MAX_RASTER_SELECTION_PIXELS.toLocaleString()} pixels`);
   }
-  const mask = new Uint8Array(width * height);
+  const mask = ownsBaseMask && baseMask?.length === width * height ? baseMask : new Uint8Array(width * height);
   const {
     scale: previewScale,
     width: previewWidth,

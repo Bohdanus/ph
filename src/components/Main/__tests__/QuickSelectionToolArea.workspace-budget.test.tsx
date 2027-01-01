@@ -18,9 +18,11 @@ vi.mock('../../../tools/quickSelection.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../tools/quickSelection.ts')>();
   return {
     ...actual,
-    createQuickSelectionAccumulator: (...args: Parameters<typeof actual.createQuickSelectionAccumulator>) => {
+    createQuickSelectionAccumulatorFromOwnedMask: (
+      ...args: Parameters<typeof actual.createQuickSelectionAccumulatorFromOwnedMask>
+    ) => {
       probes.accumulator();
-      return actual.createQuickSelectionAccumulator(...args);
+      return actual.createQuickSelectionAccumulatorFromOwnedMask(...args);
     },
     rasterizeSelectionState: (...args: Parameters<typeof actual.rasterizeSelectionState>) => {
       probes.rasterize();
