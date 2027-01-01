@@ -348,11 +348,9 @@ const sharpenStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, arg
 
   const rowBytes = region.width * 4;
   const source = new Uint8ClampedArray(rowBytes * region.height);
-  const regionCoverage = new Float32Array(region.width * region.height);
   for (let row = 0; row < region.height; row++) {
     const frameIndex = (region.top + row) * extent.width + region.left;
     source.set(data.subarray(frameIndex * 4, frameIndex * 4 + rowBytes), row * rowBytes);
-    regionCoverage.set(coverage.subarray(frameIndex, frameIndex + region.width), row * region.width);
   }
 
   const filtered = unsharpMask(
@@ -361,12 +359,16 @@ const sharpenStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, arg
     params.radius,
     0
   ).data;
-  // `source` is this call's private copy and the mask has finished with it, so it takes the blend itself.
-  blendThroughCoverageInPlace(source, filtered, regionCoverage, args.strength);
-
+  // The frame still holds the unfiltered box, so it takes the blend itself, one row at a time through views: the box of
+  // a long stroke can be the whole frame, so its coverage is not copied.
   for (let row = 0; row < region.height; row++) {
     const frameIndex = (region.top + row) * extent.width + region.left;
-    data.set(source.subarray(row * rowBytes, (row + 1) * rowBytes), frameIndex * 4);
+    blendThroughCoverageInPlace(
+      data.subarray(frameIndex * 4, frameIndex * 4 + rowBytes),
+      filtered.subarray(row * rowBytes, (row + 1) * rowBytes),
+      coverage.subarray(frameIndex, frameIndex + region.width),
+      args.strength
+    );
   }
   ctx.putImageData(frame, 0, 0);
 };
