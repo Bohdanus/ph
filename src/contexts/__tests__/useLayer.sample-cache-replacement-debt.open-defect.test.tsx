@@ -1,4 +1,4 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -127,10 +127,13 @@ const UNSETTLED = (['ignored', 'thrown'] as const).flatMap((fault) =>
   SIDE_SETS.map(([label, sides]) => [fault, label, sides] as const)
 );
 
+const faults: { healed: boolean }[] = [];
+
 /** Makes a reset to 0 of the chosen sides fail until healed, and counts the attempts. */
 function faultReset(surface: unknown, fault: Fault, sides: readonly Side[]) {
   const target = surface as TrackedCanvas;
   const state = { healed: false, attempts: { width: 0, height: 0 } };
+  faults.push(state);
   for (const side of ['width', 'height'] as const) {
     const original = Object.getOwnPropertyDescriptor(target, side)!;
     Object.defineProperty(target, side, {
@@ -167,6 +170,10 @@ beforeEach(() => {
   });
 });
 afterEach(() => {
+  // The scope reset keeps memory debts, as the page would. Each test pays its own, or the next one starts refused.
+  for (const fault of faults.splice(0)) fault.healed = true;
+  cleanup();
+  pageView().retryUnsettledMemory();
   resetOpenPhysicalScopeForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -244,6 +251,9 @@ describe('useLayers sample cache: a composite that will not reset', () => {
       await preview(editor, target);
       faultReset(composed.surfaces[0], 'ignored', ['width', 'height']);
       await end(editor, target, ending);
+
+      expect(pageView().hasUnsettledMemory()).toBe(true);
+      expect(pageView().holdHeavy('independent work')).toBeNull();
 
       await preview(editor, target);
 
