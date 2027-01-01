@@ -317,7 +317,11 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
         return paint;
       } finally {
         retrying = false;
-        if (disposing) dispose();
+        // A dispose asked inside the attempt is carried out now, if the attempt left a recovery to dispose; the request never
+        // outlives the attempt, so an attempt that put the canvas back (nothing left to dispose) cannot dispose the next recovery.
+        const disposeAsked = disposing;
+        disposing = false;
+        if (disposeAsked) dispose();
       }
     },
     dispose,

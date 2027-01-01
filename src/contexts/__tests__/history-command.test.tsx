@@ -1453,6 +1453,54 @@ describe('the owner going inside an attempt, and a release that fails', () => {
     h.mounted.unmount();
   });
 
+  it('does not let a dispose asked inside an attempt that put the canvas back outlive it: the next recovery is its own', async () => {
+    const first = canvasWithWidthFault();
+    const target = { canvas: first.canvas, fault: first.fault };
+    const debts: ReturnType<typeof oweMemory>[] = [];
+    let askDispose = false;
+    const h = harness(
+      {
+        paint: { canvas: () => target.canvas, devicePixelRatio: () => 1 },
+        // The rollback authority is asked by the attempt itself: the owner goes while the canvas is being put back.
+        stillPlanned: () => {
+          if (askDispose) h.commands.dispose();
+          return true;
+        },
+        publish: (plan, operation, paint) =>
+          h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
+            target.fault.after = 1;
+            const drawn = paint(layers, shown);
+            debts.push(oweMemory());
+            return drawn;
+          }),
+      },
+      first.canvas
+    );
+    await h.press();
+    expect(h.commands.recovering()).toBe(true);
+    askDispose = true;
+    target.fault.after = Infinity;
+
+    expect(h.commands.recover(), 'the attempt put the canvas back').toEqual({ state: 'restored' });
+
+    expect(h.commands.recovering()).toBe(false);
+    expect(pageView().operationHeld()).toBe(false);
+    askDispose = false;
+    for (const debt of debts.splice(0)) debt.settle();
+
+    // A later command that is kept is its own recovery: the request of the attempt before it does not follow it.
+    const second = canvasWithWidthFault();
+    target.canvas = second.canvas;
+    target.fault = second.fault;
+    expect(await h.press()).toMatchObject({ reason: 'recovery-required' });
+    expect(h.commands.recover(), 'still refused').toEqual({ state: 'kept' });
+    expect(h.commands.recovering(), 'not disposed by the request of the attempt before it').toBe(true);
+    expect(pageView().operationHeld(), 'and the page is still kept for its way back').toBe(true);
+    for (const debt of debts.splice(0)) debt.settle();
+    h.commands.dispose();
+    h.mounted.unmount();
+  });
+
   it("lets go of the child when the operation's release throws after it took effect, and reports it", async () => {
     let issued: EditorOperation | undefined;
     const h = harness({
