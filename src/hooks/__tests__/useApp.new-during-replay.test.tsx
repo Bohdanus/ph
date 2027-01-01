@@ -17,6 +17,8 @@ import { publishDocumentSurfaces, registerDocumentSurface } from '../../util/doc
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { documentImportRevision, useApp } from '../useApp.ts';
 import { useLayers } from '../../contexts/useLayer.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
+import { installTrackedCanvas, setCanvasFaults, zeroings } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { v4 } from 'uuid';
 
 vi.mock('uuid', async (importOriginal) => {
@@ -241,6 +243,128 @@ describe('a new document while a History replay has not painted its pixels', () 
     expect(live.documentId).toBe('second-document');
     expect(live.history).toBe(before.history);
     expect(result.current.store.previewLayers.current).toBe(previews);
+  });
+});
+
+describe('a new document the store refuses', () => {
+  /** Parks the accepted document and makes the next replacement ask for its id, which the store itself refuses. */
+  function refuseNext(result: Result) {
+    act(() => {
+      result.current.dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'second-document',
+          retainOutgoing: true,
+          history: result.current.store.getCurrentState().history,
+          updates: { ...result.current.store.getCurrentState(), hasImage: true },
+        },
+      });
+    });
+    vi.mocked(v4).mockReturnValue(DOCUMENT_ID as never);
+  }
+
+  it('leaves the canvas and the imports alone and gives back the blank canvas it made, once (PEWORK-1660, 2167)', () => {
+    const result = setup();
+    refuseNext(result);
+    const before = result.current.store.getCurrentState();
+    const importRevision = documentImportRevision();
+    const made = installTrackedCanvas();
+
+    act(() => result.current.app.setBlankImage(NEW_DOCUMENT));
+
+    const live = result.current.store.getCurrentState();
+    expect(live.documentId).toBe('second-document');
+    expect(live.history).toBe(before.history);
+    expect(canvasSize(result)).toEqual(SEEN);
+    expect(documentImportRevision()).toBe(importRevision);
+    expect(made).toHaveLength(1);
+    expect(zeroings(made[0]!)).toBe('1w/1h');
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+
+  it('gives the blank canvas back when the replacement throws before it is accepted', () => {
+    const result = setup();
+    const before = result.current.store.getCurrentState();
+    const importRevision = documentImportRevision();
+    const failure = new Error('controlled disposal fault before effect');
+    vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementationOnce(() => {
+      throw failure;
+    });
+    const made = installTrackedCanvas();
+    let error: unknown;
+
+    act(() => {
+      try {
+        result.current.app.setBlankImage(NEW_DOCUMENT);
+      } catch (thrown) {
+        error = thrown;
+      }
+    });
+
+    expect(error).toBe(failure);
+    expect(result.current.store.getCurrentState().documentId).toBe(before.documentId);
+    expect(canvasSize(result)).toEqual(SEEN);
+    expect(documentImportRevision()).toBe(importRevision);
+    expect(made).toHaveLength(1);
+    expect(zeroings(made[0]!)).toBe('1w/1h');
+  });
+
+  it('keeps the blank canvas of an accepted New whose outgoing bitmap fails to close', () => {
+    const result = setup();
+    const importRevision = documentImportRevision();
+    const failure = new Error('controlled disposal fault after effect');
+    const bad = {
+      ...SEEN,
+      close: vi.fn().mockImplementationOnce(() => {
+        throw failure;
+      }),
+    };
+    getAssetRegistry().registerBaseline(DOCUMENT_ID, bad as unknown as ImageBitmap);
+    const made = installTrackedCanvas();
+    let error: unknown;
+
+    act(() => {
+      try {
+        result.current.app.setBlankImage(NEW_DOCUMENT);
+      } catch (thrown) {
+        error = thrown;
+      }
+    });
+
+    const live = result.current.store.getCurrentState();
+    expect(bad.close).toHaveBeenCalled();
+    expect(live.documentId).not.toBe(DOCUMENT_ID);
+    expect(canvasSize(result)).toEqual(NEW_SIZE);
+    expect(documentImportRevision()).toBe(importRevision + 1);
+    expect(zeroings(made[0]!)).toBe('0w/0h');
+    // The fault is the Store's to raise or to keep; what it raises is the one the outgoing bitmap threw.
+    if (error !== undefined) expect(error).toBe(failure);
+  });
+
+  it('owes the canvas it could not reset, and settles it on a retry', () => {
+    const result = setup();
+    refuseNext(result);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const made = installTrackedCanvas({ throwOnResize: true });
+
+    act(() => {
+      expect(result.current.layers.createBlankLayer(NEW_DOCUMENT, true)).toBe(false);
+    });
+
+    expect(made[0]!.width).toBe(NEW_SIZE.width);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    setCanvasFaults({});
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(made[0]!.width).toBe(0);
+    expect(made[0]!.height).toBe(0);
+  });
+
+  it('answers that an accepted New was created', () => {
+    const result = setup();
+    act(() => {
+      expect(result.current.layers.createBlankLayer(NEW_DOCUMENT, true)).toBe(true);
+    });
+    expect(result.current.store.getCurrentState().totalSize).toEqual(NEW_SIZE);
   });
 });
 

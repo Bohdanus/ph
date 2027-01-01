@@ -10,6 +10,18 @@ export function resizeCanvas(canvas: HTMLCanvasElement, width: number, height: n
 
   if (needsResize) {
     // Setting width/height resets the context transform to identity
+    // Each write also allocates at once. Growing the width while the old height still holds can ask for far more than
+    // either size does (100x4000 to 4000x100 passes through 4000x4000), so then the height goes first.
+    const heightFirst =
+      Number.isSafeInteger(targetWidth) &&
+      Number.isSafeInteger(targetHeight) &&
+      targetHeight >= 0 &&
+      targetWidth > canvas.width &&
+      targetHeight < canvas.height;
+    if (heightFirst) {
+      canvas.height = targetHeight;
+      if (canvas.height !== targetHeight) throw new Error('Canvas height was not resized before width growth');
+    }
     if (canvas.width !== targetWidth) canvas.width = targetWidth;
     if (canvas.height !== targetHeight) canvas.height = targetHeight;
   }
