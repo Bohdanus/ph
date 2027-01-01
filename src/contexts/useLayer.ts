@@ -14,6 +14,7 @@ import {
   StaleOwnerError,
   announceForegroundRefusal,
   foregroundAdmits,
+  refuseWhileForegroundHeld,
   refuseWhilePageOperationHeld,
 } from './foreground-authority.ts';
 import type { ResultReceipt } from './open-decode-lane.ts';
@@ -2396,7 +2397,9 @@ export const useLayers = () => {
     // A pending asynchronous edit (PH-03) is aimed at the layer that is active: choosing another is refused, and said, rather than
     // retargeting what the user already asked for (PEWORK-1633). A pointer gesture does not gate this, as a tool selects layers in its own.
     // Nor while a semantic command (a History command) holds the page: refused, and said, as the Store would refuse it unsaid.
-    if (refuseWhileOperationHeld() || refuseWhilePageOperationHeld() || refusesEdits()) return false;
+    // Nor while a file is being opened: the Store drops the choice then, and `true` would let a caller act on it (PEWORK-1656).
+    if (refuseWhileOperationHeld() || refuseWhilePageOperationHeld() || refuseWhileForegroundHeld() || refusesEdits())
+      return false;
     dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
     return true;
   };

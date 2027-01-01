@@ -38,6 +38,8 @@ export const FILTER_GPU_SURFACE_PATTERNS = Object.freeze([
   'src/tools/invert.ts',
   'src/util/selection.ts',
   'src/util/selection-mask.ts',
+  // Which region of the selection mask Invert reads: it decides which pixels Invert writes (PEWORK-2117).
+  'src/util/selection-coverage.ts',
   // The size limit selection.ts refuses a feathered copy with: it decides what the selection code outputs
   // (PEWORK-1448).
   'src/util/raster-limits.ts',

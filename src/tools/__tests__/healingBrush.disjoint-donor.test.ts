@@ -1,5 +1,6 @@
 /**
  * PEWORK-2082: the Healing Brush reads its donor from the working buffer only when no stroke can write what it reads.
+ * PEWORK-2124: when one can, it copies the donor rectangle, not the raster.
  * The oracle is the processor's own stroke loop over a full private copy of the donor, compared byte for byte.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -87,27 +88,28 @@ const healOverACopy = (pixels: Uint8ClampedArray, size: Size, stroke: HealingBru
   return out;
 };
 
-/** Runs the processor, counting the whole-raster byte buffers made while it did. One of them is the read-back. */
+/** Runs the processor, counting the bytes of the buffers made while it did, other than canvases and the read-back. */
 const heal = (pixels: Uint8ClampedArray, size: Size, stroke: HealingBrushToolArgs) => {
   PixelCanvas.made = [];
   vi.stubGlobal('OffscreenCanvas', PixelCanvas);
-  let wholeRasters = 0;
-  const bytes = size.width * size.height * 4;
+  let made = 0;
   vi.stubGlobal(
     'Uint8ClampedArray',
     new Proxy(Uint8ClampedArray, {
       construct(target, argumentsList, newTarget) {
-        const made = Reflect.construct(target, argumentsList, newTarget) as Uint8ClampedArray;
-        // The canvas's own store is sized by number; the read-back and any clone are copies of a buffer.
-        if (typeof argumentsList[0] !== 'number' && made.length === bytes) wholeRasters += 1;
-        return made;
+        const array = Reflect.construct(target, argumentsList, newTarget) as Uint8ClampedArray;
+        made += array.length;
+        return array;
       },
     })
   );
   try {
     const bitmap = { ...size, pixels, close: vi.fn() } as unknown as ImageBitmap;
     healingBrush({ bitmap, size })(stroke);
-    return { pixels: PixelCanvas.made[0].pixels, donorClones: wholeRasters - 1 };
+    const whole = size.width * size.height * 4;
+    // One canvas store for each canvas, and the read-back.
+    const donorBytes = made - (PixelCanvas.made.length + 1) * whole;
+    return { pixels: PixelCanvas.made[0].pixels, donorBytes, donorClones: Number(donorBytes > 0) };
   } finally {
     vi.unstubAllGlobals();
   }
@@ -189,10 +191,29 @@ describe('Healing Brush donor custody', () => {
     expect(expectSameAsOverACopy(pixels, size, stroke, 'an out-of-range tip')).toBe(0);
   });
 
-  it('keeps the private copy when the legacy offset is not a number', () => {
+  it('keeps the whole private copy when the legacy offset is not a number', () => {
     const stroke = args({ points, source: { x: Number.NaN, y: 0 } });
 
-    expect(heal(pixels, size, stroke).donorClones).toBe(1);
+    expect(heal(pixels, size, stroke).donorBytes).toBe(pixels.length);
+  });
+
+  // The dab spans cover x 38..54 and y 18..22, so with the ring the donor is sampled from 19 by 7 pixels.
+  it.each<[string, Point, number]>([
+    ['beside the stroke', { x: -17, y: 0 }, 19 * 7],
+    ['under the stroke', { x: 0, y: 0 }, 19 * 7],
+  ])('copies only the donor rectangle when the donor is %s', (label, samplingOffset, copied) => {
+    const stroke = args({ points, samplingOffset });
+    const healed = heal(pixels, size, stroke);
+
+    expect(firstDifferingByte(healed.pixels, healOverACopy(pixels, size, stroke)), label).toBe(-1);
+    expect(healed.donorBytes).toBe(copied * 4);
+  });
+
+  it('copies the columns the samples fold onto at the edge, not the raster', () => {
+    const stroke = args({ points: [{ x: 93, y: 20 }], samplingOffset: { x: 500, y: 0 } });
+
+    // Dab columns 91..95; the ring adds one on the left, and every sample clamps to column 95, rows 17..23.
+    expect(heal(pixels, size, stroke).donorBytes).toBe(1 * 7 * 4);
   });
 
   it('matches the private copy for seeded strokes, offsets, tips and both offset forms', () => {
