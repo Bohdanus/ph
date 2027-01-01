@@ -187,6 +187,25 @@ describe('what a keyboard nudge keeps', () => {
     expect(test.x()).toBe(x + 1);
   });
 
+  it('keeps an accepted write, once, when dispatch throws after it', () => {
+    const test = setup();
+    const [x, rows] = [test.x(), test.rows()];
+    faults.afterDispatch = () => {
+      faults.afterDispatch = null;
+      throw new Error('thrown after the Store accepted');
+    };
+
+    // Whether the fault reaches the caller is the defect pinned below; the write itself has to stand either way.
+    try {
+      test.press();
+    } catch (error) {
+      expect(error).toEqual(new Error('thrown after the Store accepted'));
+    }
+
+    expect(test.x()).toBe(x + 1);
+    expect(test.rows()).toBe(rows + 1);
+  });
+
   it('writes nothing when dispatch throws before the Store has the action', () => {
     const test = setup();
     const [x, rows] = [test.x(), test.rows()];
