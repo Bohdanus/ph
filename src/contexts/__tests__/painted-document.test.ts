@@ -112,6 +112,74 @@ describe('a canvas that cannot be read as the accepted presentation (PEWORK-1672
     expect(paintedDocument(canvas)?.documentId).toBe('doc-a');
   });
 
+  describe('when the judgement itself acts on the canvas, what it left is not overwritten by an answer about the old record', () => {
+    it('keeps a newer unavailability that the judge marked, and accepts nothing', () => {
+      const canvas = document.createElement('canvas');
+      markPresentationUnavailable(canvas, stamp());
+      const newer = stamp();
+      let successor: ReturnType<typeof markPresentationUnavailable> | undefined;
+
+      const accepted = acceptPaintedPresentation(canvas, 'doc-a', () => {
+        successor = markPresentationUnavailable(canvas, newer);
+        return true;
+      });
+
+      expect(accepted).toBe(false);
+      expect(presentationUnavailable(canvas), 'the exact newer record, with its own obligation').toBe(successor);
+      expect(successor?.expected).toBe(newer);
+      expect(paintedDocument(canvas)).toBeNull();
+    });
+
+    it('keeps a paint that the judge itself accepted, and does not relabel it', () => {
+      const canvas = document.createElement('canvas');
+      markPresentationUnavailable(canvas, stamp());
+
+      const accepted = acceptPaintedPresentation(canvas, 'doc-a', () => {
+        expect(acceptPaintedPresentation(canvas, 'doc-b', () => true)).toBe(true);
+        return true;
+      });
+
+      expect(accepted).toBe(false);
+      expect(paintedDocument(canvas)?.documentId, 'the nested acceptance stands').toBe('doc-b');
+      expect(presentationUnavailable(canvas)).toBeNull();
+    });
+
+    it('keeps a record that the judge put back, and does not reinstate the obsolete one', () => {
+      const canvas = document.createElement('canvas');
+      markPresentationUnavailable(canvas, stamp());
+
+      const accepted = acceptPaintedPresentation(canvas, 'doc-a', () => {
+        restorePaintedDocument(canvas, null);
+        return true;
+      });
+
+      expect(accepted).toBe(false);
+      expect(presentationOf(canvas), 'cleared by the rollback, and left cleared').toBeNull();
+      expect(presentationUnavailable(canvas)).toBeNull();
+    });
+
+    it('still accepts when the judge only looks, and leaves an answer of no or a throw with the record it judged', () => {
+      const canvas = document.createElement('canvas');
+      const record = markPresentationUnavailable(canvas, stamp());
+
+      expect(
+        acceptPaintedPresentation(canvas, 'doc-a', () => {
+          markPresentationUnavailable(canvas, stamp());
+          return false;
+        })
+      ).toBe(false);
+      expect(presentationUnavailable(canvas), 'a no after a change still leaves what the judge made').not.toBe(record);
+      expect(
+        acceptPaintedPresentation(canvas, 'doc-a', () => {
+          throw new Error('the judge threw');
+        })
+      ).toBe(false);
+      expect(presentationUnavailable(canvas)).not.toBeNull();
+      expect(acceptPaintedPresentation(canvas, 'doc-a', () => true)).toBe(true);
+      expect(paintedDocument(canvas)?.documentId).toBe('doc-a');
+    });
+  });
+
   it('is an ordinary mark on a canvas that is not unavailable, and asks nobody', () => {
     const canvas = document.createElement('canvas');
     const judge = vi.fn(() => false);

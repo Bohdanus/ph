@@ -433,7 +433,9 @@ the revisions, this module keeps no counter of them) before anything is written,
 putting back is `kept` it marks the canvas before the command ends. Only two things end it: the
 guarded rollback that reinstates the exact preceding record (`restorePaintedDocument`, a mark, an
 earlier unavailability or none), and `acceptPaintedPresentation`, an accepted paint that the
-owner's judgement says covers the stamp (a judge that says no, or throws, leaves it). A generic
+owner's judgement says covers the stamp (a judge that says no, or throws, leaves it, and so does
+one that itself changed the canvas's record: the record it left is newer than the one it judged
+and is compared, not overwritten). A generic
 mark is refused, a forget does nothing, and a repaint that nobody accepted changes nothing; a
 canvas whose first putting back ended `left` (it belongs to a successor) is not marked by the
 command, one that was marked while `kept` stays marked when it later ends `left` or the copy is

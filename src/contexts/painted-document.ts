@@ -89,7 +89,9 @@ export function markPresentationUnavailable(
 /**
  * An accepted paint of `documentId`: the one way, besides the rollback, that ends an unavailability. `covers` is the owner's judgement
  * of the stamp the canvas was meant to show (the same lifetime and activation, and an accepted state this paint covers); one that
- * says no, or throws, leaves the canvas unavailable. Without an unavailability it is an ordinary mark. True when the canvas is marked.
+ * says no, or throws, leaves the canvas unavailable. A judgement that itself changed the canvas's record (a newer unavailability, an
+ * accepted paint, a rollback) does not accept this paint either: the record it left stays. Without an unavailability it is an ordinary
+ * mark. True when the canvas is marked by this paint.
  */
 export function acceptPaintedPresentation(
   canvas: HTMLCanvasElement,
@@ -98,13 +100,17 @@ export function acceptPaintedPresentation(
 ): boolean {
   const unavailable = unavailableOf(painted.get(canvas));
   if (unavailable) {
-    let judged = false;
+    let judged: boolean;
     try {
       judged = covers(unavailable.expected) === true;
     } catch {
       judged = false;
     }
     if (!judged) return false;
+    // The judgement is the owner's code and may have acted on this very canvas (marked a newer unavailability, accepted another
+    // paint, or put one back): what it left is newer than the record that was judged, and is never overwritten by an answer about
+    // the old one. The successor stays exactly as it is, and this paint is not accepted.
+    if (painted.get(canvas) !== unavailable) return false;
   }
   painted.set(canvas, { documentId, paint: ++paints });
   return true;
