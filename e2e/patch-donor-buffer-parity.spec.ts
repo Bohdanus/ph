@@ -2,9 +2,10 @@ import { expect, test } from './fixtures/extended-test';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
 /**
- * PEWORK-2075: Patch samples its own output buffer when the donor cannot touch the written rectangle, and a copy of
- * the raster otherwise. On a real canvas, every case must give the bytes the always-copy processor gives, including a
- * 12 MP raster, where the copy that is skipped is 48 MB.
+ * PEWORK-2075: Patch samples its own output buffer when the donor cannot touch the written rectangle.
+ * PEWORK-2123: when it can, only the box the donor is sampled from is set aside, and a whole copy is left to geometry
+ * nothing bounds. On a real canvas, every case must give the bytes the always-copy processor gives, including a 12 MP
+ * raster, where a whole copy is 48 MB.
  */
 test('Patch gives the full-clone bytes on a real canvas, with and without the donor copy', async ({ page }) => {
   test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
@@ -22,6 +23,8 @@ test('Patch gives the full-clone bytes on a real canvas, with and without the do
     const failures: string[] = [];
     let compared = 0;
     let uncopied = 0;
+    /** The pixel buffers the processor allocated by length in the latest case. */
+    let allocated: number[] = [];
 
     const compare = async (
       label: string,
@@ -44,14 +47,24 @@ test('Patch gives the full-clone bytes on a real canvas, with and without the do
         return image;
       };
       let copies: number;
+      const Bytes = globalThis.Uint8ClampedArray;
       try {
         copies = countCopiesOf(
           () => raster,
           () => {
+            allocated = [];
+            const counted = globalThis.Uint8ClampedArray;
+            globalThis.Uint8ClampedArray = new Proxy(counted, {
+              construct(target, ctorArgs, newTarget) {
+                if (typeof ctorArgs[0] === 'number') allocated.push(ctorArgs[0]);
+                return Reflect.construct(target, ctorArgs, newTarget) as object;
+              },
+            });
             [canvas] = patch({ bitmap, size })(args);
           }
         );
       } finally {
+        globalThis.Uint8ClampedArray = Bytes;
         context.getImageData = read;
       }
       const actual = bytes(canvas).data;
@@ -74,17 +87,21 @@ test('Patch gives the full-clone bytes on a real canvas, with and without the do
 
     const photo = { width: 4000, height: 3000 };
     const sourceRect = { x: 1000, y: 1000, width: 256, height: 256 };
-    for (const [label, donorPoint, copies] of [
-      ['12 MP, donor apart', { x: 1600, y: 1100 }, 0],
-      ['12 MP, donor overlapping backward', { x: 900, y: 950 }, 1],
+    const onPhoto: number[][] = [];
+    for (const [label, donorPoint] of [
+      ['12 MP, donor apart', { x: 1600, y: 1100 }],
+      ['12 MP, donor overlapping backward', { x: 900, y: 950 }],
     ] as const) {
-      await compare(label, photo, undefined, { toolName: 'patch', sourceRect, donorPoint, diffusion: 3 }, copies);
+      await compare(label, photo, undefined, { toolName: 'patch', sourceRect, donorPoint, diffusion: 3 }, 0);
+      onPhoto.push(allocated);
     }
 
-    return { failures, compared, uncopied, cases: DONOR_CASES.length };
+    return { failures, compared, uncopied, onPhoto, cases: DONOR_CASES.length };
   });
 
   expect(result.failures).toEqual([]);
   expect(result.compared).toBe(result.cases * 6 + 2);
   expect(result.uncopied).toBeGreaterThan(0);
+  // On 12 MP: nothing set aside for a donor apart, and the 256 px square alone for an overlapping one.
+  expect(result.onPhoto).toEqual([[], [256 * 256 * 4]]);
 });

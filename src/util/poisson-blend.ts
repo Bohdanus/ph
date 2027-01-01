@@ -75,7 +75,8 @@ const solveChannel = (
   members: Int32Array,
   boxWidth: number,
   degree: Uint8Array,
-  rhs: Float64Array,
+  // The right-hand side on entry, consumed: it is worked in place into the residual.
+  r: Float64Array,
   tolerance: number,
   maxIterations: number,
   start: number
@@ -87,7 +88,6 @@ const solveChannel = (
   const ap = new Float64Array(count);
 
   // r = b - A x0 for the constant start value: A x0 at a node is start * (its border-neighbour count).
-  const r = Float64Array.from(rhs);
   if (start !== 0) {
     for (let i = 0; i < count; i += 1) {
       const local = members[i];

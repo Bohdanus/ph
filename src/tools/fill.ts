@@ -153,6 +153,19 @@ export const createAllLayersFillMask = (
   );
   if (!region) return null;
 
+  // A raster that lies exactly on the composite projects every pixel onto itself, so the flood mask (0 or 1, and only
+  // read from here on) is the answer as it stands. Anything else, however close, is projected.
+  const onComposite =
+    Number.isFinite(sample.x) &&
+    Number.isFinite(sample.y) &&
+    layerBounds.x === sample.x &&
+    layerBounds.y === sample.y &&
+    layerBounds.width === width &&
+    layerBounds.height === height &&
+    size.width === width &&
+    size.height === height;
+  if (onComposite && region.bounds) return { mask: region.mask, bounds: region.bounds };
+
   const mask = new Uint8Array(size.width * size.height);
   const scaleX = layerBounds.width / size.width;
   const scaleY = layerBounds.height / size.height;
