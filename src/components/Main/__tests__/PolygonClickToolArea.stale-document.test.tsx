@@ -1,10 +1,17 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { useEffect, useRef } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { claimDocumentGesture, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+const selectedTool = vi.hoisted(() => ({ name: 'polygonal-lasso' }));
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { KeyboardEventsProvider } from '../../../hooks/useKeyboardEvents.tsx';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
+import {
+  clearSelectionDragPreview,
+  publishSelectionDragPreview,
+  readSelectionDragPreview,
+} from '../../../hooks/selection-drag-preview.ts';
 import { PolygonClickToolArea } from '../PolygonClickToolArea.tsx';
 
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
@@ -14,7 +21,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
 }));
 vi.mock('../../../contexts/useCurrentTool.tsx', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../contexts/useCurrentTool.tsx')>()),
-  useCurrentTool: () => ({ toolArgs: { toolName: 'polygonal-lasso' } }),
+  useCurrentTool: () => ({ toolArgs: { toolName: selectedTool.name } }),
 }));
 
 let editor: {
@@ -32,7 +39,7 @@ function Harness() {
   return <PolygonClickToolArea key={`${store.documentId}:${store.documentRevision}`} overlayCtxRef={overlay} />;
 }
 const live = () => editor.store.getCurrentState();
-function open() {
+function mount() {
   const view = render(
     <StoreProvider>
       <KeyboardEventsProvider>
@@ -49,6 +56,10 @@ function open() {
     );
   });
   const area = view.container.firstElementChild as HTMLElement;
+  return area;
+}
+function open() {
+  const area = mount();
   for (const [x, y] of [
     [10, 10],
     [100, 10],
@@ -88,6 +99,12 @@ function replace() {
   });
   expect(live().documentId).toBe('replacement-b');
 }
+
+afterEach(() => {
+  selectedTool.name = 'polygonal-lasso';
+  resetDocumentGestures();
+  clearSelectionDragPreview();
+});
 
 describe('polygon callbacks from a replaced photo', () => {
   it.each(['Enter', 'contextmenu', 'fourth anchor'])('cannot commit old geometry through %s', (route) => {
@@ -160,5 +177,68 @@ describe('polygon callbacks from a replaced photo', () => {
     fireEvent.keyDown(document, { key: 'Enter' });
     expect(live().selections).toHaveLength(1);
     expect(live().selections[0]?.sourceTool).toBe('polygonal-lasso');
+  });
+  it('releases the old claim when no successor exists', () => {
+    selectedTool.name = 'freehand-lasso';
+    const area = mount();
+    fireEvent.pointerDown(area, { button: 0, pointerId: 7, clientX: 10, clientY: 10 });
+    expect(readDocumentGesture()).toEqual({ kind: 'freehand-lasso', pointerId: 7 });
+    act(() => {
+      replace();
+    });
+    expect(readDocumentGesture()).toBeNull();
+  });
+  it.each(['polygon-selection', 'freehand-lasso'] as const)(
+    'does not release a successor %s null-pointer claim the old polygon never owned',
+    (kind) => {
+      const area = open();
+      expect(readDocumentGesture()).toBeNull();
+      act(() => {
+        replace();
+        expect(area.isConnected).toBe(true);
+        expect(claimDocumentGesture(kind, null)).toBe(true);
+      });
+      expect(area.isConnected).toBe(false);
+      expect(readDocumentGesture()).toEqual({ kind, pointerId: null });
+    }
+  );
+  it('does not clear a successor selection preview the old polygon never owned', () => {
+    const area = open();
+    const successor = { kind: 'marquee' } as const;
+    act(() => {
+      replace();
+      expect(area.isConnected).toBe(true);
+      publishSelectionDragPreview(successor);
+    });
+    expect(area.isConnected).toBe(false);
+    expect(readSelectionDragPreview()).toBe(successor);
+  });
+  it('does not clear a successor preview after publishing its own drag preview', () => {
+    const area = open();
+    fireEvent.keyDown(document, { key: 'Enter' });
+    expect(live().selections).toHaveLength(1);
+    fireEvent.pointerDown(area, { button: 0, pointerId: 7, clientX: 80, clientY: 40 });
+    fireEvent.pointerMove(area, { pointerId: 7, clientX: 85, clientY: 45 });
+    expect(readSelectionDragPreview()?.kind).toBe('follow');
+    const successor = { kind: 'marquee' } as const;
+    act(() => {
+      replace();
+      expect(area.isConnected).toBe(true);
+      publishSelectionDragPreview(successor);
+    });
+    expect(area.isConnected).toBe(false);
+    expect(readSelectionDragPreview()).toBe(successor);
+  });
+  it('keeps a successor preview published during capture release', () => {
+    const area = open();
+    fireEvent.keyDown(document, { key: 'Enter' });
+    fireEvent.pointerDown(area, { button: 0, pointerId: 7, clientX: 80, clientY: 40 });
+    fireEvent.pointerMove(area, { pointerId: 7, clientX: 85, clientY: 45 });
+    expect(readSelectionDragPreview()?.kind).toBe('follow');
+    const successor = { kind: 'marquee' } as const;
+    area.releasePointerCapture = vi.fn(() => publishSelectionDragPreview(successor));
+    fireEvent.pointerUp(area, { pointerId: 7, clientX: 85, clientY: 45 });
+    expect(area.releasePointerCapture).toHaveBeenCalledOnce();
+    expect(readSelectionDragPreview()).toBe(successor);
   });
 });
