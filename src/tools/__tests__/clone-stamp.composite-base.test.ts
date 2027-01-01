@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { cloneStamp, type CloneStampToolArgs } from '../cloneStamp.ts';
+import type { DocumentSampleReadback } from '../documentSample.ts';
 import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { bitmapFrom, readPixelSource, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
 
@@ -231,6 +232,37 @@ describe('the destination a composite-mode clone stroke keeps', () => {
     expect(withFlow.sized.filter((length) => length === whole)).toHaveLength(
       withoutFlow.sized.filter((length) => length === whole).length
     );
+  });
+
+  // PEWORK-2207: with no dab on the layer nothing samples the composite, so it is not read at all.
+  it.each([
+    ['with Flow', dab.flow],
+    ['saved without Flow', undefined],
+  ])('reads no composite for a stroke wholly off the layer %s, and reads it for one that lands', (_, flow) => {
+    const source = pixels(seeded(2207), large);
+    const readback: DocumentSampleReadback = {};
+    const run = (points: CloneStampToolArgs['points']) =>
+      readPixelSource(
+        cloneStamp({
+          bitmap: image(source.slice(), large),
+          size: large,
+          documentSample: { bitmap: image(source.slice(), large), x: 0, y: 0 },
+          documentReadback: readback,
+        })({ ...dab, flow, sample: 'all-layers', layerBounds: { x: 0, y: 0, ...large }, points })[0]
+      )!.data;
+
+    // What the canvas gives back for an unpainted layer: a Current Layer stroke that misses it reads and writes it.
+    const unpainted = stamp(large, source, { ...dab, flow, points: [{ x: -100, y: -100 }] }, 'layer');
+
+    expect(firstDifference(run([{ x: -100, y: -100 }]), unpainted)).toBe(-1);
+    expect(readback.pixels).toBeUndefined();
+
+    expect(firstDifference(run(dab.points), unpainted)).not.toBe(-1);
+    const warm = readback.pixels;
+    expect(warm?.data.length).toBe(whole);
+
+    run([{ x: -100, y: -100 }]);
+    expect(readback.pixels).toBe(warm);
   });
 
   it.each([

@@ -24,7 +24,8 @@ import {
 import { PixelOffscreenCanvas, bitmapFrom, readPixelSource } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { TrackedCanvas, usesAfterRelease } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
-import { cloneStamp, type CloneStampToolArgs } from '../cloneStamp.ts';
+import { brushDabCenters, clampBrushTipSettings } from '../../util/brush-engine.ts';
+import { cloneStamp, CLONE_STAMP_SPACING_PERCENT, type CloneStampToolArgs } from '../cloneStamp.ts';
 import type { DocumentSampleReadback } from '../documentSample.ts';
 import type { ProcessorToolParams } from '../toolProcessors.ts';
 
@@ -238,6 +239,21 @@ const messageOf = (error: unknown) => (error instanceof Error ? error.message : 
 const sameAnswer = (a: Outcome, b: Outcome) =>
   a.threw === b.threw && (a.threw ? messageOf(a.error) === messageOf(b.error) : a.picture === b.picture);
 
+/** Whether any dab of the first stroke has a pixel on the raster: only then is the composite read (PEWORK-2207). */
+function reaches({ args, raster }: Scene): boolean {
+  const { size } = clampBrushTipSettings({
+    size: args.size,
+    hardness: args.hardness,
+    opacity: args.alpha,
+    spacing: CLONE_STAMP_SPACING_PERCENT,
+  });
+  const covers = (at: number, extent: number) =>
+    Math.max(0, Math.ceil(at - size / 2)) <= Math.min(extent - 1, Math.floor(at + size / 2));
+  return brushDabCenters(args.points, size, CLONE_STAMP_SPACING_PERCENT).some(
+    ({ x, y }) => covers(x, raster.width) && covers(y, raster.height)
+  );
+}
+
 /** What the custody model says is wrong with one finished stroke; empty when it is right. */
 function violations(outcome: Outcome): string[] {
   const found: string[] = [];
@@ -288,6 +304,8 @@ describe('Clone Stamp composite readback canvas, swept', () => {
     let released = 0;
     let releasedWithout = 0;
     let reused = 0;
+    let read = 0;
+    let unread = 0;
     const reports: string[] = [];
     for (let seed = FIRST; seed < FIRST + SEEDS; seed++) {
       const scene = sceneFor(seed);
@@ -302,9 +320,13 @@ describe('Clone Stamp composite readback canvas, swept', () => {
       for (const found of violations(first)) reports.push(`seed ${seed}: ${found}`);
       const cached = real.readback.pixels;
       const reference = control.readback.pixels;
-      if (!cached || !reference || fnv(cached.data) !== fnv(reference.data))
+      if (!reaches(scene)) {
+        unread += 1;
+        if (cached) reports.push(`seed ${seed}: a stroke off the raster read the composite`);
+      } else if (!cached || !reference || fnv(cached.data) !== fnv(reference.data))
         reports.push(`seed ${seed}: the cached readback is not the composite as read`);
       else if (!cached.data.some((byte) => byte !== 0)) reports.push(`seed ${seed}: the cached readback is empty`);
+      else read += 1;
       const second = stroke(scene, real, { points: scene.second });
       const secondControl = stroke(scene, control, { retire: false, points: scene.second });
       if (!sameAnswer(second, secondControl))
@@ -315,6 +337,8 @@ describe('Clone Stamp composite readback canvas, swept', () => {
     expect(reports).toEqual([]);
     expect(released).toBeGreaterThan(SEEDS / 2);
     expect(releasedWithout).toBe(0);
+    expect(read).toBeGreaterThan(SEEDS / 2);
+    expect(unread).toBeGreaterThan(0);
     // The second stroke of a gesture makes only its result canvas: the readback is read once.
     expect(reused).toBeGreaterThan(SEEDS / 2);
   });
