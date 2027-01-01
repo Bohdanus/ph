@@ -1,17 +1,21 @@
 /**
- * PEWORK-2184 open defect: `composeDocumentSample` leaves out a visible layer it cannot draw and still returns a
- * sample. The draw answering `false`, a filter argument with no number in it and a filter this browser lacks all
- * produce the sample a hidden layer would produce, so the All Layers flood mask reaches across pixels the layer holds.
+ * PEWORK-2184: `composeDocumentSample` returns a sample that leaves out a visible layer it cannot draw, so the All
+ * Layers flood mask is matched as though that layer were hidden.
  *
- * The `it.fails` cases state the required result: no sample, by `null` or by a throw. Make them ordinary cases when it
- * holds, and remove the "as it is today" cases, which prove each scenario reaches the defect. A repair made only in the
- * consumers, leaving this function's result as it is, does not turn these red.
+ * The omission is deliberate today: the sample leaves out what the display leaves out, so the region agrees with the
+ * screen. A `requireComplete` paint and an export do refuse such a document. The `it.fails` cases therefore ask for
+ * that contract to change for samples an edit is made from: no sample, by `null` or by a throw. Make them ordinary
+ * cases when it does, and remove the "as it is today" cases, which prove each row reaches the omission. A repair made
+ * only in the consumers, leaving this function's result as it is, does not turn these red.
  *
- * The controls must keep passing: a layer that is hidden, empty, transparent or at zero opacity contributes nothing and
- * is no reason to refuse, and a vector layer without a cached raster is drawn from its source.
+ * The rows are fault states set by hand. No product path that produces any of them has been shown.
  *
- * The renderer and the flood mask are real; only the canvas is the pixel fixture, which records filters without
- * applying them. No mounted tool, history replay or browser is exercised here.
+ * The controls must keep passing: a layer that is hidden, empty, transparent or at zero opacity is no reason to
+ * refuse, and a vector layer without a cached raster is drawn from its source. A layer with neither a source nor a
+ * raster counts as empty, as it does for export.
+ *
+ * The renderer and the flood mask are real; only the canvas is the pixel fixture. No mounted tool, history replay or
+ * browser is exercised here.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +27,6 @@ import {
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { createAllLayersFillMask } from '../../tools/fill.ts';
-import { overrideCanvasFilterSupport } from '../../util/canvas-filter.ts';
 import { composeDocumentSample } from '../layer-renderer.ts';
 import type { Layer } from '../layer-types.ts';
 import { createLayerSource } from '../layer-utils.ts';
@@ -54,6 +57,7 @@ const layer = (id: string, pixels: readonly number[], overrides: Partial<Layer> 
   ...overrides,
 });
 
+const released = () => ({ width: 0, height: 0 }) as ImageBitmap;
 const baseLayer = () => layer('base', BLACK_BLACK);
 const redRight = (overrides: Partial<Layer> = {}) => layer('red-right', [0, 0, 0, 0, 255, 0, 0, 255], overrides);
 
@@ -91,18 +95,18 @@ const sampleAndFill = (top: Layer) => {
 const WITHOUT_RED = { status: 'sampled', pixels: BLACK_BLACK, contiguousMask: [1, 1], noncontiguousMask: [1, 1] };
 const WITH_RED = { status: 'sampled', pixels: BLACK_RED, contiguousMask: [1, 0], noncontiguousMask: [1, 0] };
 
-/** A visible layer the renderer cannot draw. Each returns it and, where the fault is outside the layer, sets it. */
+/** A visible layer the renderer cannot draw, each one export refuses to write without. */
 const FAULTS: ReadonlyArray<readonly [string, () => Layer]> = [
-  ['has no raster to draw', () => redRight({ bitmap: null })],
-  ['has a released raster', () => redRight({ bitmap: { width: 0, height: 0 } as ImageBitmap })],
-  ['has a filter argument with no number', () => redRight({ operations: blur('not a number') })],
   [
-    'needs a filter this browser lacks',
-    () => {
-      overrideCanvasFilterSupport(false);
-      return redRight({ operations: blur(1) });
-    },
+    'is an image whose raster is gone',
+    () =>
+      redRight({
+        bitmap: null,
+        source: { kind: 'image', isBedrock: false, pos: { ...FRAME }, bitmap: released() },
+      }),
   ],
+  ['has a released raster', () => redRight({ bitmap: released() })],
+  ['has a filter argument with no number', () => redRight({ operations: blur('not a number') })],
 ];
 
 beforeEach(() => {
@@ -110,7 +114,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  overrideCanvasFilterSupport(null);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -120,7 +123,7 @@ describe('PEWORK-2184: a document sample needs every visible contribution', () =
     expect(sampleAndFill(redRight())).toEqual(WITH_RED);
   });
 
-  it.each(FAULTS)('as it is today: a visible layer that %s is left out and the fill crosses it', (_, arrange) => {
+  it.each(FAULTS)('as it is today: a visible layer that %s is sampled as if hidden', (_, arrange) => {
     expect(sampleAndFill(arrange())).toEqual(WITHOUT_RED);
   });
 
@@ -130,7 +133,8 @@ describe('PEWORK-2184: a document sample needs every visible contribution', () =
 
   it.each<[string, () => Layer]>([
     ['hidden', () => redRight({ visible: false })],
-    ['hidden with no raster', () => redRight({ visible: false, bitmap: null })],
+    ['hidden with a released raster', () => redRight({ visible: false, bitmap: released() })],
+    ['without a source or a raster', () => redRight({ bitmap: null })],
     ['transparent', () => redRight({ bitmap: bitmap([0, 0, 0, 0, 0, 0, 0, 0]) })],
     ['at zero opacity', () => redRight({ opacity: 0 })],
     ['at zero fill opacity', () => redRight({ fillOpacity: 0 })],
@@ -192,15 +196,5 @@ describe('PEWORK-2184: a document sample needs every visible contribution', () =
     expect(() => composeDocumentSample([baseLayer(), top], FRAME)).toThrow('draw refused');
     vi.restoreAllMocks();
     expect(sampleAndFill(top)).toEqual(WITH_RED);
-  });
-
-  it('samples the red layer again once the browser has the filter', () => {
-    const filtered = redRight({ operations: blur(1) });
-
-    overrideCanvasFilterSupport(false);
-    sampleAndFill(filtered);
-    overrideCanvasFilterSupport(true);
-
-    expect(sampleAndFill(filtered)).toEqual(WITH_RED);
   });
 });
