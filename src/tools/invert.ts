@@ -1,5 +1,6 @@
 import { createSelectionAlphaMask, createSelectionRegionMask } from '../util/selection.ts';
 import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from '../util/selection-mask.ts';
+import { completeRectangleRegion } from '../util/selection-coverage.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type { PositionedRasterSelectionMask, SelectionPointPaths, Size } from '../contexts/general-types.ts';
@@ -63,8 +64,9 @@ const hasBoundedCoverage = ({ rasterMask, featherRadius }: NonNullable<InvertToo
 };
 
 /**
- * Run a pointwise adjustment over a whole raster's `data` with the selection's coverage. Where the coverage is bounded,
- * `adjust` gets one row of the selected region at a time and the mask covers that region only.
+ * Run a pointwise adjustment over a whole raster's `data` with the selection's coverage. Where the coverage is bounded (a
+ * packed mask, or one rectangle on whole pixels), `adjust` gets one row of the selected region at a time and the mask
+ * covers that region only.
  */
 export const adjustSelectedPixels = (
   data: Uint8ClampedArray,
@@ -72,12 +74,18 @@ export const adjustSelectedPixels = (
   selection: InvertToolArgs['selection'],
   adjust: (pixels: Uint8ClampedArray, mask: Uint8Array | null) => void
 ): void => {
-  if (!selection || !hasBoundedCoverage(selection, size)) {
-    adjust(data, selection ? createSelectionAlphaMask(selection, size, selection) : null);
+  if (!selection) {
+    adjust(data, null);
     return;
   }
   // A readable packed mask never consults the outline, so none is passed.
-  const region = createSelectionRegionMask({ ...selection, points: [] }, size);
+  const region = hasBoundedCoverage(selection, size)
+    ? createSelectionRegionMask({ ...selection, points: [] }, size)
+    : completeRectangleRegion(selection, size);
+  if (region === undefined) {
+    adjust(data, createSelectionAlphaMask(selection, size, selection));
+    return;
+  }
   if (!region) return;
   const { alpha, bounds } = region;
   for (let row = 0; row < bounds.height; row += 1) {

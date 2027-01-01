@@ -181,3 +181,206 @@ test('Invert and Curves inside a packed selection give the bytes a whole-raster 
   // 128 selected pixels and a 250px halo on each side, not the 12 million pixels of the raster.
   expect(result.longest).toBe(628 * 628);
 });
+
+/**
+ * PEWORK-2117: Invert, Curves and the Gradient read one rectangle on whole pixels over its reach only. Invert and Curves
+ * are held against the whole-raster mask as above. The Gradient is held against itself given the same rectangle with one
+ * more point on its top edge, which is not four corners and so keeps the whole-raster path.
+ */
+test('Invert, Curves and Gradient inside a rectangle give the bytes the whole-raster path gives', async ({ page }) => {
+  test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+  await page.goto('/');
+  await page.waitForLoadState('networkidle');
+
+  const result = await page.evaluate(async () => {
+    const paths = [
+      '/src/tools/invert.ts',
+      '/src/tools/curves.ts',
+      '/src/tools/gradient.ts',
+      '/src/util/selection.ts',
+      '/src/util/curves-adjust.ts',
+    ];
+    const [
+      { invert, invertPixels },
+      { curves },
+      { gradient },
+      { createSelectionAlphaMask },
+      { applyCurvesLuts, buildCurvesLuts, IDENTITY_CURVES },
+    ] = await Promise.all(paths.map((path) => import(path)));
+    type Size = { width: number; height: number };
+    type Box = { x: number; y: number; width: number; height: number };
+
+    let seed = 7;
+    const random = (limit: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % limit;
+    };
+    // Opaque, clear and partly transparent pixels.
+    const noise = async ({ width, height }: Size) => {
+      const context = new OffscreenCanvas(width, height).getContext('2d')!;
+      const image = context.createImageData(width, height);
+      for (let i = 0; i < image.data.length; i++) image.data[i] = random(256);
+      context.putImageData(image, 0, 0);
+      return createImageBitmap(context.canvas);
+    };
+    const corners = ({ x, y, width, height }: Box, reversed: boolean) => {
+      const points = [
+        { x, y },
+        { x: x + width, y },
+        { x: x + width, y: y + height },
+        { x, y: y + height },
+      ];
+      return reversed ? points.reverse() : points;
+    };
+    const withMidpoint = ({ x, y, width, height }: Box) => [
+      { x, y },
+      { x: x + Math.floor(width / 2), y },
+      { x: x + width, y },
+      { x: x + width, y: y + height },
+      { x, y: y + height },
+    ];
+
+    const adjustment = {
+      ...IDENTITY_CURVES,
+      rgb: [
+        [0, 0.1],
+        [0.4, 0.7],
+        [1, 0.9],
+      ],
+    };
+    const luts = buildCurvesLuts(adjustment);
+
+    /** The longest array allocated while `work` runs. */
+    const longestIn = <T>(work: () => T): [T, number] => {
+      let longest = 0;
+      const names = ['Uint8Array', 'Float32Array'] as const;
+      const globals = globalThis as unknown as Record<string, unknown>;
+      const bases = names.map((name) => globalThis[name]);
+      names.forEach((name, index) => {
+        globals[name] = new Proxy(bases[index]!, {
+          construct(target, args, newTarget) {
+            const array = Reflect.construct(target, args, newTarget) as Uint8Array;
+            longest = Math.max(longest, array.length);
+            return array;
+          },
+        });
+      });
+      try {
+        return [work(), longest];
+      } finally {
+        names.forEach((name, index) => (globals[name] = bases[index]));
+      }
+    };
+    const bytesOf = (canvas: OffscreenCanvas) =>
+      canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+
+    const differing: string[] = [];
+    let compared = 0;
+    let moved = 0;
+    const longestOnLarge: number[] = [];
+    let longestWholeGradient = 0;
+
+    const compare = (
+      name: string,
+      size: Size,
+      source: Uint8ClampedArray,
+      actual: Uint8ClampedArray,
+      expected: Uint8ClampedArray
+    ) => {
+      compared++;
+      let changed = false;
+      for (let i = 0; i < expected.length; i++) {
+        if (actual[i] !== expected[i]) {
+          differing.push(`${name}: byte ${i} of ${size.width}x${size.height} is ${actual[i]}, not ${expected[i]}`);
+          return;
+        }
+        changed ||= actual[i] !== source[i];
+      }
+      if (changed) moved++;
+    };
+
+    const run = (
+      size: Size,
+      bitmap: ImageBitmap,
+      box: Box,
+      featherRadius: number,
+      antiAlias: boolean,
+      type: string
+    ) => {
+      const plain = new OffscreenCanvas(size.width, size.height).getContext('2d')!;
+      plain.drawImage(bitmap, 0, 0);
+      const source = plain.getImageData(0, 0, size.width, size.height).data;
+      const selection = { points: [corners(box, featherRadius === 3)], featherRadius, antiAlias };
+      const label = `${box.x},${box.y} ${box.width}x${box.height} feather ${featherRadius} aa ${antiAlias}`;
+
+      for (const [toolName, processor, adjust] of [
+        ['invert', invert, invertPixels],
+        ['curves', curves, (data: Uint8ClampedArray, mask: Uint8Array) => applyCurvesLuts(data, luts, mask)],
+      ] as const) {
+        const old = new OffscreenCanvas(size.width, size.height).getContext('2d')!;
+        old.drawImage(bitmap, 0, 0, size.width, size.height);
+        const image = old.getImageData(0, 0, size.width, size.height);
+        adjust(image.data, createSelectionAlphaMask(selection, size, selection));
+        old.putImageData(image, 0, 0);
+        const [[output], longest] = longestIn(() =>
+          processor({ size, bitmap })({ toolName, curves: adjustment, selection })
+        );
+        if (size.width === 4000) longestOnLarge.push(longest);
+        compare(`${toolName} ${label}`, size, source, bytesOf(output), bytesOf(old.canvas));
+      }
+
+      const args = {
+        toolName: 'gradient',
+        type,
+        from: { x: box.x - 11.5, y: box.y + 3 },
+        to: { x: box.x + box.width + 20, y: box.y + box.height + 7.25 },
+        colorA: '#c81e5a',
+        colorB: '#0a9bf0',
+        alpha: 0.85,
+        ...(featherRadius === 1 ? { reverse: true } : {}),
+      };
+      const [[output], longest] = longestIn(() => gradient({ size, bitmap })({ ...args, selection }));
+      const [[whole], longestWhole] = longestIn(() =>
+        gradient({ size, bitmap })({ ...args, selection: { ...selection, points: [withMidpoint(box)] } })
+      );
+      if (size.width === 4000) {
+        longestOnLarge.push(longest);
+        longestWholeGradient = Math.max(longestWholeGradient, longestWhole);
+      }
+      compare(`gradient ${type} ${label}`, size, source, bytesOf(output), bytesOf(whole));
+    };
+
+    const types = ['linear', 'radial', 'angle', 'reflected', 'diamond'];
+    const small = { width: 320, height: 240 };
+    const smallBitmap = await noise(small);
+    const boxes: Box[] = [
+      { x: 41, y: 33, width: 37, height: 29 },
+      { x: -7, y: -5, width: 37, height: 29 },
+      { x: 300, y: 226, width: 37, height: 29 },
+      { x: 60, y: 50, width: 1, height: 90 },
+      { x: 0, y: 0, width: 320, height: 240 },
+      { x: 400, y: 400, width: 37, height: 29 },
+    ];
+    let turn = 0;
+    for (const box of boxes) {
+      for (const feather of [0, 1, 3, 40, 250]) {
+        run(small, smallBitmap, box, feather, feather !== 3, types[turn++ % types.length]!);
+      }
+      run(small, smallBitmap, box, 0, false, types[turn++ % types.length]!);
+    }
+
+    const large = { width: 4000, height: 3000 };
+    const largeBitmap = await noise(large);
+    run(large, largeBitmap, { x: 1800, y: 1200, width: 128, height: 128 }, 250, true, 'radial');
+
+    return { differing, compared, moved, longest: Math.max(...longestOnLarge), longestWholeGradient };
+  });
+
+  expect(result.differing).toEqual([]);
+  expect(result.compared).toBe(6 * 6 * 3 + 3);
+  // Only the rectangle far outside leaves the pixels alone: three tools, six settings.
+  expect(result.moved).toBe(result.compared - 18);
+  // 128 selected pixels and a 250px halo on each side, against the 12 million of the whole-raster path.
+  expect(result.longest).toBeLessThanOrEqual(628 * 628);
+  expect(result.longestWholeGradient).toBeGreaterThanOrEqual(4000 * 3000);
+});
