@@ -1,7 +1,6 @@
 /**
  * PEWORK-2186: `imageDataToImage` draws decoded pixels on a private canvas and then starts a native image load. When
- * that canvas does not take its reset, the load starts anyway and nothing records that the canvas is still allocated.
- * The `it.fails` cases state what should happen; the ordinary cases hold both before and after a fix.
+ * that canvas does not take its reset, it is owed to the page and no load starts until a retry gives it back.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -111,6 +110,8 @@ beforeEach(() => {
 
 afterEach(() => {
   reset = 'takes';
+  // The page keeps an owed canvas across its test reset: settle it here so it cannot reach the next case.
+  pageView().retryUnsettledMemory();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   resetOpenPhysicalScopeForTests();
@@ -138,7 +139,7 @@ describe.each(FAULTS)('a bridge canvas whose reset "%s"', (fault) => {
     expect(scratch.width + scratch.height).toBeGreaterThan(0);
   });
 
-  it.fails.each(STEPS)('is owed to the page, starts no load and settles later when the step "%s"', async (step) => {
+  it.each(STEPS)('is owed to the page, starts no load and settles later when the step "%s"', async (step) => {
     reset = fault;
     const { scratch } = await bridge(step);
     const whileStuck = {

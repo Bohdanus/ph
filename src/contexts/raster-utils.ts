@@ -1,5 +1,5 @@
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireScratch } from './retire-scratch.ts';
 export { MAX_CREATABLE_DOCUMENT_PIXELS };
 
 export type PixelDimensions = { width: number; height: number };
@@ -86,8 +86,10 @@ export function imageDataToImage(imageData: RgbaImageData, errorMessage: string)
   }
 
   // The canvas is a full-size private backing. The encode is synchronous, so give it back before the load starts.
+  // One that keeps its backing is owed to the page, and no image is loaded on top of it (PEWORK-2186).
   const canvas = document.createElement('canvas');
   let source: string;
+  let givenBack: boolean;
   try {
     canvas.width = imageData.width;
     canvas.height = imageData.height;
@@ -99,8 +101,9 @@ export function imageDataToImage(imageData: RgbaImageData, errorMessage: string)
     putRgbaPixels(context, imageData);
     source = canvas.toDataURL('image/png');
   } finally {
-    releaseCanvas(canvas);
+    givenBack = retireScratch(canvas);
   }
+  if (!givenBack) return Promise.reject(new Error('Unable to release the canvas used for image decoding'));
   return loadImageSource(source, errorMessage);
 }
 
