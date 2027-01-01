@@ -132,6 +132,8 @@ describe('useApp failure paths', () => {
         harness.state.documentId = action.payload.documentId;
         publishDocumentSurfaces(harness.state.canvasRef, action.payload.documentId);
       }
+      // A tool switch answers with the tool the Store then holds.
+      if (action.type === 'SET_TOOL_NAME') harness.state.toolName = action.payload;
     });
     harness.adoptLayerBitmaps.mockReset();
     harness.state.toolName = 'reposition';

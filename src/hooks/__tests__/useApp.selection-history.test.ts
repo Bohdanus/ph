@@ -84,6 +84,15 @@ describe('goToTool selection persistence', () => {
     vi.clearAllMocks();
     resetDocumentGestures();
     harness.state = createStoreState();
+    // The two writes a tool switch reads back.
+    harness.dispatch.mockImplementation((action: { type: string; payload: unknown }) => {
+      if (action.type === 'COMMIT_DOCUMENT_EDIT') {
+        const { updates } = action.payload as { updates?: Record<string, unknown> };
+        harness.state = { ...harness.state, ...updates };
+      } else if (action.type === 'SET_TOOL_NAME') {
+        harness.state = { ...harness.state, toolName: action.payload };
+      }
+    });
   });
 
   it('preserves the committed selection when switching to a selection-aware raster operation', () => {
@@ -191,5 +200,21 @@ describe('goToTool selection persistence', () => {
     expect(harness.layerMocks.commitDirtyTool).not.toHaveBeenCalled();
     expect(commitEdits()).toHaveLength(0);
     expect(harness.dispatch).not.toHaveBeenCalled();
+  });
+
+  it('does not choose an unsupported tool when its selection clear was refused', () => {
+    harness.dispatch.mockImplementationOnce(() => undefined);
+    expect(useApp().goToTool('blur')).toBe(false);
+    expect(harness.state.activeSelectionId).toBe('sel-1');
+    expect(harness.state.toolName).toBe('rectangular-selection');
+    expect(harness.dispatch).toHaveBeenCalledTimes(1);
+    expect(commitEdits()).toHaveLength(1);
+  });
+
+  it('answers false when the Store does not take the tool', () => {
+    harness.dispatch.mockImplementation(() => undefined);
+    harness.state = createStoreState({ selections: [], activeSelectionId: null });
+    expect(useApp().goToTool('blur')).toBe(false);
+    expect(harness.state.toolName).toBe('rectangular-selection');
   });
 });
