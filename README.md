@@ -15,7 +15,7 @@ Web-based photo editor: React 19, TypeScript 6, Vite 8, Tailwind CSS v4.
 
 | Category  | Stack                         |
 | --------- | ----------------------------- |
-| Framework | React 19 + React Compiler     |
+| Framework | React 19                      |
 | Language  | TypeScript 6 (strict)         |
 | Build     | Vite 8                        |
 | Testing   | Vitest 5 (jsdom) + Playwright |

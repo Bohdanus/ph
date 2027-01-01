@@ -4,8 +4,9 @@
  *
  * Every canvas a stroke makes is either handed back to the caller or has width and height each set to 0 exactly once.
  * Nothing the caller lent (the layer raster, the document composite) is ever resized, drawn after a reset, or read
- * after a reset. The error that escapes is the first one, even when every reset is refused. The pictures and the
- * position patch are byte for byte what the same strokes give with every retirement switched off.
+ * after a reset. A reset that is refused either leaves the answer as it was or refuses the stroke with
+ * `SmudgeSurfaceError` (PEWORK-2188); a refused reset never replaces an earlier error. The pictures and the position
+ * patch are byte for byte what the same strokes give with every retirement switched off.
  *
  * The sequence counts are small by default; set SMUDGE_CUSTODY_SEEDS for a long run and SMUDGE_CUSTODY_FIRST to move
  * the window. Lives under src/, so no meta-test registration is needed.
@@ -24,9 +25,10 @@ import {
 import { readPixelSource } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { TrackedCanvas, usesAfterRelease } from '../../__tests__/fixtures/trackedCanvas.ts';
 import type { Point } from '../../contexts/general-types.ts';
+import { resetOpenPhysicalScopeForTests } from '../../contexts/open-physical-scope.ts';
 import type { SmudgeMode, SmudgeToolArgs } from '../smudge.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../smudge-preview-session.ts';
-import { smudgeLegacyClipped, smudgeTool } from '../smudgeV2.ts';
+import { SmudgeSurfaceError, resetSmudgeSurfacesForTests, smudgeLegacyClipped, smudgeTool } from '../smudgeV2.ts';
 import type { ProcessorToolParams } from '../toolProcessors.ts';
 
 const gate = vi.hoisted(() => ({ retire: true }));
@@ -36,6 +38,14 @@ vi.mock('../../contexts/retire-canvas.ts', async (importOriginal) => {
   return {
     ...actual,
     retireCanvas: (canvas: { width: number; height: number }) => gate.retire && actual.retireCanvas(canvas),
+  };
+});
+
+vi.mock('../../contexts/retire-scratch.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/retire-scratch.ts')>();
+  return {
+    ...actual,
+    retireScratch: (canvas: { width: number; height: number }) => (gate.retire ? actual.retireScratch(canvas) : true),
   };
 });
 
@@ -135,9 +145,15 @@ const fnv = (data: ArrayLike<number>) => {
 
 let made: readonly TrackedCanvas[] = [];
 
+const forgetHeldCanvases = () => {
+  resetOpenPhysicalScopeForTests();
+  resetSmudgeSurfacesForTests();
+};
+
 beforeEach(() => {
   made = installFaultCanvas();
   gate.retire = true;
+  forgetHeldCanvases();
 });
 afterEach(() => {
   armCanvasFaults([]);
@@ -169,6 +185,8 @@ function run(
   options: { session?: SmudgePreviewSession; points?: number; retire?: boolean } = {}
 ): Outcome {
   armCanvasFaults([]);
+  // Each run is judged on its own: a refused reset of an earlier one is not retried inside it.
+  forgetHeldCanvases();
   gate.retire = options.retire ?? true;
   const layer = new TrackedCanvas(scene.raster.width, scene.raster.height);
   paint(layer, scene.pixelSeed, scene.opaque);
@@ -216,14 +234,14 @@ function run(
 }
 
 /** What the custody model says is wrong with one finished call; empty when it is right. */
-function violations(outcome: Outcome): string[] {
+function violations(outcome: Outcome, retried = false): string[] {
   const found: string[] = [];
   const returned = reachableCanvases(outcome.result);
   for (const canvas of outcome.scratch) {
     const attempts = releaseAttempts(canvas);
     if (returned.has(canvas)) {
       if (attempts.width || attempts.height) found.push(`#${canvas.index} returned and then reset`);
-    } else if (!releasedOncePerSide(canvas)) {
+    } else if (retried ? !attempts.width || !attempts.height : !releasedOncePerSide(canvas)) {
       found.push(
         `#${canvas.index} neither returned nor given back once per side (${attempts.width}w/${attempts.height}h)`
       );
@@ -288,6 +306,7 @@ describe('Smudge v2 scratch canvases', () => {
   it('keeps the same books and the first error at every canvas, step and refused reset', () => {
     const reports: string[] = [];
     let thrown = 0;
+    let refusals = 0;
     for (let seed = FIRST; seed < FIRST + FAULT_SEEDS; seed++) {
       const scene = sceneFor(seed + 1000);
       const base = run(scene);
@@ -301,6 +320,13 @@ describe('Smudge v2 scratch canvases', () => {
             const real = run(scene, faults);
             const control = run(scene, faults, { retire: false });
             const label = `seed ${seed} ${kind}#${ordinal}${refuseAll ? ' refused' : ''}`;
+            // A canvas that stays held refuses the stroke: nothing is returned, and it may have been retried.
+            if ((refuseAll || kind.startsWith('bad')) && real.error instanceof SmudgeSurfaceError) {
+              thrown += 1;
+              refusals += 1;
+              for (const found of violations(real, true)) reports.push(`${label}: ${found}`);
+              continue;
+            }
             if (!sameAnswer(real, control))
               reports.push(
                 `${label}: ${real.picture} ${messageOf(real.error)} vs control ${control.picture} ${messageOf(control.error)}`
@@ -320,6 +346,7 @@ describe('Smudge v2 scratch canvases', () => {
     }
     expect(reports).toEqual([]);
     expect(thrown).toBeGreaterThan(FAULT_SEEDS);
+    expect(refusals).toBeGreaterThan(0);
   });
 
   it('keeps the borrowed layer and composite whole while a live preview session reads them back', () => {

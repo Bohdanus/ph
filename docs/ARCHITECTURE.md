@@ -91,7 +91,10 @@ trusting a figure stored here.
   `ADOPT_LAYER_BITMAPS`, `SET_DURABLE_PRESENTATION` and `COMMIT_HISTORY_PLAN` (the
   commit of the private `publishHistoryPlan` command: a History timeline and the
   presentation of its target as one transition, dispatched only by that command and
-  never by a caller). The reducer accepts
+  never by a caller). The paint callback of that command is shown `detachLayersForPaint()`
+  of the layers it will install: plain metadata detached and frozen, native rasters
+  borrowed, and each source object detached once so the renderer's bitmap-holds-this-source
+  cache still hits from paint to paint. The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
 - **The reducer has 40 case arms**, covering the public and internal kinds. The
@@ -317,7 +320,20 @@ returns a `PreparedPaint` instead of giving back the one private copy of the pre
 presentation. `accept()` gives the copy back; `restore()` puts the previous pixels, backing
 size, ratio and paint mark back from that same copy, so undoing a paint draws nothing and
 allocates nothing, a failed restore keeps the copy for another ask, and a receipt writes nothing once
-another paint has replaced its own. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
+another paint has replaced its own. Every answer other than `'restored'` and `'kept'` wrote nothing and
+says why (`'given-back'`, `'not-current'`, or `'superseded-complete'`/`-partial`/`-unknown` for what the
+target shows instead), so an owner can tell a later paint that drew every layer from a target nobody can
+vouch for; whether that later paint was also accepted is the owner's to know. Putting back is verified, not
+assumed: the backing is written by the one primitive `resizeCanvas()` uses (`writeBackingSize()`, which putting back asks to
+write both axes even at the size the canvas holds, because a write is what clears a partial paint), the size and ratio the canvas
+took are read back, and the copy must be exactly the backing it goes back into, or the answer is `'kept'` and the copy stays. A
+paint an owner judges afterwards also reads back the surfaces it is made on: a staging surface, or a target, that did not take its
+size and ratio is refused or put back before it is reported, and the ordinary draw does not. Whichever way the copy leaves
+(`accept()`, `restore()` in any of its answers, `abandon()`), the first answer of giving it back is the answer: a copy that would
+not empty stays owed to the page and is never reported as given back. A
+null result never means "failed after writing": a paint that failed after it began to write the target and could not put the old
+presentation back returns a `FailedPaint` that holds the one copy, with no `accept()`, for the owner that made the paint to
+`restore()` (again while it says `'kept'`), or `abandon()` for a caller that repaints anyway, which is what the ordinary draw does. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
 layer left out for a filter the browser cannot apply refuses it before the target is touched, and a best-effort
 paint's receipt says it is not `complete`. A copy that will not
 empty stays owed to the page as an exact receipt. The caller may state what the paint and its
