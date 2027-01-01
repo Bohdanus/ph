@@ -5,8 +5,6 @@
  *
  * Native pointer, keyboard and canvas, and the real page scope; the command is taken on the page directly because no command
  * takes one yet. Composition is Chromium's own, driven through the DevTools protocol: not an operating system input method.
- *
- * A case marked `test.fail` is a defect that is still open, marked at its last step. Delete that line when it is closed.
  */
 import { drawLine, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
@@ -91,6 +89,33 @@ async function onCanvas(page: Page, [x, y]: Point) {
 async function drag(page: Page, from: Point, to: Point) {
   const box = (await getWorkspaceCanvas(page).boundingBox())!;
   await drawLine(page, box, from[0], from[1], to[0], to[1], { steps: 6 });
+}
+
+/**
+ * Notes what the next drag meets, for the message of the assertion after it. Hosted Linux and Windows runs have left the
+ * Text box unmoved by a drag on the rotation handle (CI 1401) while local runs turn it, and their log held only the box.
+ */
+async function watchPress(page: Page, from: Point) {
+  const at = await onCanvas(page, from);
+  // Taken before the drag: afterwards the turned draft covers the point.
+  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.outerHTML.slice(0, 160), at);
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __pe2096Press: string[] }).__pe2096Press = seen;
+    for (const type of ['pointerdown', 'selectstart', 'dragstart', 'gotpointercapture', 'pointercancel', 'pointerup'])
+      window.addEventListener(type, (event) => seen.push(event.defaultPrevented ? `${type} prevented` : type));
+  });
+  return () =>
+    page.evaluate(
+      (under) =>
+        JSON.stringify({
+          under,
+          rotation: document.querySelector('[data-rotation]')?.getAttribute('data-rotation'),
+          focus: document.activeElement?.tagName,
+          events: (window as unknown as { __pe2096Press: string[] }).__pe2096Press,
+        }),
+      hit
+    );
 }
 
 async function placeText(page: Page) {
@@ -193,8 +218,10 @@ for (const command of ['ready', 'waiting'] as const) {
         await expect(historyRows(page)).toHaveCount(1);
 
         await finishCommand(page);
+        const pressReport = await watchPress(page, from);
         await drag(page, from, to);
-        await expect.poll(async () => (await draftShape(page))?.box).not.toEqual(before.draft!.box);
+        const message = await pressReport();
+        await expect.poll(async () => (await draftShape(page))?.box, { message }).not.toEqual(before.draft!.box);
         await expect(historyRows(page)).toHaveCount(rowsAfter);
 
         await typeAtEnd(page, '!');
@@ -396,7 +423,7 @@ test.describe('a History command asked for during a drag', () => {
     await expect.poll(() => sizeOf(page)).toEqual(first);
   });
 
-  test('is not run during a Text drag, where the key stays the text field’s own undo', async ({ page }) => {
+  test('is refused until a Text drag is released, and the browser’s undo with it', async ({ page }) => {
     const { first, second } = await twoSteps(page);
     await clickToolButton(page, 'text');
     await drag(page, [150, 100], [420, 240]);
@@ -407,10 +434,17 @@ test.describe('a History command asked for during a drag', () => {
 
     expect(await undoDuringDrag(page, corner, [corner[0] + 40, corner[1] + 30])).toEqual(second);
 
-    // The press was a real resize of the draft, and the key took the typing back, as it does with no drag.
+    // The press was a real resize of the draft, and neither History nor the browser's own undo ran under it.
     const after = await draftShape(page);
     expect(after?.box).not.toEqual(before?.box);
-    expect(after?.text).toBe(placeholder);
+    expect(after?.text).toBe('Wave');
+
+    // With the drag over, the browser's undo in the draft is free again. The press on a handle took the focus from it.
+    await draftOf(page).focus();
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect.poll(async () => (await draftShape(page))?.text).toBe(placeholder);
+    expect(await sizeOf(page)).toEqual(second);
+
     await button(page, 'Cancel').click();
     await expect(draftOf(page)).toBeHidden();
     await page.keyboard.press('ControlOrMeta+z');
