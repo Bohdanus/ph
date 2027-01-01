@@ -1,7 +1,7 @@
 import { retireCanvas } from '../contexts/retire-canvas.ts';
 import { createFloodFillMask } from '../util/floodFill.ts';
 import { blendPixel } from '../util/pixels.ts';
-import { createSelectionAlphaMask } from '../util/selection.ts';
+import { selectionCoverage, type SelectionCoverage } from '../util/selection-coverage.ts';
 import { isRasterSelectionSizeWithinBudget } from '../util/selection-mask.ts';
 import { DocumentSampleMissingError, requiresDocumentSample, type DocumentSample } from './documentSample.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
@@ -224,7 +224,7 @@ const fillLayer =
   (
     params: ProcessorToolParams | CreatorToolParams,
     args: ToolArgs,
-    paint: (region: FillRegion, args: FillToolArgs, selectionMask: Uint8Array | null) => void
+    paint: (region: FillRegion, args: FillToolArgs, coverageAt: SelectionCoverage) => void
   ) =>
   (): ToolResult => {
     const { size } = params;
@@ -247,11 +247,7 @@ const fillLayer =
         return [canvas];
       }
 
-      const selectionMask = fillArgs.selection
-        ? createSelectionAlphaMask(fillArgs.selection, size, fillArgs.selection)
-        : null;
-
-      paint(region, fillArgs, selectionMask);
+      paint(region, fillArgs, selectionCoverage(fillArgs.selection, size));
       ctx.putImageData(region.imageData, 0, 0);
 
       return [canvas];
@@ -269,7 +265,7 @@ const fillLayer =
 export const paintBucket =
   (params: ProcessorToolParams | CreatorToolParams) =>
   (args: ToolArgs): ToolResult =>
-    fillLayer(params, args, (region, fillArgs, selectionMask) => {
+    fillLayer(params, args, (region, fillArgs, coverageAt) => {
       const [fillRed, fillGreen, fillBlue] = parseHexColor(fillArgs.color);
       const { alpha } = fillArgs;
       const { data, width } = region.imageData;
@@ -280,7 +276,7 @@ export const paintBucket =
           const pixelIndex = y * width + x;
           if (!region.mask[pixelIndex]) continue;
 
-          const coverage = selectionMask ? selectionMask[pixelIndex] / 255 : 1;
+          const coverage = coverageAt(x, y);
           blendPixel(data, pixelIndex * 4, { r: fillRed, g: fillGreen, b: fillBlue, a: 255 }, alpha * coverage);
         }
       }
@@ -294,7 +290,7 @@ export const paintBucket =
  * colour, and keeps a later re-fill from inheriting a darkened edge.
  */
 const eraseRegion =
-  (changed: () => void) => (region: FillRegion, fillArgs: FillToolArgs, selectionMask: Uint8Array | null) => {
+  (changed: () => void) => (region: FillRegion, fillArgs: FillToolArgs, coverageAt: SelectionCoverage) => {
     const { data, width } = region.imageData;
     const { left, top, right, bottom } = region.bounds;
     // An opacity that is not a finite number cannot say how much to erase, so it erases nothing
@@ -308,7 +304,7 @@ const eraseRegion =
         const pixelIndex = y * width + x;
         if (!region.mask[pixelIndex]) continue;
 
-        const coverage = selectionMask ? selectionMask[pixelIndex] / 255 : 1;
+        const coverage = coverageAt(x, y);
         // Outside the selection nothing is erased, before any alpha arithmetic touches the pixel.
         if (!(coverage > 0)) continue;
         const effectiveAlpha = opacity * coverage;
