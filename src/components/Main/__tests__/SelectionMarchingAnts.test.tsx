@@ -105,7 +105,7 @@ describe('SelectionMarchingAnts', () => {
 
     render(<SelectionMarchingAnts overlayRef={{ current: canvas }} enabled={enabled} />);
 
-    return { ctx };
+    return { ctx, canvas };
   }
 
   it('marches the committed polygon the store holds', () => {
@@ -211,7 +211,9 @@ describe('SelectionMarchingAnts', () => {
     storeState.selections = [polygon()];
     storeState.viewState = { ...DEFAULT_VIEW_STATE, zoom: 4 };
 
-    const { ctx } = setup();
+    const { ctx, canvas } = setup();
+    // A backing store fine enough to draw the exact chrome at this zoom.
+    canvas.setAttribute('data-hidpi-ratio', '4');
     frame();
 
     // Fit 1 (no measured container), zoom 4: the 6 CSS px dash is 1.5 canvas px, the 1 CSS px stroke 0.25.
@@ -227,6 +229,7 @@ describe('SelectionMarchingAnts', () => {
     const canvas = document.createElement('canvas');
     canvas.width = 200;
     canvas.height = 120;
+    canvas.setAttribute('data-hidpi-ratio', '4');
     const ctx = createMockCanvasContext(canvas);
     canvas.getContext = vi.fn(() => ctx) as unknown as HTMLCanvasElement['getContext'];
     const overlayRef = { current: canvas };

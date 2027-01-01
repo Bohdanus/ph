@@ -3,7 +3,7 @@ import type { RasterSelectionMask, Selection } from '../contexts/general-types.t
 import { type DocumentFrame, documentToCanvasPoint } from '../contexts/document-frame.ts';
 
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../util/canvas.ts';
-import { DASH_LENGTH, GAP_LENGTH, LINE_WIDTH, SPEED } from './useAnts.ts';
+import { antsScales, DASH_LENGTH, GAP_LENGTH, LINE_WIDTH, SPEED } from './useAnts.ts';
 import { readSelectionDragPreview } from './selection-drag-preview.ts';
 import {
   decodeRasterSelectionMask,
@@ -43,8 +43,8 @@ export type SelectionMarchingAntsProps = {
    *
    * The canvas is magnified by this on top of the contain fit, so a vector stroke divided by the fit alone is
    * `zoom` times too heavy on screen and a dash `zoom` times too long (PEWORK-599). Only the VECTOR path
-   * uses it: the raster-mask pattern keeps its fit-only transform. Omitted, or not a positive finite number,
-   * it is 1, which draws what this hook drew before.
+   * uses it, as far as the canvas's backing pixels can resolve the result: the raster-mask pattern keeps its
+   * fit-only transform. Omitted, or not a positive finite number, it is 1, which draws what this hook drew before.
    */
   viewZoomRef?: RefObject<number>;
 };
@@ -443,13 +443,11 @@ export function useSelectionMarchingAnts({
       const offset = dashOffsetRef.current;
       const dragged = drag?.kind === 'follow' ? drag.selection : null;
       const scale = scaleRef?.current ?? 1;
-      const viewZoom = viewZoomRef?.current;
-      const vectorScale =
-        scale * (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
+      const vectorScales = antsScales(canvas, scale, viewZoomRef?.current);
       const vectorOffset = vectorOffsetRef.current;
-      const lineWidth = LINE_WIDTH / vectorScale;
-      const dashLength = DASH_LENGTH / vectorScale;
-      const gapLength = GAP_LENGTH / vectorScale;
+      const lineWidth = LINE_WIDTH / vectorScales.stroke;
+      const dashLength = DASH_LENGTH / vectorScales.dash;
+      const gapLength = GAP_LENGTH / vectorScales.dash;
       const vectorCycle = dashLength + gapLength;
       const dashCycle = (DASH_LENGTH + GAP_LENGTH) / scale;
 
@@ -546,7 +544,7 @@ export function useSelectionMarchingAnts({
       // would need a re-render to restart, and the drag itself produces none.
       if (!dragged) {
         dashOffsetRef.current = (offset - SPEED / scale) % dashCycle;
-        vectorOffsetRef.current = (vectorOffset - SPEED / vectorScale) % vectorCycle;
+        vectorOffsetRef.current = (vectorOffset - SPEED / vectorScales.dash) % vectorCycle;
       }
     },
     [clearCanvas, overlayRef, scaleRef, viewZoomRef]
