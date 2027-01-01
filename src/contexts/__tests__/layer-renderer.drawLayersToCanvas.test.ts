@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { drawLayersToCanvas } from '../layer-renderer.ts';
+import { getLayerRenderTelemetrySummary } from '../render-telemetry.ts';
 import { documentFrameSize, type DocumentFrame } from '../document-frame.ts';
 import { MAX_AFFINE_PIXELS, type AffineTransform } from '../affine-transform.ts';
 import type { BitmapSource, Pos } from '../general-types.ts';
@@ -468,9 +469,22 @@ describe('drawLayersToCanvas', () => {
 
     expect(drawLayersToCanvas(target.canvas, [], frame(0, 0, 640, 480))).toBe(false);
 
-    expect(consoleError).toHaveBeenNthCalledWith(1, 'Unable to restore runtime layer presentation', failure);
-    expect(consoleError).toHaveBeenNthCalledWith(2, 'Unable to publish runtime layer presentation', failure);
+    // The cause is reported first, then the putting back that could not be made.
+    expect(consoleError).toHaveBeenNthCalledWith(1, 'Unable to publish runtime layer presentation', failure);
+    expect(consoleError).toHaveBeenNthCalledWith(2, 'Unable to restore runtime layer presentation', failure);
     expect(target.context.clearRect).toHaveBeenCalledWith(0, 0, 640, 480);
+  });
+
+  it('records what became of a write that failed: put back, or not', () => {
+    const restored = createTargetCanvas();
+    restored.context.drawImage.mockImplementationOnce(throwing(new Error('blit failed')));
+    expect(drawLayersToCanvas(restored.canvas, [], frame(0, 0, 640, 480))).toBe(false);
+    expect(getLayerRenderTelemetrySummary()?.latest.outcome).toBe('publish-failed-restored');
+
+    const kept = createTargetCanvas();
+    kept.context.drawImage.mockImplementation(throwing(new Error('blit failed')));
+    expect(drawLayersToCanvas(kept.canvas, [], frame(0, 0, 640, 480))).toBe(false);
+    expect(getLayerRenderTelemetrySummary()?.latest.outcome).toBe('restore-failed');
   });
 
   it('restores the visible canvas when resizing fails after changing one dimension', () => {

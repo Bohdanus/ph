@@ -394,6 +394,15 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     if (!drag || drag.pointerId !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
     if (!isPointerUpValid(event)) return;
 
+    // The release can be the only report of where the pointer ended: no pointermove has to precede it.
+    const released = getLocalCoords(event);
+    if (drag.mode === 'create') drag.axis = isColumn ? released.x : released.y;
+    else {
+      const moved = movedBand(drag.preview, released);
+      // Only when it differs: an unmoved release must not count as one more frame of the drag.
+      if (moved && !hasSameSelectionGeometry(drag.preview, moved)) drag.preview = moved;
+    }
+
     takeDrag();
     // Unconditional, and here before either arm can return: the create arm never publishes, so
     // the slot may already be empty, and clearing it anyway is what lets the route that did
