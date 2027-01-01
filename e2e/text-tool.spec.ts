@@ -1494,24 +1494,6 @@ async function colourBoundsIn(page: Page, region: Rect, predicate: PixelPredicat
   );
 }
 
-async function setOffscreenCanvasAvailable(page: Page, available: boolean): Promise<void> {
-  await page.evaluate((nextAvailable) => {
-    const descriptorKey = '__smallCapsTestOffscreenCanvasDescriptor';
-    if (!nextAvailable) {
-      const descriptor = Object.getOwnPropertyDescriptor(window, 'OffscreenCanvas');
-      if (!descriptor) throw new Error('OffscreenCanvas has no property descriptor to preserve');
-      Object.defineProperty(window, descriptorKey, { configurable: true, value: descriptor });
-      Object.defineProperty(window, 'OffscreenCanvas', { configurable: true, writable: true, value: undefined });
-      return;
-    }
-
-    const descriptor = Object.getOwnPropertyDescriptor(window, descriptorKey)?.value as PropertyDescriptor | undefined;
-    if (!descriptor) throw new Error('Saved OffscreenCanvas property descriptor is missing');
-    Object.defineProperty(window, 'OffscreenCanvas', descriptor);
-    Reflect.deleteProperty(window, descriptorKey);
-  }, available);
-}
-
 async function redBoundsIn(page: Page, region: Rect): Promise<CssBounds | null> {
   return colourBoundsIn(page, region, isRedInk);
 }
@@ -1994,20 +1976,35 @@ test.describe('Text tool', () => {
     expect(clickPoint.y).toBeGreaterThanOrEqual(overlayBox!.y - 2);
     expect(clickPoint.y).toBeLessThanOrEqual(overlayBox!.y + overlayBox!.height + 2);
 
-    // Observe the detached HTML canvas actually painting the fallback preview before restoring
-    // the capability. The preview retains that canvas for the rest of the edit.
+    // OffscreenCanvas is hidden from the Small Caps click until the fallback preview has painted on a detached HTML canvas
+    // and been composited: a microtask queued by that paint puts it back. All of it happens in the click's own task, which
+    // matters because autosave re-renders the pending draft from a timer and needs the real global (PEWORK-2106).
     await page.evaluate(() => {
-      const state = window as Window & { __smallCapsPreviewProbe?: { painted: boolean; restore: () => void } };
+      type Probe = { painted: boolean; laterTask: string; restore: () => void };
+      const state = window as Window & { __smallCapsPreviewProbe?: Probe };
       if (state.__smallCapsPreviewProbe) throw new Error('Small Caps preview probe already installed');
+      const descriptor = Object.getOwnPropertyDescriptor(window, 'OffscreenCanvas');
+      if (!descriptor) throw new Error('OffscreenCanvas has no property descriptor to preserve');
       const original = CanvasRenderingContext2D.prototype.fillText;
-      const probe = {
+      const show = () => Object.defineProperty(window, 'OffscreenCanvas', descriptor);
+      const hide = () => {
+        Object.defineProperty(window, 'OffscreenCanvas', { configurable: true, writable: true, value: undefined });
+        setTimeout(() => {
+          probe.laterTask = typeof OffscreenCanvas;
+        }, 0);
+      };
+      const probe: Probe = {
         painted: false,
+        laterTask: 'not run',
         restore: () => {
+          document.removeEventListener('click', hide, true);
+          show();
           CanvasRenderingContext2D.prototype.fillText = original;
           delete state.__smallCapsPreviewProbe;
         },
       };
       state.__smallCapsPreviewProbe = probe;
+      document.addEventListener('click', hide, { capture: true, once: true });
       CanvasRenderingContext2D.prototype.fillText = function (
         this: CanvasRenderingContext2D,
         ...args: Parameters<typeof original>
@@ -2015,33 +2012,28 @@ test.describe('Text tool', () => {
         const result = original.apply(this, args);
         if (typeof OffscreenCanvas === 'undefined' && !this.canvas.isConnected && this.fillStyle === '#ff0000') {
           probe.painted = true;
+          // Not here: the paint is followed, in the same call stack, by the composite that must also do without it.
+          queueMicrotask(show);
         }
         return result;
       };
     });
-    let hidden = false;
     try {
-      await setOffscreenCanvasAvailable(page, false);
-      hidden = true;
-      expect(await page.evaluate(() => typeof OffscreenCanvas)).toBe('undefined');
       await styleToggle(page, 'Small Caps').click();
       await expect
         .poll(() =>
-          page.evaluate(
-            () =>
-              (window as Window & { __smallCapsPreviewProbe?: { painted: boolean } }).__smallCapsPreviewProbe?.painted
-          )
+          page.evaluate(() => {
+            const probe = (window as Window & { __smallCapsPreviewProbe?: { painted: boolean; laterTask: string } })
+              .__smallCapsPreviewProbe;
+            return { painted: probe?.painted, laterTask: probe?.laterTask };
+          })
         )
-        .toBe(true);
+        .toEqual({ painted: true, laterTask: 'function' });
     } finally {
-      try {
-        if (hidden) await setOffscreenCanvasAvailable(page, true);
-      } finally {
-        await page.evaluate(() => {
-          const state = window as Window & { __smallCapsPreviewProbe?: { restore: () => void } };
-          state.__smallCapsPreviewProbe?.restore();
-        });
-      }
+      await page.evaluate(() => {
+        const state = window as Window & { __smallCapsPreviewProbe?: { restore: () => void } };
+        state.__smallCapsPreviewProbe?.restore();
+      });
     }
     await replaceDraftText(page, 'i');
     await expect(commitButton(page)).toBeEnabled();
