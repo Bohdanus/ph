@@ -71,17 +71,19 @@ import {
 import type { ToolArgs, ToolName } from './tool-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import { updateHistoryTimeline, type HistoryTimeline } from './history-timeline.ts';
+import { buildHistoryReplay } from './history-replay-build.ts';
+import { RasterFrameMismatchError } from './raster-frame.ts';
+import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import {
   cloneDocumentFrame,
   documentFrameEquals,
   documentFrameFromSize,
   documentFrameSize,
-  isValidDocumentFrame,
   type DocumentFrame,
 } from './document-frame.ts';
 import { toDocumentResolution, type DocumentResolution } from './document-resolution.ts';
 import { createHistoryItem } from './history-utils.ts';
-import { getSortedLayersArray, reorderLayers } from './layer-utils.ts';
+import { getSortedLayersArray, MissingInsertionAnchorError, reorderLayers } from './layer-utils.ts';
 import {
   collectDurableAssetIds,
   refreezeDurableDocument,
@@ -310,9 +312,10 @@ export type StoreData = {
    * Publishes the plan of a History command held by `operation`: the timeline and the presentation of its target as one transition.
    * `paint` draws the visible canvas for the layers and the document frame the Store is about to publish, synchronously, and says
    * whether it did; a refusal of it leaves the accepted state as it was. Dormant: nothing calls it until the command that holds the
-   * page is issued (PEWORK-1672). The plan is a request by row identity plus the replay it needs, not a timeline: the Store reads it
-   * once at the offer (what the caller does to its own objects afterwards is not its input), derives the timeline from the
-   * accepted rows, and publishes once per operation (a refused attempt does not use the operation up).
+   * page is issued (PEWORK-1672). The plan is a request by row identity and the state it was chosen against, not a timeline and not
+   * a replay: the Store reads it once at the offer (what the caller does to its own objects afterwards is not its input), derives
+   * the timeline from the accepted rows, makes the replay itself from those rows (there is nothing for a caller to offer: no layer,
+   * frame, selection or pixel), and publishes once per operation (a refused attempt does not use the operation up).
    *
    * What the host owes it: `plan.base` read from `getCurrentState()`; `operation.release()` in a `finally` after the outcome and
    * never inside `paint`, followed by whatever the page could not do while the command held it (the display backing grows only
@@ -624,52 +627,45 @@ export type HistoryPlanCommit = {
  */
 export type HistoryRequest = Readonly<{ kind: 'jump' | 'toggle'; historyId: string }>;
 
-/** What a replay may bring: exactly the fields a navigation writes, and no other field of the Store. */
-export type HistoryReplayUpdates = Readonly<
-  Pick<
-    StoreUpdates,
-    | 'layers'
-    | 'deletedLayers'
-    | 'activeLayerId'
-    | 'totalSize'
-    | 'documentFrame'
-    | 'documentResolution'
-    | 'selections'
-    | 'activeSelectionId'
-  >
->;
-
 /**
- * The plan of one History command (PEWORK-1672): the replay its target needs, the row it was asked for, and the accepted rows they
- * were made against. The Store seals it synchronously (it keeps copies of what it reads, so the caller's objects are not its
- * input afterwards), derives the timeline itself, and publishes it, or refuses it and leaves the accepted document as it was.
+ * The plan of one History command (PEWORK-1672): the row it asks for, and the accepted rows the caller chose it against. It carries
+ * no replay: the Store makes the replay itself, from its own accepted state, with the same builder the hook's navigation calls, so
+ * there is no layer, frame, selection or pixel for a caller to offer. It is sealed synchronously at the offer (the Store keeps its
+ * own copies of what it reads), and the timeline is derived from the accepted rows.
  */
 export type HistoryPlan = Readonly<{
   /**
-   * The accepted state the plan was made against; it has to be unchanged when the plan is committed. Read from `getCurrentState()`:
-   * the rows of a rendered state are a different array from the ones the dispatcher holds after any accepted write.
+   * The accepted state the request was made against; it has to be unchanged when the plan is committed. Read from
+   * `getCurrentState()`: the rows of a rendered state are a different array from the ones the dispatcher holds after any accepted
+   * write. It only expresses what the caller saw: the Store never takes a value for the document from it.
    */
   base: Readonly<Pick<StoreData, 'documentId' | 'documentRevision' | 'branchRevision' | 'historyIndex' | 'history'>>;
   request: HistoryRequest;
-  updates: HistoryReplayUpdates;
 }>;
-/** A plan as the Store holds it after reading it once: its own copies, and the timeline derived from the accepted rows. */
+/** A plan as the Store holds it after reading it once: its own copies. */
 type SealedHistoryPlan = Readonly<{
   base: HistoryPlan['base'];
   request: HistoryRequest;
-  updates: HistoryReplayUpdates;
 }>;
+/**
+ * Why the replay of a plan could not be made from the accepted rows: a layer would lose its place in the stack ('anchor-missing'), a
+ * switch would leave a later edit outside the pixels it now gets ('raster-changed') or that could not be checked
+ * ('raster-unchecked'), or replay failed for another reason ('failed').
+ */
+export type HistoryReplayFailure = 'anchor-missing' | 'raster-changed' | 'raster-unchecked' | 'failed';
 /**
  * Why a plan was not published: the command no longer holds the page ready ('operation'), the accepted document moved or the Store
  * went away ('stale'), its durable conversion was refused ('conversion'), memory owed by an earlier command is not settled
- * ('memory': at the start or, asked again after the drawing, at the commit), the visible canvas could not be drawn ('paint'), or
- * the plan is not one the accepted rows lead to, cannot be read, or does not reduce over the state it names ('incoherent': the
- * same plan over the same state will be refused again, which a race is not). In every case nothing was published and nothing of
- * what the command took is owed; the canvas is the exception, see `publishHistoryPlan`.
+ * ('memory': at the start or, asked again after the drawing, at the commit), the visible canvas could not be drawn ('paint'), the
+ * replay the accepted rows lead to could not be made ('replay', with why), or the plan is not one the accepted rows lead to,
+ * cannot be read, or does not reduce over the state it names ('incoherent': the same plan over the same state will be refused
+ * again, which a race is not). In every case nothing was published and nothing of what the command took is owed; the canvas is the
+ * exception, see `publishHistoryPlan`.
  */
 export type HistoryPlanOutcome =
   | Readonly<{ status: 'published'; presentation: 'durable' | 'legacy' }>
-  | Readonly<{ status: 'refused'; reason: 'operation' | 'stale' | 'conversion' | 'memory' | 'paint' | 'incoherent' }>;
+  | Readonly<{ status: 'refused'; reason: 'operation' | 'stale' | 'conversion' | 'memory' | 'paint' | 'incoherent' }>
+  | Readonly<{ status: 'refused'; reason: 'replay'; failure: HistoryReplayFailure }>;
 /** What the commit of one plan needs beyond its data, held against the exact action: only the command that made it can commit it. */
 type HistoryPlanContext = {
   holdings: readonly { bitmap: BitmapSource; release: () => void }[];
@@ -1908,46 +1904,15 @@ function assertPresentationOnly(current: LayersRecord, next: LayersRecord): void
 }
 
 /**
- * A value copied one level deep (the caller keeps its own). What it holds is shared: the layer objects of a record (they hold the
- * canvases) and the selection objects of a list.
- */
-function copyOwned<T>(value: T): T {
-  if (Array.isArray(value)) return [...value] as T;
-  if (value && typeof value === 'object') return { ...value };
-  return value;
-}
-
-/**
- * The plan as this Store reads it, once, synchronously: only the fields a replay may bring, one-level copies of them (the frame is
- * cloned and must be valid), and the accepted rows it names by identity. Whatever the caller does to its own objects afterwards is not the Store's
- * input. Null when the plan cannot be read as one (the caller's object throws, or the request is not of a known kind).
+ * The plan as this Store reads it, once, synchronously: the request and the accepted rows it names by identity. Whatever the caller
+ * does to its own objects afterwards is not the Store's input. Null when the plan cannot be read as one (the caller's object
+ * throws, or the request is not of a known kind).
  */
 function sealHistoryPlan(plan: HistoryPlan): SealedHistoryPlan | null {
   try {
-    const { base, request, updates } = plan;
+    const { base, request } = plan;
     // An absent request throws here, and is the plan that cannot be read.
     if (request.kind !== 'jump' && request.kind !== 'toggle') return null;
-    const sealedUpdates: { -readonly [K in keyof HistoryReplayUpdates]: HistoryReplayUpdates[K] } = {};
-    // Each field is read once; a key that is not one of these is not carried.
-    const layers = updates.layers;
-    const deletedLayers = updates.deletedLayers;
-    const activeLayerId = updates.activeLayerId;
-    const totalSize = updates.totalSize;
-    const documentFrame = updates.documentFrame;
-    const documentResolution = updates.documentResolution;
-    const selections = updates.selections;
-    const activeSelectionId = updates.activeSelectionId;
-    if (layers !== undefined) sealedUpdates.layers = copyOwned(layers);
-    if (deletedLayers !== undefined) sealedUpdates.deletedLayers = copyOwned(deletedLayers);
-    if (activeLayerId !== undefined) sealedUpdates.activeLayerId = activeLayerId;
-    if (totalSize !== undefined) sealedUpdates.totalSize = copyOwned(totalSize);
-    if (documentFrame !== undefined) {
-      if (!isValidDocumentFrame(documentFrame)) return null;
-      sealedUpdates.documentFrame = cloneDocumentFrame(documentFrame);
-    }
-    if (documentResolution !== undefined) sealedUpdates.documentResolution = copyOwned(documentResolution);
-    if (selections !== undefined) sealedUpdates.selections = copyOwned(selections);
-    if (activeSelectionId !== undefined) sealedUpdates.activeSelectionId = activeSelectionId;
     return Object.freeze({
       base: Object.freeze({
         documentId: base.documentId,
@@ -1957,11 +1922,19 @@ function sealHistoryPlan(plan: HistoryPlan): SealedHistoryPlan | null {
         history: base.history,
       }),
       request: Object.freeze({ kind: request.kind, historyId: request.historyId }),
-      updates: Object.freeze(sealedUpdates),
     });
   } catch {
     return null;
   }
+}
+
+/** Why the replay of a plan could not be made, as the hook's navigation tells its user: by what the replay threw. */
+function historyReplayFailure(error: unknown): HistoryReplayFailure {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause instanceof MissingInsertionAnchorError) return 'anchor-missing';
+  }
+  if (error instanceof RasterFrameMismatchError) return error.unchecked ? 'raster-unchecked' : 'raster-changed';
+  return 'failed';
 }
 
 /**
@@ -3705,9 +3678,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
    *  - A stale or revoked composition ends the command; any other failure of the presentation (a refusal of the compositor, a
    *    layer that would not be renderer-identical, a gated document) publishes the timeline through the legacy layers, with the
    *    reason recorded, as a navigation always did.
-   *  - The layers the presentation is laid over are those of the LATEST state after the composition: what a plan brings in
-   *    `updates.layers` replaces them, as for every navigation (a promotion that landed meanwhile is then retired), and what it does
-   *    not bring, a promotion that landed meanwhile, survives.
+   *  - The replay is the Store's own, made from the accepted rows in the step that judged the plan, and the layers the presentation is
+   *    laid over are its layers: a navigation replaces the accepted ones (a promotion that landed meanwhile is then retired).
    *  - After the Store has accepted the commit nothing is re-entered: a later fault is reported, and the outcome stays published.
    */
   const runHistoryPlan = async (
@@ -3715,10 +3687,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     operation: EditorOperation,
     paint: (layers: LayersRecord, frame: DocumentFrame) => boolean
   ): Promise<HistoryPlanOutcome> => {
-    const refused = (reason: Extract<HistoryPlanOutcome, { status: 'refused' }>['reason']): HistoryPlanOutcome => ({
-      status: 'refused',
-      reason,
-    });
+    const refused = (
+      reason: Exclude<Extract<HistoryPlanOutcome, { status: 'refused' }>['reason'], 'replay'>
+    ): HistoryPlanOutcome => ({ status: 'refused', reason });
     // Read once, before anything is awaited: from here on the caller's objects are not this command's input.
     const plan = sealHistoryPlan(offered);
     if (!plan) return refused('incoherent');
@@ -3746,15 +3717,29 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timeline = deriveHistoryTimeline(plan.base, plan.request);
     if (!timeline) return refused('incoherent');
 
+    // The replay is the Store's own, made in the same synchronous step that judged the plan, from the accepted state that step read:
+    // the builder the hook's navigation calls, over the rows this Store holds. Nothing a caller could offer enters it.
     const accepted = latestStateRef.current;
-    const frame = plan.updates.documentFrame;
+    let replayRun: ReturnType<typeof buildHistoryReplay>;
+    try {
+      replayRun = buildHistoryReplay({
+        accepted,
+        entries: timeline.entries,
+        targetIndex: timeline.cursor,
+        // A toggle is a switch of the accepted rows: the replay is compared with them, and refused when it would lose a later edit.
+        switched: plan.request.kind === 'toggle',
+        dpr: currentDevicePixelRatio(),
+      });
+    } catch (error) {
+      console.error('History replay is unavailable', error);
+      return { status: 'refused', reason: 'replay', failure: historyReplayFailure(error) };
+    }
+    const frame = replayRun.updates.documentFrame;
     let settle: ReturnType<typeof conversionSettler> | undefined;
     let built: DurableProjection;
     try {
       const converted = buildDurableDocument(
-        frame
-          ? { ...accepted, documentFrame: cloneDocumentFrame(frame), totalSize: documentFrameSize(frame) }
-          : accepted,
+        { ...accepted, documentFrame: cloneDocumentFrame(frame), totalSize: documentFrameSize(frame) },
         [...timeline.entries],
         timeline.cursor,
         timeline.branchRevision,
@@ -3773,7 +3758,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     let detached: ReturnType<NonNullable<typeof composite>['takeLayers']> | undefined;
     try {
       const replayPayload: HistoryPlanCommit['payload']['replay'] = {
-        updates: plan.updates,
+        updates: replayRun.updates,
         timeline,
         durableDocument: built.document,
         durableStatus: built.status,
@@ -3810,8 +3795,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             const afterComposition = judge();
             if (afterComposition) return refused(afterComposition);
             detached = composite.takeLayers();
-            // Over the latest layers, read once: what landed while the composition ran is kept.
-            const layers = projectPublishedTimeline(latestStateRef.current, replayPayload).layers;
+            // Over the replay's own layers: a navigation replaces the accepted ones, and what landed meanwhile (a promotion) is then
+            // retired with the departed bitmaps, as for every navigation.
+            const layers = replayRun.updates.layers;
             const nextLayers = presentComposedLayers(replay, layers, detached.layers);
             assertPresentationOnly(layers, nextLayers);
             holdings = Object.values(detached.layers).flatMap(({ bitmap, lease }) =>
@@ -3874,6 +3860,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       if (!historyPlans.accepted.has(action)) return refused(context.refusal ?? 'stale');
       published = true;
       detached = undefined;
+      // Reported once the replay is accepted, as the hook does: skipping a malformed entry is right, and doing it silently is a user
+      // edit that vanished unnoticed.
+      for (const diagnostic of replayRun.diagnostics) {
+        try {
+          console.error(`History replay skipped an entry (${diagnostic.code})`, diagnostic.error);
+        } catch {
+          // A report that cannot be made is not a reason to un-publish.
+        }
+      }
       return { status: 'published', presentation: presentation?.record.status === 'durable' ? 'durable' : 'legacy' };
     } catch (error) {
       console.error('Unable to publish the plan of a History command', error);
