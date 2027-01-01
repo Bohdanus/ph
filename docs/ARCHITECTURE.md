@@ -86,20 +86,23 @@ trusting a figure stored here.
 
 - `reducer(state: StoreData, action: StoreAction)`, wired by
   `useReducer(reducer, initialState)`.
-- `Action` is the public union of **35** kinds, with `StoreDispatch` exported beside
-  it. `InternalAction` has **3** kinds, `PUBLISH_RUNTIME_PRESENTATION`,
-  `ADOPT_LAYER_BITMAPS` and `SET_DURABLE_PRESENTATION`. The reducer accepts
+- `Action` is the public union of **36** kinds, with `StoreDispatch` exported beside
+  it. `InternalAction` has **4** kinds, `PUBLISH_RUNTIME_PRESENTATION`,
+  `ADOPT_LAYER_BITMAPS`, `SET_DURABLE_PRESENTATION` and `COMMIT_HISTORY_PLAN` (the
+  commit of the private `publishHistoryPlan` command: a History timeline and the
+  presentation of its target as one transition, dispatched only by that command and
+  never by a caller). The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
-- **The reducer has 38 case arms**, covering the public and internal kinds. The
+- **The reducer has 40 case arms**, covering the public and internal kinds. The
   dispatcher registers `ADOPT_LAYER_BITMAPS` and returns without forwarding it.
   `SET_ORIGINAL_IMAGE` is a public typed no-op with no production writer or
   corresponding store field. The reducer's `never` guard makes missing arms a
   typecheck error.
-- **The dispatcher intercepts eleven kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
+- **The dispatcher intercepts twelve kinds** in `INTERCEPTED_STORE_ACTION_TYPES`:
   `PROMOTE_LAYER_PRESENTATIONS`, `ADOPT_LAYER_BITMAPS`,
   `PUBLISH_RUNTIME_PRESENTATION`, `REORDER_LAYERS`, `COMMIT_DOCUMENT_EDIT`,
-  `APPLY_HISTORY_REPLAY`, `REPLACE_DOCUMENT`, `SWITCH_DOCUMENT`,
+  `APPLY_HISTORY_REPLAY`, `COMMIT_HISTORY_PLAN`, `REPLACE_DOCUMENT`, `SWITCH_DOCUMENT`,
   `RELEASE_PARKED_DOCUMENT`, `CLOSE_LIVE_DOCUMENT`, `PARK_LIVE_DOCUMENT`. Its default calls `reducer()`
   outside React against the current state before `rawDispatch`, so a second
   dispatch in the same batch sees the first transition.
@@ -761,9 +764,12 @@ ask `refusesEdits`, which says so for every layer writer). The command's own Tex
 passes `owned` through `commitDirtyTool` to the two leaves: the operation the Store's
 authority issued, which spends the command's one-shot permit on the exact action immediately
 before it is dispatched (no permit, no dispatch). A write is believed to be the command's own
-only if `isAdmittedOperation` says so at the entry, before anything is built, closed or
-discarded: the operation is one the authority issued and is still the Store's current, ready
-one (`admits()`, which decides and spends nothing). A callback, an object shaped like an
+only if the Store says so at the entry (`ownsReadyOperation`, an observation that gives
+nothing), before anything is built, closed or discarded: the operation is one THIS Store's
+authority issued and is still its current, ready one (`admits()`, which decides and spends
+nothing), so a genuine operation of another Store is not this Store's command. A permit is
+given once ever for an exact action object: after it was spent, or while it waits, the same
+object is not permitted again (a fresh action is). A callback, an object shaped like an
 operation, a command that ended and one that still waits are none, and the write is refused
 even when no command holds the page; so are the branches that close a Text draft with no
 Store write, and the dry run that keeps previews when it is asked for a Text draft. It is

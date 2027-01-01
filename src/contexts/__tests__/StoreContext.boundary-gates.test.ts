@@ -280,7 +280,7 @@ type Equal<Left, Right> =
   (<Value>() => Value extends Left ? 1 : 2) extends <Value>() => Value extends Right ? 1 : 2 ? true : false;
 
 /**
- * The two `InternalAction` types. They are not exported, so the record above
+ * The `InternalAction` types. They are not exported, so the record above
  * cannot reach them, and a census that stopped at the public 34 would pass over
  * exactly the arms nothing in production dispatches.
  */
@@ -288,6 +288,7 @@ const INTERNAL_ACTION_TYPES = [
   'PUBLISH_RUNTIME_PRESENTATION',
   'ADOPT_LAYER_BITMAPS',
   'SET_DURABLE_PRESENTATION',
+  'COMMIT_HISTORY_PLAN',
 ] as const;
 
 /**
