@@ -335,9 +335,9 @@ paint an owner judges afterwards also reads back the surfaces it is made on: a s
 size and ratio is refused or put back before it is reported, and the ordinary draw does not. Whichever way the copy leaves
 (`accept()`, `restore()` in any of its answers, `abandon()`), the first answer of giving it back is the answer: a copy that would
 not empty stays owed to the page and is never reported as given back. A
-null result never means "failed after writing": a paint that failed after it began to write the target and could not put the old
-presentation back returns a `FailedPaint` that holds the one copy, with no `accept()`, for the owner that made the paint to
-`restore()` (again while it says `'kept'`), or `abandon()` for a caller that repaints anyway, which is what the ordinary draw does. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
+null result means only "nothing was written to the target": a paint that failed after it began to write the target returns a
+`FailedPaint` that holds the one copy, with no `accept()`, for the owner that made the paint to `restore()` (again while it says
+`'kept'`), or `abandon()` for a caller that repaints anyway (the ordinary draw restores first, and abandons only on `'kept'`). A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
 layer left out for a filter the browser cannot apply refuses it before the target is touched, and a best-effort
 paint's receipt says it is not `complete`. A copy that will not
 empty stays owed to the page as an exact receipt. The caller may state what the paint and its
@@ -366,7 +366,14 @@ changing an accepted result. It allocates nothing after the paint and never draw
 has answered, and before it copies the target, so a target that is gone makes neither a staging
 surface nor a copy; every report it makes goes through `reportQuietly`, and the receipt of a
 failed putting back is built before anything is reported, so a logger that throws cannot take
-the only copy.
+the only copy. There is ONE way back: a write that failed after it began (the context missing
+after the resize, a failed blit) is never put back inside `prepareLayersPaint`; it returns the
+failed receipt with the copy held and the old pixels come back through `restore()`, which asks
+the paint's `rollbackCurrent` (by default its `stillCurrent`) and the identity of the paint on the
+canvas, so an owner that ended, a moved canvas or a newer paint is never written over. The two
+predicates are apart so that a command whose logical owner has ended can keep the right to put back
+while every start stays refused; `rollbackCurrent` permits nothing forward. The ordinary draw is its
+own owner and settles its failed paint through the same `restore()`.
 
 **The History command of the host.** `history-command.ts` (dormant) is the flow around that
 paint, as one command: `run()` admits through `authority.holdOperation` synchronously, waits for
