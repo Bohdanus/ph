@@ -500,8 +500,8 @@ Undo is **a full replay from index zero**:
 `for (let index = 0; index <= targetIndex; index += 1)`
 from an empty accumulator, re-running each entry's processor through the
 `applyRasterTool` dependency that `src/contexts/history-replay-build.ts`'s `buildHistoryReplay()` injects:
-the one pure step (accepted state and timeline in, the eight fields of a navigation out) that
-`useHistory.ts`'s `resetHistoryTo()` calls and that the private `publishHistoryPlan` command calls from the
+the one step (accepted state and timeline in, the eight fields of a navigation and the diagnostics of the replay out; it makes
+private canvases and logs nothing itself) that `useHistory.ts`'s `replayToRow()` calls, for every navigation and toggle, and that the private `publishHistoryPlan` command calls from the
 Store itself: that command's plan is only the row asked for and the accepted rows it was chosen against, so
 no caller offers a layer, frame, selection or pixel.
 Tool-created layer sources retain their original backing scale for this replay; older
