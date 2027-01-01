@@ -21,6 +21,12 @@ state, autosave or another session's preview. Apply may reuse only the exact sti
 shared acceptance transaction; otherwise refuse or use an explicitly admitted fresh operation. Do not silently
 recompute an expensive CPU fallback for a GPU filter.
 
+The same owner must cover the entire handoff from computation through accepted publication or refusal and the
+resulting settlement. Completion of a compute promise is not permission to clear its operation scope or release
+producer ownership before the awaiting publication continuation has finished. Bind result offer, take and cleanup to
+the exact session and operation handle; cleanup from an older completion must not clear a successor's slot or result.
+This is a requirement on the shared authority and existing runner, not an additional lock or scheduler.
+
 For acceptance, the Store/Workspace/History transaction publishes one canonical immutable logical snapshot;
 React observes that accepted snapshot rather than rerunning the caller's mutable command. A delayed or skipped render
 is not a physical retirement receipt. A presentation reader must acquire the exact backing before it starts; a stale
@@ -64,6 +70,11 @@ Specifically hold the authority busy through a due retry and verify no native pr
 50 ms retry loop; then release it and verify one backoff-respecting probe for the still-current session. Exercise
 cold creation and detach reentry, stale old-context callbacks, before- and after-effect retirement faults, and mixed
 per-object cleanup outcomes. Verify a successor remains usable and only its exact resources can be retired.
+Pause after compute resolves but before the publication continuation: close or switch the target and verify refusal,
+no accepted mutation and retained ownership until actual settlement. Also arrange for an old completion's cleanup to
+run after a successor has installed its own operation/result; verify the successor remains intact and only exact
+handles are cleared. Inject failures both before and after acceptance: the former must not publish, while the latter
+must preserve the accepted snapshot and retain any unsettled physical debt.
 These controlled tests do not establish native GPU behavior. Run pinned real-hardware parity, context-loss, memory and
 race qualification on supported browsers before enabling or claiming the production contract.
 
