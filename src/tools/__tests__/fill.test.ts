@@ -9,6 +9,7 @@ import {
   type FillToolName,
 } from '../fill.ts';
 import { toolProcessors } from '../toolProcessors.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { defaultSettings } from '../settings.ts';
 import { createPixelCanvasContext } from '../../test/setup.ts';
 
@@ -486,6 +487,28 @@ describe('magicEraser opacity boundary', () => {
       expect(alphaAt(pixels, 0, 1)).toBe(0);
       expect(alphaAt(pixels, 1, 0)).toBe(100);
       expect(alphaAt(pixels, 3, 3)).toBe(100);
+    });
+
+    it('erases only what a packed selection covers, through the regional mask (PEWORK-2079)', () => {
+      const bits = new Uint8Array(SIZE.width * SIZE.height);
+      // Two of the matched pixels, (1, 0) and (0, 1), and not their neighbour at (0, 0).
+      bits[1] = 1;
+      bits[SIZE.width] = 1;
+      const rasterMask = {
+        ...encodeRasterSelectionMask(bits, SIZE.width, SIZE.height, { x: 0, y: 0, ...SIZE })!,
+        x: 0,
+        y: 0,
+      };
+      const everywhere = erase(1);
+      const pixels = erase(1, { selection: { ...selection, rasterMask } });
+
+      const source = partiallyTransparent();
+      for (let index = 0; index < bits.length; index++) {
+        const at = index * 4 + 3;
+        expect(pixels[at], `pixel ${index}`).toBe(bits[index] ? everywhere[at] : source[at]);
+      }
+      // Both covered pixels were there to erase, so the case is not satisfied by doing nothing.
+      expect([alphaAt(pixels, 1, 0), alphaAt(pixels, 0, 1), alphaAt(pixels, 0, 0)]).toEqual([0, 0, 100]);
     });
 
     it('scales the erase by partial selection coverage', () => {
