@@ -100,7 +100,7 @@ describe('Text layer creation at the document admission boundary', () => {
     expect(after.hasUnsavedChanges).toBe(true);
   });
 
-  it.fails('refuses direct Text creation before taking workspace resources while Open owns the page', async () => {
+  it('refuses direct Text creation before taking workspace resources while Open owns the page', async () => {
     const { result, draft, allocations, create, processor, overlayContext } = setup();
     const before = result.current.store.getCurrentState();
     const beforeAllocations = allocations.length;
