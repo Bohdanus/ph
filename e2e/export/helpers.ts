@@ -1,7 +1,8 @@
 import { type Download, expect, type Page, type TestInfo } from '@playwright/test';
 import { mkdir, readFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { initializeCanvas, readPsd } from 'ag-psd';
+import { readPsd } from 'ag-psd';
+import { initializePsdCanvas } from '../helpers/psd-reader';
 import sharp from 'sharp';
 import {
   DEFAULT_DOCUMENT_HEIGHT,
@@ -1073,35 +1074,6 @@ async function verifyPsdExport(file: Buffer, { label, sourceDataUrl }: ExportByt
   }
 
   await assertPsdCarriesDrawing(label, file, sourceDataUrl);
-}
-
-/**
- * `ag-psd` builds its `ImageData` through a canvas it asks the host for, and there is no
- * canvas in a Node test worker. It is given one here, once and for the whole process: on the
- * READ path `ag-psd` only ever calls `createImageData`, and the result is consumed as
- * `{width, height, data}` — which is exactly `ImageDataResult`, so the decoded rasters go
- * straight into `measureInk` and there is still only ONE definition of what counts as ink.
- */
-let psdCanvasInitialised = false;
-
-function initializePsdCanvas(): void {
-  if (psdCanvasInitialised) return;
-  initializeCanvas(
-    // Never called on the read path — `createImageData` below is what gets used — but
-    // `initializeCanvas` insists on an `HTMLCanvasElement`, so the shim is cast to the
-    // declared factory type rather than widening ag-psd's own.
-    ((width: number, height: number) => ({ width, height }) as unknown as HTMLCanvasElement) as (
-      width: number,
-      height: number
-    ) => HTMLCanvasElement,
-    (width: number, height: number) => ({
-      width,
-      height,
-      data: new Uint8ClampedArray(width * height * 4),
-      colorSpace: 'srgb' as const,
-    })
-  );
-  psdCanvasInitialised = true;
 }
 
 interface DecodedPsdLayer {

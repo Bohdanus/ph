@@ -142,7 +142,6 @@
     "@vitest/coverage-istanbul": "5.1.2",
     "@vitest/coverage-v8": "5.1.2",
     "autoprefixer": "^10.7.1",
-    "babel-plugin-react-compiler": "^1.0.0",
     "cross-spawn": "^7.1.2",
     "eslint": "^10.17.0",
     "eslint-config-prettier": "^10.2.0",

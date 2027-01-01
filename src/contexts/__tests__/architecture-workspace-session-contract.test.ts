@@ -1138,6 +1138,14 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakSet of the errors failed database reopens threw, keyed by object identity; not session data, retains nothing once an error is dropped (PEWORK-1955)',
   ],
+  'src/contexts/paint-view.ts sourceKeys': [
+    'app-global',
+    'a WeakMap keyed by a source object or a detached view of it; an opaque frozen token, so the renderer\u2019s cache of a bitmap holding exactly that source reads one entry for the layer and for the view a paint was shown, and no helper leads back to the source; retains nothing once the source is dropped',
+  ],
+  'src/contexts/paint-view.ts detachedSources': [
+    'app-global',
+    'a WeakMap keyed by layer source object identity; the frozen detached form a paint callback is shown, so one source object has one detached source and the renderer\u2019s cache of a bitmap holding exactly that source still hits; retains nothing once the source is dropped',
+  ],
   'src/contexts/layer-renderer.ts paintShown': [
     'app-global',
     'a WeakMap keyed by canvas element identity; the identity of the paint the canvas shows, so a receipt never puts an older presentation over a later paint',
@@ -1363,6 +1371,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
   'src/tools/settings.ts savedDrawPerPen': [
     'app-global',
     'per-pen tool presets for the life of the app: Object.assign-ed by the settings storage load/reset and read when the tool changes, never document data',
+  ],
+  'src/tools/smudgeV2.ts unsettled': [
+    'app-global',
+    'private Smudge canvases whose reset did not take, retried until given back (PEWORK-2188); a device resource, not session data',
   ],
   'src/tools/text.ts canvasCapsMode': ['app-global', 'a WeakMap keyed by canvas context identity, not by session'],
   'src/tools/text.ts nativeSmallCapsCache': [
