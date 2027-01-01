@@ -209,15 +209,25 @@ export const useApp = (): UseAppType => {
     // The same while the releases of an accepted transition run: the Store refuses the replacement (PEWORK-1664).
     if (isReleasingBackings?.()) return;
     assertWithinDocumentPixelBudget(params.size, 'Document');
-    overtakeDocumentImports();
-    handleImageCreate(params.size);
-    if (options.hasUnsavedChanges === false || resolution !== undefined) {
-      createBlankLayer({ ...params }, true, undefined, {
-        ...(options.hasUnsavedChanges === false ? { hasUnsavedChanges: false } : {}),
-        ...(resolution !== undefined ? { resolution } : {}),
-      });
-    } else {
-      createBlankLayer({ ...params }, true);
+    // The canvas is resized and imports are overtaken only for a document the Store accepted: a refused New leaves the one on
+    // screen as it is and reports nothing (PEWORK-1660). A fault after acceptance is raised, and the accepted document still gets
+    // its canvas.
+    const replaced = live.documentId;
+    try {
+      if (options.hasUnsavedChanges === false || resolution !== undefined) {
+        createBlankLayer({ ...params }, true, undefined, {
+          ...(options.hasUnsavedChanges === false ? { hasUnsavedChanges: false } : {}),
+          ...(resolution !== undefined ? { resolution } : {}),
+        });
+      } else {
+        createBlankLayer({ ...params }, true);
+      }
+    } finally {
+      const accepted = getCurrentState();
+      if (accepted.documentId !== replaced) {
+        overtakeDocumentImports();
+        handleImageCreate(accepted.totalSize);
+      }
     }
   }
 
