@@ -22,6 +22,7 @@ import { documentToCanvasOffset, getWorkspaceCanvas } from './helpers/canvas-hel
 import { setForegroundColor } from './helpers/color-helpers';
 import { getRedoButton, getUndoButton, oldestOf } from './helpers/history-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
+import { standInSecondPhotoAdmission } from './helpers/second-photo-admission-stand-in';
 
 // This route supplies B's incoming charge only. Production A+B accounting
 // and decoder qualification belong to the real-admission journeys.
@@ -263,9 +264,7 @@ async function pan(page: Page, x: number, y: number): Promise<void> {
 test.describe('editing two photos', () => {
   test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
   test.beforeEach(async ({ page }) => {
-    await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
-      route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
-    );
+    await standInSecondPhotoAdmission(page, ADMISSION);
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
     await page.evaluate(async (bytes) => {

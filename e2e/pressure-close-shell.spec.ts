@@ -7,6 +7,7 @@ import { setForegroundColor } from './helpers/color-helpers';
 import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
 import { clickToolButton, openToolFlyoutViaRightClick, selectFromFlyout } from './helpers/toolbar-helpers';
+import { standInSecondPhotoAdmission } from './helpers/second-photo-admission-stand-in';
 
 /**
  * PEWORK-581: the way through the memory limit as a user takes it. The active photo's neighbour cannot be admitted, so the
@@ -217,9 +218,7 @@ const layerNames = (page: Page) => page.getByTestId('layers-list').getByTestId('
 
 /** The editor on a test ledger of `budget` bytes, with the first photo open and settled. */
 async function openFirst(page: Page, testInfo: TestInfo, budget: number, firstName = 'first.png') {
-  await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
-    route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
-  );
+  await standInSecondPhotoAdmission(page, ADMISSION);
   await page.goto('/');
   await expect(getWorkspaceCanvas(page)).toBeVisible();
   await page.evaluate(async (bytes) => {

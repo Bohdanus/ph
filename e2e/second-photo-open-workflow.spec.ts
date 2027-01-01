@@ -14,6 +14,7 @@ import {
   type ExportFormat,
 } from './export/helpers';
 import { clickToolButton } from './helpers/toolbar-helpers';
+import { standInSecondPhotoAdmission } from './helpers/second-photo-admission-stand-in';
 
 type TestWindow = Window & {
   __neighborMemory?: { fail(): void };
@@ -305,9 +306,7 @@ test.describe('real editor second-photo opening and closing', () => {
   test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
 
   test.beforeEach(async ({ page }) => {
-    await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
-      route.fulfill({ status: 200, contentType: 'text/javascript', body: TEST_ADMISSION_MODULE })
-    );
+    await standInSecondPhotoAdmission(page, TEST_ADMISSION_MODULE);
     await page.goto('/?secondPhotoTest=enabled');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
     await setTestWorkspaceLedger(page, TEST_OPEN_LEDGER_BUDGET_BYTES);

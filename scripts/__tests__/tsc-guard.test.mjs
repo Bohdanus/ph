@@ -598,7 +598,9 @@ describe('the tsc guard installer in a checkout that borrows its bin directory (
 
   /** An owner with npm's plain launcher, and a borrower of either the whole `node_modules` or only `.bin`. */
   function borrowedPair(shape) {
-    const root = realpathSync(mkdtempSync(join(tmpdir(), 'tsc-guard-borrow-')));
+    // `.native` expands a Windows 8.3 temporary directory (RUNNER~1): a human profile's hooks path is compared as text
+    // with the one built from Git's long spelling.
+    const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'tsc-guard-borrow-')));
     const owner = copyInstaller(root, 'owner');
     const borrower = copyInstaller(root, 'borrower');
     addCompiler(owner);
