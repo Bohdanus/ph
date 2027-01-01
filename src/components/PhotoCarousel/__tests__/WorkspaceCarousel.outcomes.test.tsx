@@ -5,6 +5,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { describe, expect, it } from 'vitest';
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
+import { cancelPrivateWorkspaceOperations } from '../../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../../../contexts/store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../contexts/store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  return observeWorkspaceFactory(actual);
+});
 import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
@@ -69,7 +75,7 @@ describe('workspace carousel: outcomes that are not errors', () => {
   it('a close request cancelled by owner cleanup before it settled is silent and closes nothing', async () => {
     await openTwo();
     fireEvent.click(screen.getByRole('button', { name: 'Close a' }));
-    handle.owner!.cancelPendingOperations();
+    cancelPrivateWorkspaceOperations(handle.owner!);
     await new Promise<void>((resolve) => {
       setTimeout(resolve, 0);
     });

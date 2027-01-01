@@ -237,7 +237,7 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
     const baseline = await settledSnapshot(audit, 'the empty document');
     Object.assign(report, { chrome: browser.version(), platform: `${process.platform} ${process.arch}`, baseline });
     expect(baseline.historyRows, 'the new document opens with one history row').toBe(1);
-    expect(baseline.currentFromTop).toBe(0);
+    expect(baseline.currentFromNewest).toBe(0);
     expect(baseline.liveHtmlCanvas, 'every live canvas of the empty document is in the document').toBe(
       baseline.domCanvases
     );
@@ -360,7 +360,7 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
     expect(rewound.domCanvases, 'canvas elements after undoing every layer').toBe(baseline.domCanvases);
     expect(rewound.liveHtmlCanvas, 'no detached canvas after undoing every layer').toBe(baseline.domCanvases);
     expect(rewound.historyRows, 'undone states stay in the panel').toBe(163);
-    expect(rewound.currentFromTop, 'the marker is on the opening state, the last row').toBe(162);
+    expect(rewound.currentFromNewest, 'the marker is on the opening state, the first row').toBe(162);
     const rewoundRaster = await expectRaster(page, [], 'rewound to the opening state');
     expect(rewoundRaster.inkPixels, 'no ink anywhere').toBe(0);
 
@@ -374,7 +374,7 @@ test.describe('200-stroke undo/redo leak audit on a 4 MP document (PEWORK-213)',
     expect(restored.domCanvases).toBe(baseline.domCanvases + 160);
     expect(restored.liveHtmlCanvas).toBe(restored.domCanvases);
     expect(restored.historyRows).toBe(163);
-    expect(restored.currentFromTop).toBe(end.currentFromTop);
+    expect(restored.currentFromNewest).toBe(end.currentFromNewest);
     const restoredRaster = await expectRaster(page, end.visible, 'replayed to the newest state');
     expect(restoredRaster.inkPixels, 'ink: 160 strokes, each at least 160 x 2 px').toBeGreaterThanOrEqual(
       160 * 160 * 2

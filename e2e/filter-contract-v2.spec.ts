@@ -121,6 +121,62 @@ test.describe('Filter contract v2 in the browser', () => {
       const coverage = createSelectionAlphaMask(selection, size, selection);
       const blurredSelected = run({ toolName: 'filter', stack: boxV2, selection });
 
+      // PEWORK-2069: a feathered selection over a half-transparent layer. The processor blends into its own readback;
+      // the expectation blends the same readback with the unchanged pure function, through the same canvas round trip.
+      const soft = original.slice();
+      for (let i = 3; i < soft.length; i += 4) soft[i] = [0, 1, 40, 128, 254, 255][next() % 6]!;
+      const softSource = new OffscreenCanvas(width, height);
+      softSource.getContext('2d')!.putImageData(new ImageData(soft, width, height), 0, 0);
+      const softBitmap = await createImageBitmap(softSource);
+      const readBack = (draw: (context: OffscreenCanvasRenderingContext2D) => void) => {
+        const context = new OffscreenCanvas(width, height).getContext('2d')!;
+        draw(context);
+        return context.getImageData(0, 0, width, height).data;
+      };
+      const p0 = readBack((context) => context.drawImage(softBitmap, 0, 0, width, height));
+      const feathered = { points: [], rasterMask, featherRadius: 1.5, antiAlias: false };
+      const soften = createSelectionAlphaMask(feathered, size, feathered)!;
+      const gaussianStep = { id: 'g', type: 'blur.gaussian', algo: 1, enabled: true, params: { radius: 1 } };
+      // PEWORK-2070: a small mask at a fractional position, so the processor blends a rectangle inside the raster only.
+      const patch = new Uint8Array([1, 1, 0, 1]);
+      const small = {
+        points: [],
+        rasterMask: {
+          ...encodeRasterSelectionMask(patch, 2, 2, { x: 0, y: 0, width: 2, height: 2 })!,
+          x: 3.4,
+          y: 2.6,
+        },
+        featherRadius: 0.75,
+        antiAlias: true,
+      };
+      const softCases = [
+        { label: 'one CPU step', stack: boxV2, full: boxBlur({ width, height, data: p0.slice() }, 2).data },
+        {
+          label: 'a small selection inside the raster',
+          stack: boxV2,
+          full: boxBlur({ width, height, data: p0.slice() }, 2).data,
+          ownSelection: small,
+        },
+        {
+          label: 'a GPU step then a CPU step',
+          stack: { ...boxV2, filters: [gaussianStep, ...boxV2.filters] },
+          full: boxBlur({ width, height, data: gaussianBlurRgba8(p0.slice(), width, height, 1) }, 2).data,
+        },
+      ].map(({ label, stack, full, ownSelection = feathered }) => {
+        const [canvas] = filter({ bitmap: softBitmap, size })({
+          toolName: 'filter',
+          stack,
+          selection: ownSelection,
+        } as unknown as Args);
+        const actual = (canvas as OffscreenCanvas).getContext('2d')!.getImageData(0, 0, width, height).data;
+        const alpha = ownSelection === feathered ? soften : createSelectionAlphaMask(ownSelection, size, ownSelection);
+        const blended = contract.replaceByCoverage(p0.slice(), full, alpha);
+        const expected = readBack((context) =>
+          context.putImageData(new ImageData(blended.slice(), width, height), 0, 0)
+        );
+        return { label, actual: [...actual], expected: [...expected], untouched: [...p0] };
+      });
+
       const refusals = [
         ['unknown version', { version: 3, filters: [] }],
         ['unknown type', { ...invertV2, filters: [{ ...invertV2.filters[0], type: 'blur.motion' }] }],
@@ -167,6 +223,8 @@ test.describe('Filter contract v2 in the browser', () => {
         blurredSelected: blurredSelected.pixels,
         refusals,
         fixtures,
+        softCases,
+        softCoverage: [...soften],
       };
     });
 
@@ -205,6 +263,15 @@ test.describe('Filter contract v2 in the browser', () => {
       }
     }
     expect(selectedPixels).toBe(15);
+
+    expect(
+      result.softCoverage.some((value) => value > 0 && value < 255),
+      'the feather gave partial coverage'
+    ).toBe(true);
+    for (const { label, actual, expected, untouched } of result.softCases) {
+      expect(actual, `${label}: every channel of the feathered blend`).toEqual(expected);
+      expect(actual, `${label}: the filter changed something`).not.toEqual(untouched);
+    }
 
     // Strict: each refusal is a FilterContractError, never pixels returned as success.
     expect(result.refusals).toEqual([

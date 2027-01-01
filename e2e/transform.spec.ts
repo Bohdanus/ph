@@ -520,6 +520,46 @@ test.describe('Transform tool', () => {
     expect(committedBottom!.width / bottomBefore!.width, 'the commit must not drop the taper').toBeLessThan(0.5);
   });
 
+  test('the options bar holds still at desktop widths, so a slider follows the pointer', async ({ page }) => {
+    await page.goto('/');
+    await openTransformTool(page);
+    const slider = page.locator('#rotate-slider');
+    const more = page.getByRole('button', { name: 'More options' });
+
+    // More is decided by adding up the width of each control on the bar. A control that grows is counted at the spare
+    // room it was given, which changes when More takes room itself, so the two answers can undo each other every frame.
+    const grown = await page
+      .locator('[data-bar-row]')
+      .evaluate((row) => Array.from(row.children).filter((child) => getComputedStyle(child).flexGrow !== '0').length);
+    expect(grown, 'no control on the bar grows into the spare room').toBe(0);
+
+    for (const width of [1280, 1920, 1600]) {
+      await page.setViewportSize({ width, height: 1200 });
+      const layouts = await slider.evaluate(async (input) => {
+        const seen = new Set<string>();
+        for (let frame = 0; frame < 20; frame += 1) {
+          await new Promise<void>((resolve) => {
+            requestAnimationFrame(() => {
+              resolve();
+            });
+          });
+          const box = input.getBoundingClientRect();
+          seen.add(`${box.x} ${box.y} ${box.width}`);
+        }
+        return [...seen];
+      });
+      expect(layouts, `the slider stays in one place at ${width}px`).toHaveLength(1);
+    }
+
+    await expect(more).toHaveCount(0);
+    const box = (await slider.boundingBox())!;
+    await page.mouse.move(box.x + box.width * 0.5, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.7, box.y + box.height / 2, { steps: 4 });
+    await expect(slider).not.toHaveValue('0');
+    await page.mouse.up();
+  });
+
   test('a slider drag lands as one history entry when the pointer is released', async ({ page }, testInfo) => {
     // The behaviour the whole commit model rests on, and the one this spec file could not
     // express before: a drag PREVIEWS while it is in motion and COMMITS on release, with

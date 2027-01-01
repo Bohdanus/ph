@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useSelectionClipboard } from '../../../contexts/useSelectionClipboard.ts';
 import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
@@ -61,9 +62,10 @@ const MagicWand: React.FC<{}> = () => {
         htmlFor="magic-wand-tolerance"
         className="flex min-w-32 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
       >
-        Tolerance <span className="font-bold text-gray-900 dark:text-gray-200">{args.tolerance}%</span>
+        Tolerance <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{args.tolerance}%</span>
         <input
           id="magic-wand-tolerance"
+          data-bar-pin
           className={SLIDER_CLASS}
           max="100"
           min="0"
@@ -83,7 +85,7 @@ const MagicWand: React.FC<{}> = () => {
         htmlFor="magic-wand-smoothing"
         className="flex min-w-32 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300"
       >
-        Smooth <span className="font-bold text-gray-900 dark:text-gray-200">{args.smoothing}px</span>
+        Smooth <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{args.smoothing}px</span>
         <input
           id="magic-wand-smoothing"
           className={SLIDER_CLASS}
@@ -118,7 +120,7 @@ const MagicWand: React.FC<{}> = () => {
         ) : (
           <div role="status">Selects matching colors across the image, including disconnected regions.</div>
         )}
-        <div className="mt-1 text-[9px] opacity-75">
+        <div className="mt-1 text-[9px] dark:opacity-75">
           {matchingPixelCount
             ? `${matchingPixelCount.toLocaleString()} matching pixels`
             : 'Increase tolerance for broader regions.'}

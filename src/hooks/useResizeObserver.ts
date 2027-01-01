@@ -16,7 +16,7 @@ export function useResizeObserverRAF(ref: RefObject<HTMLElement | null>, onResiz
     const el = ref.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
 
-    const observer = new ResizeObserver((entries) => {
+    const onEntries: ResizeObserverCallback = (entries) => {
       if (entries.length === 0) return;
 
       // Throttle to 1 per frame
@@ -49,17 +49,21 @@ export function useResizeObserverRAF(ref: RefObject<HTMLElement | null>, onResiz
 
         onResizeRef.current(size);
       });
-    });
+    };
 
     // Both boxes. The size reported below is the border box, and the default content box does not notify when
     // only the border or padding changes (PEWORK-570). The border box alone is not enough either: a border or
     // padding added to a fixed-size element leaves its border box unchanged while the client area that the fit
     // scale is measured from shrinks, so a content-box observation is what notifies that case (the zoom e2e).
-    observer.observe(el, { box: 'border-box' });
-    observer.observe(el, { box: 'content-box' });
+    // A second observation on the same observer replaces the first.
+    const borderObserver = new ResizeObserver(onEntries);
+    const contentObserver = new ResizeObserver(onEntries);
+    borderObserver.observe(el, { box: 'border-box' });
+    contentObserver.observe(el, { box: 'content-box' });
 
     return () => {
-      observer.disconnect();
+      borderObserver.disconnect();
+      contentObserver.disconnect();
       if (frameRef.current != null) {
         cancelAnimationFrame(frameRef.current);
         frameRef.current = null;

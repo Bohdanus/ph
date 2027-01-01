@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Draw from '../Draw.tsx';
+import { installFaultCanvas, releaseAttempts } from '../../../../__tests__/fixtures/canvasFaults.ts';
 import { savedDrawPerPen } from '../../../../tools/settings.ts';
 import type { DrawToolArgs, PenType } from '../../../../tools/draw.ts';
 import { PAINT_FLOW_DEFAULT } from '../../../../util/brush-airbrush.ts';
@@ -178,14 +179,20 @@ function capturePreviewContext() {
   const installed = vi.mocked(HTMLCanvasElement.prototype.getContext).getMockImplementation();
   if (!installed) throw new Error('the global canvas context stub from src/test/setup.ts is missing');
   const contexts: CanvasRenderingContext2D[] = [];
+  // A surface is released right after its draw, so its size is noted as it is drawn.
+  const blitted: number[][] = [];
   const spy = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function getContext(
     this: HTMLCanvasElement
   ) {
     const ctx = installed.call(this, '2d') as CanvasRenderingContext2D;
+    vi.mocked(ctx.drawImage).mockImplementation((source) => {
+      const { width, height } = source as { width: number; height: number };
+      blitted.push([width, height]);
+    });
     contexts.push(ctx);
     return ctx;
   });
-  return { spy, contexts, last: () => contexts[contexts.length - 1] };
+  return { spy, contexts, blitted, last: () => contexts[contexts.length - 1] };
 }
 
 describe('Draw toolbar', () => {
@@ -617,12 +624,15 @@ describe('Draw toolbar', () => {
     it('scales the preview drawing surface by the pointer zoom level', () => {
       render(<Draw />);
 
-      expect(lastPreviewSize()).toEqual({ size: { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT } });
+      expect(lastPreviewSize()).toEqual({ size: { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT }, backingScale: 1 });
 
       pointerScale.value = 2;
       changeSize('6');
 
-      expect(lastPreviewSize()).toEqual({ size: { width: PREVIEW_WIDTH / 2, height: PREVIEW_HEIGHT / 2 } });
+      expect(lastPreviewSize()).toEqual({
+        size: { width: PREVIEW_WIDTH / 2, height: PREVIEW_HEIGHT / 2 },
+        backingScale: 2,
+      });
     });
 
     it('feeds the draw processor the store colour and a three point arc scaled by the zoom', () => {
@@ -662,7 +672,7 @@ describe('Draw toolbar', () => {
     });
 
     it('clears the surface and blits the tool canvas at the fixed preview size', () => {
-      const { spy, last } = capturePreviewContext();
+      const { spy, last, blitted } = capturePreviewContext();
       try {
         render(<Draw />);
 
@@ -670,13 +680,8 @@ describe('Draw toolbar', () => {
         expect(ctx.imageSmoothingEnabled).toBe(true);
         expect(ctx.imageSmoothingQuality).toBe('low');
         expect(ctx.clearRect).toHaveBeenCalledWith(0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
-        expect(ctx.drawImage).toHaveBeenCalledWith(
-          expect.objectContaining({ width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT }),
-          0,
-          0,
-          PREVIEW_WIDTH,
-          PREVIEW_HEIGHT
-        );
+        expect(blitted.at(-1)).toEqual([PREVIEW_WIDTH, PREVIEW_HEIGHT]);
+        expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, PREVIEW_WIDTH, PREVIEW_HEIGHT);
       } finally {
         spy.mockRestore();
       }
@@ -893,7 +898,7 @@ describe('Draw additional coverage', () => {
 
   describe('High DPI preview rendering', () => {
     it('scales the preview backing store and blit size by devicePixelRatio', () => {
-      const { spy, last } = capturePreviewContext();
+      const { spy, last, blitted } = capturePreviewContext();
       try {
         devicePixelRatio.value = 2;
         render(<Draw />);
@@ -904,14 +909,10 @@ describe('Draw additional coverage', () => {
         expect(canvas.height).toBe(PREVIEW_HEIGHT * 2);
         expect(lastPreviewSize()).toEqual({
           size: { width: PREVIEW_WIDTH * 2, height: PREVIEW_HEIGHT * 2 },
+          backingScale: 1,
         });
-        expect(ctx.drawImage).toHaveBeenCalledWith(
-          expect.objectContaining({ width: PREVIEW_WIDTH * 2, height: PREVIEW_HEIGHT * 2 }),
-          0,
-          0,
-          PREVIEW_WIDTH * 2,
-          PREVIEW_HEIGHT * 2
-        );
+        expect(blitted.at(-1)).toEqual([PREVIEW_WIDTH * 2, PREVIEW_HEIGHT * 2]);
+        expect(ctx.drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, PREVIEW_WIDTH * 2, PREVIEW_HEIGHT * 2);
       } finally {
         spy.mockRestore();
       }
@@ -992,5 +993,21 @@ describe('Draw additional coverage', () => {
       // Size slider should still be focused
       expect(container.querySelector('#size-slider')).toHaveFocus();
     });
+  });
+});
+
+describe('the surface the Draw bar draws its thumbnail from', () => {
+  beforeEach(() => {
+    resetState();
+    resetToolArgs();
+    pointerScale.value = 1;
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('is given back once per side after each drawing', () => {
+    const made = installFaultCanvas();
+    render(<Draw />).unmount();
+    expect(made.length).toBeGreaterThan(0);
+    expect(made.map((canvas) => releaseAttempts(canvas))).toEqual(made.map(() => ({ width: 1, height: 1 })));
   });
 });

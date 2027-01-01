@@ -87,4 +87,41 @@ describe('applyApprovedReplacement', () => {
     expect(yes.renew).toHaveBeenCalledTimes(1);
     expect(apply).not.toHaveBeenCalled();
   });
+
+  describe("the caller's own authority to go on (PEWORK-1672)", () => {
+    it('applies as before while the caller is live', async () => {
+      const yes = approval({ current: [true], renew: [] });
+      const apply = vi.fn();
+
+      await expect(applyApprovedReplacement(yes, 4, apply, () => true)).resolves.toBe(true);
+
+      expect(apply).toHaveBeenCalledTimes(1);
+    });
+
+    it('applies nothing, and reads and asks nothing of the approval, when the caller is already gone', async () => {
+      const yes = approval({ current: [true], renew: [] });
+      const apply = vi.fn();
+
+      await expect(applyApprovedReplacement(yes, 4, apply, () => false)).resolves.toBe(false);
+
+      expect(apply).not.toHaveBeenCalled();
+      expect(yes.isCurrent).not.toHaveBeenCalled();
+      expect(yes.renew).not.toHaveBeenCalled();
+    });
+
+    it('drops a caller that was retired while the second question was up, even though the answer was yes', async () => {
+      const yes = approval({ current: [false, true], renew: [true] });
+      let live = true;
+      yes.renew.mockImplementation(async () => {
+        live = false;
+        return true;
+      });
+      const apply = vi.fn();
+
+      await expect(applyApprovedReplacement(yes, 4, apply, () => live)).resolves.toBe(false);
+
+      expect(yes.renew).toHaveBeenCalledTimes(1);
+      expect(apply).not.toHaveBeenCalled();
+    });
+  });
 });

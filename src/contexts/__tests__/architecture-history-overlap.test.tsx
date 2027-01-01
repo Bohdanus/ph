@@ -49,7 +49,7 @@
  *   - The downstream consumers: Save is in `save-dialog-pending-history.test.tsx`, autosave in
  *     `AutoSaveContext.real-store-navigation.test.tsx`. Here only the pending flag they read is asserted.
  */
-import { act, render } from '@testing-library/react';
+import { act, cleanup, render } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -294,8 +294,15 @@ describe('which presentation path this file is on', () => {
     });
     expect(statuses).toEqual(['durable']);
     statuses.length = 0;
-    await overlappingUndos(p, 'ok'); // Undo #1 is superseded before it paints, #2 paints
-    expect([...statuses].sort()).toEqual(['durable', 'stale']);
+    // One composition holds the page at a time: #2 is refused one while #1 composes, and #1 is superseded. Neither
+    // publishes, and #2 paints the Store's own layers.
+    await overlappingUndos(p, 'ok');
+    expect(statuses).toEqual(['stale', 'stale']);
+    statuses.length = 0;
+    await act(async () => {
+      await p().a.redo(); // the page was given back
+    });
+    expect(statuses).toEqual(['durable']);
   });
 });
 
@@ -1358,4 +1365,396 @@ describe('cleanup after an accepted paint cannot undo the accepted result', () =
       expect(view(p)).toEqual([2, 2, 0.8]);
     }
   );
+});
+
+/**
+ * Added after an independent review of PEWORK-297 (a read-only subagent reviewer, directed by claude-paid-ship). Terminal
+ * state after an accepted paint, the early-failure restore guards, the stale-publish branch, and a toggled navigation's own
+ * rows. Mutants of the production lines these pin, each of which survived every test before: the finalizer's answer after an
+ * accepted paint, no cancel when the finalizer says false, the anchor entries taken from the wrong list, the post-draw fence
+ * reduced to one of its two checks, and the three guards of the early-failure restore (store unchanged, attempt current,
+ * anchor identity). The five fence and guard tests defend against re-entrancy that no shipped caller produces, so they are
+ * defence in depth, not user scenarios.
+ */
+describe('PEWORK-297 review additions: terminal state after an accepted paint', () => {
+  it('the finalizer throws after an accepted paint: the attempt is cancelled, nothing stays pending, the anchor is gone', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    observeFinalize({
+      finalizeHistoryReplayPresentation: () => {
+        throw new Error('finalize failed');
+      },
+    });
+    const p = mount();
+    draw('ok');
+    await act(async () => {
+      await p().a.undo();
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(pending(p)).toBe(false); // the existing test of this name stops at the anchor, which is already null by then
+    expect(anchorOf(p)).toBeNull();
+  });
+
+  it('the finalizer answers false after an accepted paint: the attempt is cancelled, nothing stays pending', async () => {
+    observeFinalize({ finalizeHistoryReplayPresentation: () => false });
+    const p = mount();
+    draw('ok');
+    await act(async () => {
+      await p().a.undo();
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+});
+
+describe('PEWORK-297 review additions: the fence after the newer navigation draws', () => {
+  it('an edit committed from inside the draw is kept: the refused navigation does not roll back over it', async () => {
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let edited = false;
+    vi.spyOn(renderer, 'drawLayersToCanvas').mockImplementation(() => {
+      if (!edited) {
+        edited = true;
+        const { layers } = p().store.getCurrentState();
+        p().dispatch({
+          type: 'COMMIT_DOCUMENT_EDIT',
+          payload: {
+            updates: { layers: { L: { ...layers.L, opacity: 0.4 } } },
+            historyItem: { id: 'E', layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.4 } },
+          },
+        } as never);
+      }
+      return false; // refused
+    });
+    await act(async () => {
+      await p().a.undo();
+    });
+    const after = p().store.getCurrentState();
+    expect(after.history.map((h) => h.id)).toEqual(['OD', 'AD', 'BD', 'E']);
+    expect([after.historyIndex, after.layers.L.opacity]).toEqual([3, 0.4]);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+
+  it('an attempt superseded inside its own draw is not rolled back by its refusal', async () => {
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let superseded = false;
+    vi.spyOn(renderer, 'drawLayersToCanvas').mockImplementation(() => {
+      if (!superseded) {
+        superseded = true;
+        const { documentId, documentRevision } = p().store.getCurrentState();
+        p().store.beginHistoryReplayPresentation(documentId, documentRevision); // a newer attempt, the timeline untouched
+      }
+      return false; // refused
+    });
+    await act(async () => {
+      await p().a.undo();
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]); // B stays: the newer attempt owns the outcome
+    expect(pending(p)).toBe(true); // and it was not ended by the superseded one
+  });
+});
+
+describe('PEWORK-297 review additions: a replay that fails before it dispatches, while the store or the attempt moved under it', () => {
+  /** B parked, then a newer Undo whose replay runs `disturb` and throws. Returns what the store holds right after. */
+  async function failingReplay(disturb: (p: Probe) => void) {
+    const held = holdPublishes(1);
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const spy = draw('ok');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo(); // B, parked; the anchor names C
+    });
+    vi.spyOn(historyReplayModule, 'replayHistory').mockImplementation(() => {
+      disturb(p);
+      throw new Error('injected allocation rejection');
+    });
+    await act(async () => {
+      await p().b.undo(); // fails before it dispatches
+    });
+    return { p, held, spy, first };
+  }
+
+  it('a replay that fails after an edit landed: the edit is kept and the anchor is not applied over it', async () => {
+    const { p, held, spy, first } = await failingReplay((probe) => {
+      const { layers } = probe().store.getCurrentState();
+      probe().dispatch({
+        type: 'COMMIT_DOCUMENT_EDIT',
+        payload: {
+          updates: { layers: { L: { ...layers.L, opacity: 0.4 } } },
+          historyItem: { id: 'E', layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.4 } },
+        },
+      } as never);
+    });
+    const after = p().store.getCurrentState();
+    expect(after.history.map((h) => h.id)).toEqual(['OD', 'AD', 'BD', 'E']);
+    expect([after.historyIndex, after.layers.L.opacity]).toEqual([3, 0.4]);
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    const settled = p().store.getCurrentState();
+    expect(settled.history.map((h) => h.id)).toEqual(['OD', 'AD', 'BD', 'E']);
+    expect(settled.layers.L.opacity).toBe(0.4);
+    expect(spy).not.toHaveBeenCalled(); // the late B painted nothing
+    expect(pending(p)).toBe(false);
+  });
+
+  it('a replay that fails after another attempt began: nothing is restored over the newer attempt', async () => {
+    const { p } = await failingReplay((probe) => {
+      const { documentId, documentRevision } = probe().store.getCurrentState();
+      probe().store.beginHistoryReplayPresentation(documentId, documentRevision);
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]); // still B, not the anchor's C
+    expect(pending(p)).toBe(true);
+  });
+
+  it('a replay that fails after the anchor was replaced: nothing is restored from the old anchor', async () => {
+    const { p } = await failingReplay((probe) => {
+      const anchor = probe().store.replayAnchor!.current!;
+      probe().store.replayAnchor!.current = { ...anchor }; // another owner re-recorded the anchor
+    });
+    expect(view(p)).toEqual([2, 2, 0.8]);
+    expect(pending(p)).toBe(true);
+  });
+});
+
+describe('PEWORK-297 review additions: other public navigations over a parked Undo', () => {
+  const parkedUndo = async (parks = 1) => {
+    const held = holdPublishes(parks); // the Undo is parked; with 2, the next navigation is parked as well
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const accepted = logicalState(p);
+    draw('false');
+    const runs: Promise<void>[] = [];
+    await act(async () => {
+      runs.push(p().a.undo()); // B, parked
+    });
+    return { p, held, accepted, runs };
+  };
+
+  it('toggleDisabled over a parked Undo, refused: C is restored', async () => {
+    const { p, held, accepted, runs } = await parkedUndo();
+    await act(async () => {
+      await p().b.toggleDisabled('AD');
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    await act(async () => {
+      held[0].release();
+      await Promise.all(runs);
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    expect(pending(p)).toBe(false);
+  });
+
+  it('a History-panel jump (by row id) over a parked Undo, refused: C is restored', async () => {
+    const { p, held, accepted, runs } = await parkedUndo();
+    const { documentId, documentRevision } = p().store.getCurrentState();
+    await act(async () => {
+      await p().b.resetHistoryTo({ historyId: 'OD', documentId, documentRevision });
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    await act(async () => {
+      held[0].release();
+      await Promise.all(runs);
+    });
+    expect(logicalState(p)).toEqual(accepted);
+  });
+
+  it('a Redo over a parked Undo, refused: C is restored', async () => {
+    const { p, held, accepted, runs } = await parkedUndo();
+    await act(async () => {
+      await p().b.redo();
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    await act(async () => {
+      held[0].release();
+      await Promise.all(runs);
+    });
+    expect(logicalState(p)).toEqual(accepted);
+  });
+
+  it('a toggled navigation records its own rows: a third Undo that is refused still rolls back to C', async () => {
+    const { p, held, accepted, runs } = await parkedUndo(2);
+    await act(async () => {
+      runs.push(p().b.toggleDisabled('AD')); // replays other rows than the ones the anchor first recorded
+    });
+    expect(held).toHaveLength(2);
+    await act(async () => {
+      await p().c.undo(); // refused
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    await act(async () => {
+      held[0].release();
+      held[1].release();
+      await Promise.all(runs);
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+});
+
+describe('PEWORK-297 review additions: a thrown draw while an older navigation is parked', () => {
+  it('B parked before paint, A throws in its draw, then B completes late: the store stays at C and B paints nothing', async () => {
+    const held = holdPublishes(1);
+    const p = mount();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const accepted = logicalState(p);
+    const spy = draw('throw');
+    let first!: Promise<void>;
+    await act(async () => {
+      first = p().a.undo(); // B, parked
+      await p().b.undo(); // A, its draw throws, rolled back
+    });
+    expect(held).toHaveLength(1);
+    expect(logicalState(p)).toEqual(accepted);
+    await act(async () => {
+      held[0].release();
+      await first;
+    });
+    expect(logicalState(p)).toEqual(accepted);
+    expect(spy).toHaveBeenCalledTimes(1); // only A ever reached the canvas
+    expect(pending(p)).toBe(false);
+    expect(anchorOf(p)).toBeNull();
+  });
+});
+
+/**
+ * Every interleaving of n parked navigations (n = 2 with every Undo/Redo mix, n = 3 Undo only) times every draw outcome
+ * (accepted, refused, thrown), checked after EVERY event against a four-line model:
+ *   - a navigation moves the store cursor to its target at once and becomes the newest attempt;
+ *   - when the newest attempt resumes: an accepted draw makes its target the accepted state; a refused or thrown draw puts the
+ *     store back on the accepted state; either way nothing stays pending;
+ *   - when an older attempt resumes it changes nothing and draws nothing.
+ * The reviewer ran the same model over 5419 schedules (n = 3 with Undo/Redo mixes, and n = 4): no mismatch at the reviewed
+ * commit. This smaller set keeps the run short. On its own it fails when the anchor is never reused, never recorded, when the
+ * fence after the publish is removed, when no finalize follows a rollback, or when the finalizer keeps the anchor.
+ */
+type SweepEvent = { t: 'B' | 'R'; k: number };
+function sweepInterleavings(n: number): SweepEvent[][] {
+  const out: SweepEvent[][] = [];
+  const rec = (begun: number, released: boolean[], acc: SweepEvent[]) => {
+    if (acc.length === 2 * n) {
+      out.push(acc);
+      return;
+    }
+    if (begun < n) rec(begun + 1, released, [...acc, { t: 'B', k: begun }]);
+    for (let k = 0; k < begun; k++) {
+      if (!released[k]) {
+        const next = released.slice();
+        next[k] = true;
+        rec(begun, next, [...acc, { t: 'R', k }]);
+      }
+    }
+  };
+  rec(0, [], []);
+  return out;
+}
+
+const sweepOpacity = (cursor: number) => (cursor === 0 ? 1 : 1 - cursor / 10);
+
+type SweepStep = { cursor: number; pending: boolean; draws: number };
+
+/** The model: what the store cursor, the pending flag and the number of draws must be after each event. */
+function sweepModel(ops: string[], events: SweepEvent[], outcomes: string[]): SweepStep[] | null {
+  let cursor = 3;
+  let accepted = 3;
+  let newest: number | null = null;
+  let draws = 0;
+  const targets: number[] = [];
+  const steps: SweepStep[] = [];
+  for (const event of events) {
+    if (event.t === 'B') {
+      const target = ops[event.k] === 'undo' ? cursor - 1 : cursor + 1;
+      if (target < 0 || target > 3) return null; // no navigation would start: not a schedule
+      targets[event.k] = target;
+      cursor = target;
+      newest = event.k;
+    } else if (newest === event.k) {
+      draws += 1;
+      if (outcomes[event.k] === 'ok') cursor = accepted = targets[event.k];
+      else cursor = accepted;
+      newest = null;
+    }
+    steps.push({ cursor, pending: newest !== null, draws });
+  }
+  return steps;
+}
+
+async function sweepRun(ops: string[], events: SweepEvent[], outcomes: string[]) {
+  const held = holdPublishes(ops.length);
+  const p = mount();
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  let resuming = -1;
+  let draws = 0;
+  vi.spyOn(renderer, 'drawLayersToCanvas').mockImplementation(() => {
+    draws += 1;
+    if (outcomes[resuming] === 'throw') throw new Error('forced draw failure');
+    return outcomes[resuming] === 'ok';
+  });
+  const runs: Promise<void>[] = [];
+  const seen: SweepStep[] = [];
+  const opacityMismatches: number[] = [];
+  for (const event of events) {
+    if (event.t === 'B') {
+      await act(async () => {
+        const consumer = (['a', 'b', 'c'] as const)[event.k];
+        runs[event.k] = ops[event.k] === 'undo' ? p()[consumer].undo() : p()[consumer].redo();
+      });
+    } else {
+      resuming = event.k;
+      await act(async () => {
+        held[event.k].release();
+        await runs[event.k];
+      });
+    }
+    const state = p().store.getCurrentState();
+    if (Math.abs(state.layers.L.opacity - sweepOpacity(state.historyIndex)) > 1e-9) opacityMismatches.push(seen.length);
+    seen.push({ cursor: state.historyIndex, pending: pending(p), draws });
+  }
+  const anchorLeft = anchorOf(p) !== null;
+  cleanup();
+  vi.restoreAllMocks();
+  return { seen, anchorLeft, opacityMismatches };
+}
+
+describe('PEWORK-297 review additions: parked navigations against a model', () => {
+  const combos = (n: number, set: string[]) => {
+    let acc: string[][] = [[]];
+    for (let i = 0; i < n; i++) acc = acc.flatMap((prefix) => set.map((value) => [...prefix, value]));
+    return acc;
+  };
+  const cases = [...combos(2, ['undo', 'redo']).map((ops) => ({ ops, n: 2 })), { ops: ['undo', 'undo', 'undo'], n: 3 }];
+
+  it("after every event the cursor, the pending flag and the draw count are the model's, and no anchor is left", async () => {
+    const mismatches: string[] = [];
+    let schedules = 0;
+    for (const { ops, n } of cases) {
+      for (const events of sweepInterleavings(n)) {
+        for (const outcomes of combos(n, ['ok', 'false', 'throw'])) {
+          const expected = sweepModel(ops, events, outcomes);
+          if (!expected) continue;
+          schedules += 1;
+          const label = `${ops.join('/')} | ${events.map((e) => `${e.t}${e.k}`).join(' ')} | ${outcomes.join('/')}`;
+          const { seen, anchorLeft, opacityMismatches } = await sweepRun(ops, events, outcomes);
+          const bad = seen.findIndex(
+            (step, i) =>
+              step.cursor !== expected[i].cursor ||
+              step.pending !== expected[i].pending ||
+              step.draws !== expected[i].draws
+          );
+          if (bad >= 0)
+            mismatches.push(`${label} @${bad}: want ${JSON.stringify(expected[bad])} got ${JSON.stringify(seen[bad])}`);
+          if (opacityMismatches.length)
+            mismatches.push(`${label}: layer opacity does not match the cursor @${opacityMismatches[0]}`);
+          if (anchorLeft) mismatches.push(`${label}: anchor left over`);
+        }
+      }
+    }
+    expect(schedules).toBeGreaterThan(400);
+    expect(mismatches).toEqual([]);
+  }, 120_000);
 });

@@ -1,8 +1,10 @@
 import React, { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
 import { calculateNewRect, canvasRectToLocal as toLocal, sortRect, sortedRectToPos } from '../../../util/rect.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
+import { refuseWhilePageOperationHeld } from '../../../contexts/foreground-authority.ts';
 import { saveTextToolPreferences } from '../../../util/settings.ts';
 import { canvasToDocumentPos, documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import {
@@ -19,6 +21,7 @@ import { isDocumentGestureOpen } from '../../../hooks/document-gesture.ts';
 import { isTextToolArgs } from '../../../util/typeGuards.ts';
 import FontSelect from './FontSelect.tsx';
 import {
+  TextRasterInitError,
   AUTO_LEADING,
   FONT_SIZE_MAX,
   FONT_SIZE_MIN,
@@ -53,6 +56,7 @@ const Text: React.FC<{}> = () => {
       documentRevision,
       branchRevision,
       historyIndex,
+      getCurrentState,
     },
   ] = useStore();
   const { createLayerFromTool, replaceLayerSource, cancelLayerPreview } = useLayers();
@@ -117,6 +121,13 @@ const Text: React.FC<{}> = () => {
    * the reason this cannot stay a per-handler decision: All Caps and Small Caps change every
    * character's advance, and neither is a field `calculateNewRect` knew about before.
    */
+  /**
+   * A draft is open and a command holds the page (PEWORK-1672, PEMSG-11342): the draft is frozen at what it was when the command was
+   * asked for, so a control that would change it, or discard it, changes nothing, writes no preference for it, and says so. With no
+   * draft open a control only sets what the next draft will start from, and that is not refused.
+   */
+  const draftFrozen = () => editing && refuseWhilePageOperationHeld();
+
   const publishStyle = (
     changes: Partial<typeof toolArgs>,
     {
@@ -124,6 +135,7 @@ const Text: React.FC<{}> = () => {
       transientPreview = false,
     }: { persistPreferences?: boolean; transientPreview?: boolean } = {}
   ) => {
+    if (draftFrozen()) return;
     const baseArgs = getToolArgsForCommit('text') ?? toolArgs;
     const newArgs = { ...baseArgs, ...changes };
     // A cleared fixed leading is removed, not stored as `undefined`: these args are copied into history.
@@ -249,6 +261,7 @@ const Text: React.FC<{}> = () => {
   };
 
   const handleFontFamilyCommit = (fontFamilyValue: string) => {
+    if (draftFrozen()) return;
     saveTextToolPreferences({ fontFamily: fontFamilyValue });
   };
 
@@ -277,17 +290,20 @@ const Text: React.FC<{}> = () => {
    * occupy.
    */
   const handleColorChange = (event: ChangeEvent<HTMLInputElement>) => {
+    if (draftFrozen()) return;
     saveTextToolPreferences({ color: event.target.value });
     onChange({ ...toolArgs, color: event.target.value });
   };
 
   const handleUnderlineToggle = () => {
+    if (draftFrozen()) return;
     const underline = !style.underline;
     saveTextToolPreferences({ underline });
     onChange({ ...toolArgs, underline });
   };
 
   const handleStrikethroughToggle = () => {
+    if (draftFrozen()) return;
     const strikethrough = !style.strikethrough;
     saveTextToolPreferences({ strikethrough });
     onChange({ ...toolArgs, strikethrough });
@@ -314,6 +330,13 @@ const Text: React.FC<{}> = () => {
    * this function was the odd one out rather than the rule being wrong somewhere.
    */
   const applyText = () => {
+    if (refuseWhilePageOperationHeld()) return;
+    const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
+    const refuseApply = () =>
+      reportCommandRefusal(
+        { code: 'commit-refused', message: 'The text could not be committed. Nothing was changed.' },
+        scope
+      );
     const commitArgs = getToolArgsForCommit('text');
     if (!commitArgs || !isTextToolArgs(commitArgs) || !commitArgs.rect || (!commitArgs.text && !canCommitEmptyEdit))
       return;
@@ -347,6 +370,11 @@ const Text: React.FC<{}> = () => {
     const { editingLayerId: _editingLayerId, ...persistedArgs } = commitArgs;
     void _editingLayerId;
     const committedArgs = { ...persistedArgs, placeholderUntouched: false, rect: measuredRect };
+    const finishApply = () => {
+      clearCommandStatus();
+      appliedArgsRef.current = commitArgs;
+      onChange(clearTextDraftArgs(persistedArgs));
+    };
     const editsActiveLayer =
       activeTextLayer !== null &&
       (Boolean(editingLayerId) || (pos.x === activeTextLayer.pos.x && pos.y === activeTextLayer.pos.y));
@@ -358,12 +386,16 @@ const Text: React.FC<{}> = () => {
       // so preserve it with the original position rather than reducing it a second time.
       const replacementRect = canCommitEmptyEdit ? originalRect : toLocal(measuredRect, pos, currentDocumentFrame);
       if (!isValidTextLayerGeometry(replacementRect, pos)) return;
+      const historyBefore = getCurrentState().history;
       const replaced = replaceLayerSource(activeLayer.id, {
         kind: 'tool',
         args: { ...persistedArgs, ...committedArgs, rect: replacementRect },
         pos,
       });
-      if (replaced === null) return;
+      // An unchanged source answers with the Store's own layer (not always the rendered object) and appends nothing; any
+      // other accepted change appends.
+      const unchanged = () => replaced === getCurrentState().layers[activeLayer.id];
+      if (replaced === null || (getCurrentState().history === historyBefore && !unchanged())) return refuseApply();
     } else {
       // The re-entrancy guard is armed AFTER the create, not before it. Armed before, a throw from
       // `createLayerFromTool` left it armed against a `toolArgs` identity nothing has changed, so
@@ -371,14 +403,33 @@ const Text: React.FC<{}> = () => {
       // bricked, and no second attempt could recover it. Arming it after the create keeps the guard
       // doing its real job, which is a repeated invocation of THIS handler within one tick, without
       // letting a failure consume the user's next try.
-      const created = createLayerFromTool({ args: committedArgs });
+      // Acceptance is read from the Store: a late fault can follow an accepted layer (PEWORK-1879), and a dispatch the
+      // Store refused can still hand a layer back (PEWORK-1881).
+      const historyBefore = getCurrentState().history;
+      const accepted = () => getCurrentState().history !== historyBefore;
+      let created: ReturnType<typeof createLayerFromTool>;
+      try {
+        created = createLayerFromTool({ args: committedArgs });
+      } catch (error) {
+        // An accepted layer spends the draft, so a retry cannot add it twice.
+        if (accepted()) finishApply();
+        else {
+          refuseApply();
+          // The expected failure is explained beside the draft, so it goes no further than the console.
+          if (error instanceof TextRasterInitError) {
+            console.warn(error);
+            return;
+          }
+        }
+        // Anything else is thrown on, keeping its diagnostics.
+        throw error;
+      }
       // A refused create (null: stale document, open gesture, stale render snapshot) made no layer. Consuming
       // the draft or arming the guard now would lose the user's text and brick the retry, exactly as a throw
       // did (PEWORK-617), so the draft stays and the next Commit tries again.
-      if (created === null) return;
+      if (created === null || !accepted()) return refuseApply();
     }
-    appliedArgsRef.current = commitArgs;
-    onChange(clearTextDraftArgs(persistedArgs));
+    finishApply();
   };
 
   /** The open draft, or else the active text layer: what Convert to Point / Paragraph Text acts on. */
@@ -391,6 +442,7 @@ const Text: React.FC<{}> = () => {
    * pixels cannot move; the next text edit fits the bounds to the box again.
    */
   const handleConvert = () => {
+    if (refuseWhilePageOperationHeld()) return;
     const scope = commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId });
     const report = (refusal: RasterCommandRefusal) => reportCommandRefusal(refusal, scope);
     const draft = editing ? (getToolArgsForCommit('text') ?? toolArgs) : null;
@@ -438,6 +490,7 @@ const Text: React.FC<{}> = () => {
   };
 
   const clear = () => {
+    if (draftFrozen()) return;
     if (toolArgs.editingLayerId) cancelLayerPreview(toolArgs.editingLayerId);
     const { editingLayerId: _editingLayerId, ...persistedArgs } = toolArgs;
     void _editingLayerId;
@@ -477,7 +530,7 @@ const Text: React.FC<{}> = () => {
           >
             Font
           </label>
-          <div className="w-32 flex items-center">
+          <div className="w-32 flex items-center" data-bar-pin>
             <FontSelect
               key={JSON.stringify([
                 documentId,
@@ -513,6 +566,7 @@ const Text: React.FC<{}> = () => {
         </label>
         <input
           id="font-size-input"
+          data-bar-pin
           data-testid="font-size-input"
           type="number"
           min={FONT_SIZE_MIN}
@@ -545,6 +599,13 @@ const Text: React.FC<{}> = () => {
           Line Height
         </label>
         <div className="flex items-center gap-1.5">
+          <span
+            data-testid="line-height-readout"
+            aria-hidden="true"
+            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
+          >
+            {style.leading === undefined ? style.lineHeight.toFixed(1) : '—'}
+          </span>
           <input
             id="line-height-slider"
             data-testid="line-height-slider"
@@ -558,19 +619,12 @@ const Text: React.FC<{}> = () => {
             aria-describedby={style.leading !== undefined ? 'line-height-help' : undefined}
             className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 disabled:cursor-not-allowed disabled:opacity-50 dark:bg-gray-700"
           />
-          <span
-            data-testid="line-height-readout"
-            aria-hidden="true"
-            className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[1.75rem] text-right"
-          >
-            {style.leading === undefined ? style.lineHeight.toFixed(1) : '—'}
-          </span>
           <button
             type="button"
             aria-label={`Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}%)`}
             title={`Set line height to ${AUTO_LEADING} (${Math.round(AUTO_LEADING * 100)}% of type size)`}
             onClick={handleLineHeightPreset}
-            className="text-xs px-1.5 h-7 rounded hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
+            className="text-xs px-1.5 h-7 rounded border border-gray-300 dark:border-gray-600 hover:bg-gray-200 dark:hover:bg-gray-700 text-gray-600 dark:text-gray-300 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2"
           >
             {Math.round(AUTO_LEADING * 100)}%
           </button>
@@ -620,6 +674,13 @@ const Text: React.FC<{}> = () => {
           Tracking
         </label>
         <div className="flex items-center gap-1.5">
+          <span
+            data-testid="tracking-readout"
+            aria-hidden="true"
+            className={`${TOOLBAR_NUMERIC_READOUT_CLASS} text-[11px] font-mono text-gray-900 dark:text-gray-100`}
+          >
+            {style.tracking}
+          </span>
           <input
             id="tracking-slider"
             data-testid="tracking-slider"
@@ -631,13 +692,6 @@ const Text: React.FC<{}> = () => {
             onChange={handleTrackingChange}
             className="h-1.5 w-24 cursor-pointer appearance-none rounded-lg bg-gray-200 dark:bg-gray-700"
           />
-          <span
-            data-testid="tracking-readout"
-            aria-hidden="true"
-            className="text-[11px] font-mono text-gray-900 dark:text-gray-100 min-w-[2rem] text-right"
-          >
-            {style.tracking}
-          </span>
         </div>
       </div>
 
@@ -652,6 +706,7 @@ const Text: React.FC<{}> = () => {
         </label>
         <input
           id="text-color"
+          data-bar-pin
           type="color"
           value={color}
           onChange={handleColorChange}

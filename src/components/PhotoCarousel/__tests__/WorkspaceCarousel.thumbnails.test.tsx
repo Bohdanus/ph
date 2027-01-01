@@ -199,6 +199,7 @@ afterEach(async () => {
   setExportMemoryPolicy(null);
   vi.restoreAllMocks();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 function mount(strict = false) {
@@ -377,6 +378,60 @@ describe('workspace carousel thumbnails', () => {
     expect(urls.size).toBe(2);
   });
 
+  it.each([true, false])('keeps the original paint only if restoration succeeds (%s)', async (restored) => {
+    mount();
+    await open('doc-a', 'red');
+    const canvas = handle.store.canvasRef.current!;
+    const original = paintedDocument(canvas);
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    expect(original?.documentId).toBe('doc-a');
+    const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+    const originalContext = getContext.getMockImplementation()!;
+    getContext.mockImplementation(function (this: HTMLCanvasElement, ...args: Parameters<typeof originalContext>) {
+      const context = originalContext.apply(this, args);
+      if (this !== canvas || !context || !('drawImage' in context)) return context;
+      const drawImage = context.drawImage.bind(context) as (source: object) => void;
+      context.drawImage = ((source: object) => {
+        if (pixels.get(source) === 'blue' || !restored) throw new Error('injected canvas write failure');
+        drawImage(source);
+      }) as typeof context.drawImage;
+      return context;
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect(drawLayersToCanvas(canvas, Object.values(baseLayer('blue')), documentFrameFromSize(SIZE))).toBe(false);
+    expect(paintedDocument(canvas)).toBe(restored ? original : null);
+    if (restored) expect(pixels.get(canvas)).toBe('red');
+  });
+
+  it.each([true, false])(
+    'keeps the original paint only if restoration succeeds when the target loses its context (%s)',
+    async (restored) => {
+      mount();
+      await open('doc-a', 'red');
+      const canvas = handle.store.canvasRef.current!;
+      const original = paintedDocument(canvas);
+      vi.stubGlobal('OffscreenCanvas', undefined);
+      expect(original?.documentId).toBe('doc-a');
+      const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+      const originalContext = getContext.getMockImplementation()!;
+      let missed = 0;
+      getContext.mockImplementation(function (this: HTMLCanvasElement, ...args: Parameters<typeof originalContext>) {
+        // The renderer forgets the mark just before it resizes the target, so an unmarked target is one it has begun to
+        // rewrite. The resize looks the context up first and tolerates its absence; the renderer's own lookup is the second,
+        // and the rollback's is the third, which has to find one if the original paint is to come back.
+        if (this === canvas && paintedDocument(canvas) === null) {
+          const lookup = missed++;
+          if (!restored || lookup === 1) return null;
+        }
+        return originalContext.apply(this, args);
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+      expect(drawLayersToCanvas(canvas, Object.values(baseLayer('blue')), documentFrameFromSize(SIZE))).toBe(false);
+      expect(paintedDocument(canvas)).toBe(restored ? original : null);
+      if (restored) expect(pixels.get(canvas)).toBe('red');
+    }
+  );
+
   it('leaves a canvas unclaimed once another route has painted it', async () => {
     mount();
     await open('doc-a', 'red');
@@ -411,6 +466,27 @@ describe('workspace carousel thumbnails', () => {
     expect(draws.filter((draw) => !draw.endsWith(`> ${SIZE.width}x${SIZE.height}`))).toEqual([]);
     expect(encodes).toBe(encodesBefore);
     expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
+  });
+
+  it('frees the copies it holds when the carousel goes', async () => {
+    const create = document.createElement.bind(document);
+    const made: HTMLCanvasElement[] = [];
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const element = create(tag);
+      if (tag === 'canvas') made.push(element as HTMLCanvasElement);
+      return element;
+    }) as typeof document.createElement);
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await pastDebounce();
+    const held = () => made.filter((canvas) => canvas.width === THUMBNAIL_MAX_EDGE);
+    expect(held()).toHaveLength(2);
+
+    cleanup();
+    await act(async () => {});
+
+    expect(held()).toEqual([]);
   });
 
   it('drops the copy of a photo that is no longer open', () => {
@@ -590,6 +666,31 @@ describe('workspace carousel thumbnails', () => {
     await repaintA();
     await pastDebounce();
     expect(tiles()).toEqual([expected, 'blue 256x128']);
+  });
+
+  it('frees the copy of a photo closed back to one while a second cannot be opened', async () => {
+    vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'false');
+    const create = document.createElement.bind(document);
+    const made: HTMLCanvasElement[] = [];
+    vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
+      const element = create(tag);
+      if (tag === 'canvas') made.push(element as HTMLCanvasElement);
+      return element;
+    }) as typeof document.createElement);
+    const held = () => made.filter((canvas) => canvas.width === THUMBNAIL_MAX_EDGE);
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    await pastDebounce();
+    const [closed] = held();
+    expect(pixels.get(closed!)).toBe('blue');
+
+    await act(async () => {
+      await handle.owner.closePhoto(sessionAt(1), async () => 'discard');
+    });
+    await settle();
+
+    expect([closed!.width, closed!.height]).toEqual([0, 0]);
   });
 
   it('copies and encodes nothing for one photo while a second cannot be opened', async () => {

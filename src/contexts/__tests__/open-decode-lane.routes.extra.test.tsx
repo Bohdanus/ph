@@ -25,6 +25,7 @@ import { useApp } from '../../hooks/useApp.ts';
 import { useLayers } from '../useLayer.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { OPEN_STUCK_AFTER_MS } from '../open-decode-lane.ts';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
@@ -145,18 +146,24 @@ const tree = (
 );
 
 const live = () => probe.store.getCurrentState();
+// While a decode holds the page the Store refuses a write from anyone but the decoding command (PEWORK-1749), so a write this
+// suite makes during one is that command's own admitted write: the scenarios pin what the import does if a change lands anyway.
 const newBlank = (clean = true) =>
   act(() => {
-    probe.app.setBlankImage(
-      { color: '#ff0000', opacity: 1, size: { width: 50, height: 40 }, isBedrock: true },
-      clean ? { hasUnsavedChanges: false } : {}
+    asDecodingOwner(() =>
+      probe.app.setBlankImage(
+        { color: '#ff0000', opacity: 1, size: { width: 50, height: 40 }, isBedrock: true },
+        clean ? { hasUnsavedChanges: false } : {}
+      )
     );
   });
 const editDocument = () =>
   act(() => {
-    probe.layers.createBlankLayer(
-      { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
-      false
+    asDecodingOwner(() =>
+      probe.layers.createBlankLayer(
+        { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
+        false
+      )
     );
   });
 async function mountWithDocument() {
@@ -198,7 +205,7 @@ const notice = () => screen.queryByTestId('file-open-notice')?.textContent ?? ''
 /** What a refused command is told while a named file is being opened; `An image` while a command is still asking. */
 const busyAbout = (holder: string) => `${holder === '' ? 'An image' : `"${holder}"`} is still being opened`;
 const stillOpening = (name: string) =>
-  `"${name}" is still opening. Save your work and reload the page to open another file.`;
+  `"${name}" is still opening, so saving and opening may be blocked. If you have to reload the page, unsaved changes may be lost.`;
 const overtaken = (name: string) => `"${name}" was not opened because the open document changed first`;
 const started = () => decodes.map((decode) => decode.name);
 
@@ -259,18 +266,20 @@ describe('the mobile menu Open goes through the same custody', () => {
     expect(bitmaps.find((bitmap) => bitmap.tag === 'a.png')!.close).not.toHaveBeenCalled();
   });
 
-  it('spends no decode on a file chosen after the document changed, says so, and gives the custody back', async () => {
+  it('refuses a New made while the file is asked (the reservation owns the document), then decodes the file on the same document', async () => {
     await mountWithDocument();
     await mobileOpen();
+    const before = live().documentId;
     newBlank();
-    const made = live().documentId;
+    expect(live().documentId).toBe(before);
     await choose('a.png');
-    expect(started()).toEqual([]);
-    expect(live().documentId).toBe(made);
-    expect(notice()).toContain(overtaken('a.png'));
+    expect(started()).toEqual(['a.png']);
+    expect(notice()).not.toContain(overtaken('a.png'));
+    await decodes[0].finish();
+    expectOpened('a.png');
 
     await drop('b.png');
-    expect(started()).toEqual(['b.png']);
+    expect(started()).toEqual(['a.png', 'b.png']);
   });
 
   it('refuses a second Open while the first is asked, and hands the custody on once its file is published', async () => {
@@ -305,16 +314,16 @@ describe('the empty editor chooser goes through the same custody', () => {
     expect(started()).toEqual(['a.png', 'b.png']);
   });
 
-  it('spends no decode on a file chosen after another document opened, and says so', async () => {
+  it('refuses a document opened while the file is asked (the reservation owns the page), and decodes the file once chosen', async () => {
     render(tree);
     await flush();
     await chooserOpen();
+    const before = live().documentId;
     newBlank();
-    const made = live().documentId;
+    expect(live().documentId).toBe(before);
     await choose('a.png');
-    expect(started()).toEqual([]);
-    expect(live().documentId).toBe(made);
-    expect(notice()).toContain(overtaken('a.png'));
+    expect(started()).toEqual(['a.png']);
+    expect(notice()).not.toContain(overtaken('a.png'));
   });
 
   it('hands the custody on once its file is published', async () => {
@@ -341,6 +350,37 @@ describe('the empty editor chooser goes through the same custody', () => {
     await chooserOpen();
     await choose('d.png');
     expect(started()).toEqual(['a.png', 'd.png']);
+  });
+});
+
+describe('a decoded file that the document change refuses is freed, whichever route picked it', () => {
+  it.each([
+    ['desktop menu', async () => (await mountWithDocument(), await desktopOpen())],
+    ['mobile menu', async () => (await mountWithDocument(), await mobileOpen())],
+    [
+      'empty-editor chooser',
+      async () => {
+        render(tree);
+        await flush();
+        await chooserOpen();
+      },
+    ],
+  ])('%s', async (_name, open) => {
+    await open();
+    await choose('a.png');
+    expect(started()).toEqual(['a.png']);
+    // The document changes while the file decodes: what it asked under is out of date, so nothing opens from it.
+    newBlank();
+    const made = live().documentId;
+
+    await decodes[0].finish();
+
+    expect(live().documentId).toBe(made);
+    expect(decodes[0].image.removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+    // The custody is free again, and a file opened afterwards is not freed.
+    await drop('b.png');
+    await decodes[1].finish();
+    expect(decodes[1].image.removeAttribute).not.toHaveBeenCalled();
   });
 });
 
@@ -395,7 +435,7 @@ describe('a hold that nobody ends', () => {
     await wait(OPEN_STUCK_AFTER_MS);
     await drop('a.png');
     expect(notice()).toContain(
-      'Another open is still waiting for a file or an answer. If nothing is showing, save your work and reload the page.'
+      'Another open is still waiting for a file or an answer. If nothing is showing and you have to reload the page, unsaved changes may be lost.'
     );
     expect(started()).toEqual([]);
   });
@@ -494,9 +534,11 @@ describe('what a file named nothing, a failure and a stale notice do', () => {
   it('forgets the notices of earlier business when a new open starts on an idle lane', async () => {
     await mountWithDocument();
     await mobileOpen();
-    newBlank();
+    // A second Open while the first is asked is refused and said; the notice goes when a new open starts on the idle lane.
+    await mobileOpen();
+    expect(notice()).toContain(busyAbout(''));
     await choose('a.png');
-    expect(notice()).toContain(overtaken('a.png'));
+    await decodes[0].finish();
     await drop('c.png');
     expect(notice()).toBe('');
   });

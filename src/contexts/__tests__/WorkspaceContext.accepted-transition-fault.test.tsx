@@ -14,6 +14,30 @@ import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { inspectWorkspaceRegistry } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  const observed = observeWorkspaceFactory(actual);
+  return {
+    ...observed,
+    createStoreWorkspace: (host: Parameters<typeof actual.createStoreWorkspace>[0]) =>
+      observed.createStoreWorkspace({
+        ...host,
+        dispatch(action) {
+          const moves =
+            action.type === 'SWITCH_DOCUMENT' ||
+            (action.type === 'REPLACE_DOCUMENT' && action.payload.retainOutgoing === true);
+          const when = moves ? injected.fault.dispatch : null;
+          if (when) injected.fault.dispatch = null;
+          if (when === 'before') throw injected.dispatchError;
+          host.dispatch(action);
+          if (when === 'after') throw injected.dispatchError;
+        },
+      }),
+  };
+});
+
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
@@ -50,31 +74,6 @@ const injected = vi.hoisted(() => ({
   rulerError: new Error('injected ruler fault'),
   cancelledSurfaces: 0,
 }));
-
-vi.mock('../StoreContext.tsx', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
-  const { useCallback } = await import('react');
-  return {
-    ...actual,
-    useStore: () => {
-      const [store, dispatch] = actual.useStore();
-      const faulted = useCallback(
-        (action: Parameters<typeof dispatch>[0]) => {
-          const moves =
-            action.type === 'SWITCH_DOCUMENT' ||
-            (action.type === 'REPLACE_DOCUMENT' && action.payload.retainOutgoing === true);
-          const when = moves ? injected.fault.dispatch : null;
-          if (when) injected.fault.dispatch = null;
-          if (when === 'before') throw injected.dispatchError;
-          dispatch(action);
-          if (when === 'after') throw injected.dispatchError;
-        },
-        [dispatch]
-      );
-      return [store, faulted] as const;
-    },
-  };
-});
 
 vi.mock('../../tools/color-sampler-store.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../tools/color-sampler-store.ts')>();
@@ -273,7 +272,7 @@ function openA() {
 type Hook = ReturnType<typeof openA>;
 const now = (hook: Hook) => hook.result.current;
 const live = (hook: Hook) => now(hook).store.getCurrentState();
-const registry = (hook: Hook) => now(hook).workspace.workspace.getSnapshot();
+const registry = (hook: Hook) => inspectWorkspaceRegistry(now(hook).workspace);
 
 function rendered(layers: LayersRecord) {
   const canvas = document.createElement('canvas');

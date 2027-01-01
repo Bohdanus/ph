@@ -1,11 +1,19 @@
-import React, { type PointerEvent as ReactPointerEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, {
+  type PointerEvent as ReactPointerEvent,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
-import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
+import { getLiveLayer, getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
-import { isDocumentGestureOpen } from '../../hooks/document-gesture.ts';
+import { refuseWhileForegroundHeld } from '../../contexts/foreground-authority.ts';
+import { isDocumentGestureOpen, refuseWhileOperationHeld } from '../../hooks/document-gesture.ts';
 import type { Layer, LayerId } from '../../contexts/layer-types.ts';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
@@ -23,9 +31,27 @@ export interface MobileLayersDrawerProps {
   onClose: () => void;
 }
 
+/** One inline rename, from the tap on its control to Enter, Escape, click-away or the layer going away. */
+interface RenameSession {
+  token: number;
+  layerId: LayerId;
+  documentId: string;
+}
+
 export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, onClose }) => {
-  const [{ layers, activeLayerId, history, historyIndex, totalSize, documentFrame, documentId, documentRevision }] =
-    useStore();
+  const [
+    {
+      layers,
+      activeLayerId,
+      history,
+      historyIndex,
+      totalSize,
+      documentFrame,
+      documentId,
+      documentRevision,
+      getCurrentState,
+    },
+  ] = useStore();
   const {
     createBlankLayer,
     toggleVisibility,
@@ -52,8 +78,22 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
   };
 
   const [activeTab, setActiveTab] = useState<'layers' | 'history'>('layers');
-  const [editingLayerId, setEditingLayerId] = useState<LayerId | null>(null);
+  const [renameSession, setRenameSession] = useState<RenameSession | null>(null);
   const [editingName, setEditingName] = useState('');
+  const editingLayerId = renameSession?.layerId ?? null;
+  /**
+   * Sessions are numbered, and a session that has ended, or been replaced, can never act again: the blur a browser fires when the
+   * focused input is removed (Chrome does), a handler of an earlier rename of the same layer, or a late event after a document
+   * switch all carry an older number. Settled before anything else runs, so nothing that follows can write a cancelled draft or
+   * write a finished one twice.
+   */
+  const renameCounterRef = useRef(0);
+  const settledRenameRef = useRef(0);
+  /** The newest session a committed render has shown: only those can have ended without a handler, so only those are sealed. */
+  const shownRenameRef = useRef(0);
+  /** Where focus goes once a cancelled rename's input is gone: the same layer's rename control, if it is still there. */
+  const focusAfterCancelRef = useRef<{ layerId: LayerId; documentId: string } | null>(null);
+  const renameTriggersRef = useRef<Map<LayerId, HTMLButtonElement> | null>(null);
   const [pendingDelete, setPendingDelete] = useState<{ id: LayerId; layer: Layer } | null>(null);
   const pendingDeleteLayer =
     pendingDelete && layers[pendingDelete.id] === pendingDelete.layer ? pendingDelete.layer : null;
@@ -95,9 +135,28 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
 
   // The photo stays on screen while a name is being typed: leaving would drop the draft.
   // A removed layer takes its unfinished name edit with it, so an undo cannot bring back an edit with nothing focused.
-  if (editingLayerId !== null && layers[editingLayerId] === undefined) setEditingLayerId(null);
+  // The same goes for a document that was replaced under it (layer ids can repeat across documents).
+  if (
+    renameSession !== null &&
+    (layers[renameSession.layerId] === undefined || renameSession.documentId !== documentId)
+  ) {
+    setRenameSession(null);
+  }
   const isRenaming = isOpen && editingLayerId !== null && layers[editingLayerId] !== undefined;
   useLayoutEffect(() => (isRenaming ? beginLayerWork(documentId) : undefined), [documentId, isRenaming]);
+  useEffect(() => {
+    // With no rename open, every session a render has shown is over, whichever way it ended (a layer removed or a document replaced
+    // under it has no handler to say so). Not the counter: a rename that has just begun but not yet rendered is not over, and an
+    // effect still queued from an earlier render must not seal it.
+    if (renameSession !== null) shownRenameRef.current = renameSession.token;
+    else settledRenameRef.current = Math.max(settledRenameRef.current, shownRenameRef.current);
+    const pending = focusAfterCancelRef.current;
+    if (renameSession !== null || pending === null) return;
+    focusAfterCancelRef.current = null;
+    const trigger = renameTriggersRef.current?.get(pending.layerId);
+    if (pending.documentId === documentId && layers[pending.layerId] !== undefined && trigger?.isConnected)
+      trigger.focus();
+  });
 
   useModalA11y(isDrawerModalOpen, onClose, panelRef);
 
@@ -124,12 +183,33 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
     }
   };
 
-  const handleFinishRename = (layerId: LayerId) => {
-    const trimmed = editingName.trim();
-    if (trimmed && trimmed !== layers[layerId]?.name) {
-      updateLayer(layerId, { name: trimmed }, RENAME_LAYER_ACTION);
+  const beginRename = (layer: Layer) => {
+    const token = ++renameCounterRef.current;
+    focusAfterCancelRef.current = null;
+    setRenameSession({ token, layerId: layer.id, documentId });
+    setEditingName(layer.name);
+  };
+
+  /**
+   * Ends `session` once: committing writes the trimmed name, cancelling writes nothing. A session that has ended does nothing, and
+   * neither does one that a newer rename has replaced: the counter moves the moment a rename begins, before any render shows it, so
+   * a handler of the earlier input that still runs after that (its late blur, a late key) can neither write its draft nor cancel,
+   * nor move focus away from, the rename now open. A click-away of the rename that IS the newest still commits.
+   * A handler runs on its own render's closure, so a document replaced meanwhile is not visible here: the write itself is refused
+   * by `updateLayer`, which is bound to the document and revision it was created for.
+   */
+  const settleRename = (session: RenameSession, outcome: 'commit' | 'cancel') => {
+    if (session.token !== renameCounterRef.current || settledRenameRef.current >= session.token) return;
+    settledRenameRef.current = session.token;
+    if (outcome === 'commit') {
+      const trimmed = editingName.trim();
+      if (trimmed && trimmed !== layers[session.layerId]?.name) {
+        updateLayer(session.layerId, { name: trimmed }, RENAME_LAYER_ACTION);
+      }
+    } else {
+      focusAfterCancelRef.current = { layerId: session.layerId, documentId: session.documentId };
     }
-    setEditingLayerId(null);
+    setRenameSession((current) => (current?.token === session.token ? null : current));
   };
 
   const finishOpacityGesture = (layer: Layer) => {
@@ -196,8 +276,13 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
   };
 
   const selectLayer = (id: LayerId) => {
+    // A row can outlive its layer or its document until React renders again: nothing is committed for it (PEWORK-2154).
+    if (!getLiveLayer(getCurrentState(), documentId, id)) return;
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id || activeLayerId === id) return;
+      // An accepted edit still running, or a file being opened, refuses the choice before the draft is committed
+      // (PEWORK-1633, PEWORK-1656).
+      if (refuseWhileOperationHeld() || refuseWhileForegroundHeld()) return;
       if (commitDirtyTool() === null) return;
     }
     setActiveLayer(id);
@@ -442,10 +527,24 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
                             aria-label={`Layer name for ${layer.name}`}
                             value={editingName}
                             onChange={(event) => setEditingName(event.target.value)}
-                            onBlur={() => handleFinishRename(layer.id)}
+                            onBlur={() => {
+                              if (renameSession) settleRename(renameSession, 'commit');
+                            }}
+                            // Local, not the drawer's: Escape in this input ends the rename and nothing else. The drawer's own
+                            // listener is on the document and would close the drawer on the same event, so it is consumed here.
+                            // (Not an `ownsKeyboard` drawer: that would stop this handler from ever running.) A key that belongs
+                            // to an input method (composing a name) is left to it, and still must not reach the drawer.
                             onKeyDown={(event) => {
-                              if (event.key === 'Enter') handleFinishRename(layer.id);
-                              if (event.key === 'Escape') setEditingLayerId(null);
+                              if (!renameSession) return;
+                              const composing = event.nativeEvent.isComposing || event.keyCode === 229;
+                              if (event.key === 'Escape') {
+                                event.stopPropagation();
+                                if (composing) return;
+                                event.preventDefault();
+                                settleRename(renameSession, 'cancel');
+                              } else if (event.key === 'Enter' && !composing) {
+                                settleRename(renameSession, 'commit');
+                              }
                             }}
                             autoFocus
                             className="min-h-11 min-w-0 flex-1 px-2 text-sm rounded border border-blue-500 bg-white dark:bg-gray-900 text-gray-900 dark:text-white"
@@ -485,10 +584,13 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
                         />
                         <button
                           type="button"
+                          ref={(node) => {
+                            if (node) (renameTriggersRef.current ??= new Map()).set(layer.id, node);
+                            else renameTriggersRef.current?.delete(layer.id);
+                          }}
                           onClick={(event) => {
                             event.stopPropagation();
-                            setEditingLayerId(layer.id);
-                            setEditingName(layer.name);
+                            beginRename(layer);
                           }}
                           aria-label={`Rename ${layer.name}`}
                           className="flex min-h-11 min-w-11 items-center justify-center rounded-lg text-xs text-gray-500 hover:bg-gray-200 dark:hover:bg-gray-700"

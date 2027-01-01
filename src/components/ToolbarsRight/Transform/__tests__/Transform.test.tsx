@@ -462,6 +462,37 @@ describe('Transform toolbar', () => {
       expect(previewArgs().toolArgs.rotate).toBe(55);
     });
 
+    it('returns the bar to identity once a commit is taken, keeping the reference point', () => {
+      resetToolArgs({ rotate: 30, mirrorH: true, referencePoint: 'top-left' });
+      mockCommitDirtyTool.mockReturnValueOnce({});
+      render(<Transform />);
+
+      fireEvent.click(mirrorVButton());
+
+      expect(mockSetToolArgs).toHaveBeenLastCalledWith({
+        toolName: 'transform',
+        rotate: 0,
+        mirrorH: false,
+        mirrorV: false,
+        skewX: 0,
+        skewY: 0,
+        trapezoid: 0,
+        resizeX: 100,
+        resizeY: 100,
+        referencePoint: 'top-left',
+      });
+    });
+
+    it('keeps the values when the commit is refused, since its preview stays', () => {
+      mockCommitDirtyTool.mockReturnValueOnce(null);
+      render(<Transform />);
+
+      fireEvent.click(mirrorVButton());
+
+      expect(mockSetToolArgs).toHaveBeenCalledOnce();
+      expect(mockSetToolArgs.mock.lastCall?.[0]).toMatchObject({ mirrorV: true });
+    });
+
     it('survives a layer context with no commitDirtyTool implementation (Transform.tsx:12)', () => {
       layerApi.commitDirtyTool = false;
       render(<Transform />);

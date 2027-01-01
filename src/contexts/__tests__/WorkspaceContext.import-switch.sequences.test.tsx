@@ -79,7 +79,7 @@ const psd = (fileName = 'incoming.psd') => ({
 });
 
 /** A decoded single image whose raster still has to be copied. */
-const single = (fileName = 'single.png') => ({ fileName, image: document.createElement('img') });
+const single = (fileName = 'single.png') => ({ fileName, image: new Image(size.width, size.height) });
 
 function mount() {
   function useProbe() {
@@ -145,8 +145,9 @@ const closedOnce = (decode: ReturnType<typeof holdDecode>) =>
   decode.made.forEach((raster) => expect(raster.close).toHaveBeenCalledTimes(1));
 
 describe('imports that are decoding when the user switches photos', () => {
-  it('overtakes two pending imports of different kinds, and frees what each decoded', async () => {
+  it('keeps the first of two different pending imports and refuses Switch until settlement', async () => {
     const env = mount();
+    const before = env.live();
     const decode = holdDecode();
     let first!: Promise<boolean>;
     let second!: Promise<boolean>;
@@ -154,84 +155,185 @@ describe('imports that are decoding when the user switches photos', () => {
       first = env.api().app.setImageFromUpload(psd());
       second = env.api().app.setImageFromUpload(single());
     });
-    await env.switchTo('a');
-    const before = env.live();
-
-    await decode.release();
-
-    expect(await first).toBe(false);
-    expect(await second).toBe(false);
+    try {
+      expect(await second).toBe(false);
+      expect(decode.made).toHaveLength(1);
+      expect(await env.switchTo('a')).toMatchObject({ ok: false, reason: 'busy' });
+      expect(env.live().documentId).toBe('b');
+      expect(env.live().layers).toBe(before.layers);
+    } finally {
+      await decode.release();
+    }
+    expect(await first).toBe(true);
+    expect(env.live().fileName).toBe('incoming.psd');
+    expect(decode.made).toHaveLength(1);
+    expect(decode.made[0]!.close).not.toHaveBeenCalled();
+    expect(await env.switchTo('a')).toMatchObject({ ok: true });
     expect(env.live().documentId).toBe('a');
-    expect(env.live().layers).toBe(before.layers);
     expect(env.live().hasUnsavedChanges).toBe(true);
-    expect(decode.made.length).toBeGreaterThanOrEqual(1);
-    closedOnce(decode);
   });
 
-  it('overtakes a pending single-image import', async () => {
+  it('refuses Switch while a valid single-image import is held, then admits a fresh Switch', async () => {
     const env = mount();
     const decode = holdDecode();
     let opened!: Promise<boolean>;
     act(() => {
       opened = env.api().app.setImageFromUpload(single());
     });
-    await env.switchTo('a');
-    await decode.release();
-    expect(await opened).toBe(false);
+    try {
+      expect(decode.made).toHaveLength(1);
+      expect(await env.switchTo('a')).toMatchObject({ ok: false, reason: 'busy' });
+      expect(env.live().documentId).toBe('b');
+    } finally {
+      await decode.release();
+    }
+    expect(await opened).toBe(true);
+    expect(env.live().fileName).toBe('single.png');
+    expect(decode.made).toHaveLength(1);
+    expect(decode.made[0]!.close).not.toHaveBeenCalled();
+    expect(await env.switchTo('a')).toMatchObject({ ok: true });
     expect(env.live().documentId).toBe('a');
     expect(env.live().hasUnsavedChanges).toBe(true);
-    expect(decode.made).toHaveLength(1);
-    closedOnce(decode);
   });
 
-  it('never publishes after a second switch back to the photo it was started on', async () => {
+  it('never publishes a caller-cancelled import before or after a fresh round-trip Switch', async () => {
     const env = mount();
+    const before = env.live();
     const decode = holdDecode();
+    let wanted = true;
     let opened!: Promise<boolean>;
     act(() => {
-      opened = env.api().app.setImageFromUpload(psd());
+      opened = env.api().app.setImageFromUpload(psd(), { callerIsLive: () => wanted });
     });
-    await env.switchTo('a');
-    await env.switchTo('b');
-    const before = env.live();
-    await decode.release();
+    try {
+      expect(decode.made).toHaveLength(1);
+      expect(await env.switchTo('a')).toMatchObject({ ok: false, reason: 'busy' });
+      wanted = false;
+      expect(await env.switchTo('a')).toMatchObject({ ok: false, reason: 'busy' });
+      expect(env.live().documentId).toBe('b');
+    } finally {
+      await decode.release();
+    }
     expect(await opened).toBe(false);
-    expect(env.live().documentId).toBe('b');
     expect(env.live().layers).toBe(before.layers);
     closedOnce(decode);
+    expect(await env.switchTo('a')).toMatchObject({ ok: true });
+    expect(await env.switchTo('b')).toMatchObject({ ok: true });
+    expect(env.live().documentId).toBe('b');
+    expect(env.live().fileName).toBe('b.png');
   });
 
-  it('asks nothing about the discard of a photo it will not open over', async () => {
+  it('refuses Switch while a held import still owns the discard renewal and preserves B on decline', async () => {
     const env = mount();
+    const before = env.live();
     const decode = holdDecode();
-    const renew = vi.fn(async () => true);
+    const renew = vi.fn(async () => false);
     let opened!: Promise<boolean>;
     act(() => {
       opened = env.api().app.setImageFromUpload(psd(), { approval: { isCurrent: () => false, renew } });
     });
-    await env.switchTo('a');
-    await decode.release();
+    try {
+      expect(decode.made).toHaveLength(1);
+      expect(await env.switchTo('a')).toMatchObject({ ok: false, reason: 'busy' });
+      expect(env.live().documentId).toBe('b');
+      expect(renew).not.toHaveBeenCalled();
+    } finally {
+      await decode.release();
+    }
     expect(await opened).toBe(false);
-    expect(renew).not.toHaveBeenCalled();
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(env.live().documentId).toBe('b');
+    expect(env.live().layers).toBe(before.layers);
+    expect(env.live().hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    closedOnce(decode);
+    expect(await env.switchTo('a')).toMatchObject({ ok: true });
     expect(env.live().documentId).toBe('a');
+    expect(env.live().hasUnsavedChanges).toBe(true);
   });
 
-  it('still opens an import that was started after the switch, while an earlier one is dropped', async () => {
+  it('does not renew discard for an import cancelled by provider teardown', async () => {
     const env = mount();
     const decode = holdDecode();
+    const renew = vi.fn(async () => false);
+    let opened!: Promise<boolean>;
+    act(() => {
+      opened = env.api().app.setImageFromUpload(psd(), { approval: { isCurrent: () => false, renew } });
+    });
+    try {
+      expect(decode.made).toHaveLength(1);
+      env.rendered.unmount();
+    } finally {
+      await decode.release();
+    }
+    expect(await opened).toBe(false);
+    expect(renew).not.toHaveBeenCalled();
+    closedOnce(decode);
+  });
+
+  it('accepts a held import on B after exactly one successful, current discard renewal', async () => {
+    const env = mount();
+    const decode = holdDecode();
+    let current = false;
+    const renew = vi.fn(async () => {
+      // A repeated renewal is a fixture failure, not a spin on an impossible approval.
+      if (current) throw new Error('duplicate discard renewal');
+      current = true;
+      return true;
+    });
+    let opened!: Promise<boolean>;
+    act(() => {
+      opened = env.api().app.setImageFromUpload(psd(), { approval: { isCurrent: () => current, renew } });
+    });
+    try {
+      expect(decode.made).toHaveLength(1);
+      expect(await env.switchTo('a')).toMatchObject({ ok: false, reason: 'busy' });
+      expect(renew).not.toHaveBeenCalled();
+      expect(env.live().documentId).toBe('b');
+    } finally {
+      await decode.release();
+    }
+    expect(await opened).toBe(true);
+    expect(renew).toHaveBeenCalledTimes(1);
+    expect(env.live().fileName).toBe('incoming.psd');
+    expect(await env.switchTo('a')).toMatchObject({ ok: true });
+    expect(env.live().documentId).toBe('a');
+    expect(env.live().hasUnsavedChanges).toBe(true);
+  });
+
+  it('refuses a second import and Switch until a cancelled first import physically settles', async () => {
+    const env = mount();
+    const before = env.live();
+    const decode = holdDecode();
+    let wanted = true;
     let early!: Promise<boolean>;
-    let late!: Promise<boolean>;
     act(() => {
-      early = env.api().app.setImageFromUpload(psd('early.psd'));
+      early = env.api().app.setImageFromUpload(psd('early.psd'), { callerIsLive: () => wanted });
     });
-    await env.switchTo('a');
-    act(() => {
-      late = env.api().app.setImageFromUpload(psd('late.psd'));
-    });
-    await decode.release();
+    try {
+      expect(decode.made).toHaveLength(1);
+      wanted = false;
+      expect(await env.switchTo('a')).toMatchObject({ ok: false, reason: 'busy' });
+      let late!: boolean;
+      await act(async () => {
+        late = await env.api().app.setImageFromUpload(psd('late.psd'));
+      });
+      expect(late).toBe(false);
+      expect(decode.made).toHaveLength(1);
+      expect(env.live().layers).toBe(before.layers);
+    } finally {
+      await decode.release();
+    }
     expect(await early).toBe(false);
-    expect(await late).toBe(true);
+    closedOnce(decode);
+    expect(await env.switchTo('a')).toMatchObject({ ok: true });
+    let again!: boolean;
+    await act(async () => {
+      again = await env.api().app.setImageFromUpload(psd('late.psd'));
+    });
+    expect(again).toBe(true);
     expect(env.live().fileName).toBe('late.psd');
+    expect(decode.made).toHaveLength(2);
+    expect(decode.made[1]!.close).not.toHaveBeenCalled();
   });
 
   it('does not overtake an import when the switch is to the photo that is already active', async () => {
@@ -265,26 +367,22 @@ describe('imports that are decoding when the user switches photos', () => {
     expect(env.live().fileName).toBe('incoming.psd');
   });
 
-  it('does not overtake an import for a switch that was superseded before it published', async () => {
+  it('retains the first admitted Switch and refuses a superseding selection', async () => {
     const env = mount();
-    const decode = holdDecode();
-    let opened!: Promise<boolean>;
-    act(() => {
-      opened = env.api().app.setImageFromUpload(psd());
-    });
-    // Choosing the photo that is already active cancels the switch to A that was still preparing.
+    // No earlier import owns this journey: the first admitted Switch itself owns publication.
     const ids = env.api().owner.workspace.getSnapshot().sessions;
     const a = ids.find((s) => s.data.documentId === 'a')!.id;
     const b = ids.find((s) => s.data.documentId === 'b')!.id;
     await act(async () => {
       const toA = env.api().owner.workspace.switchTo(a);
       const toB = env.api().owner.workspace.switchTo(b);
-      await Promise.all([toA, toB]);
+      await expect(toB).resolves.toEqual({ ok: false, reason: 'busy' });
+      await expect(toA).resolves.toEqual({ ok: true });
     });
+    expect(env.live().documentId).toBe('a');
+    expect(env.live().hasUnsavedChanges).toBe(true);
+    expect(await env.switchTo('b')).toMatchObject({ ok: true });
     expect(env.live().documentId).toBe('b');
-    await decode.release();
-    expect(await opened).toBe(true);
-    expect(env.live().fileName).toBe('incoming.psd');
   });
 
   it('drops, without decoding, an import whose caller read the revision before the user switched photos', async () => {

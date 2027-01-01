@@ -22,12 +22,14 @@ const handleImageSaveMock = vi.hoisted(() => vi.fn());
 const importRevision = vi.hoisted(() => ({ current: 0 }));
 
 // The one open custody (PEWORK-1642): a test makes it `busy`, and counts the holds a command gave back.
-const custody = vi.hoisted(() => ({ busy: false, released: 0 }));
+const custody = vi.hoisted(() => ({ busy: false, released: 0, retired: false }));
 const reserveOpen = vi.hoisted(
   () => () =>
     custody.busy
       ? null
       : {
+          // A test retires the hold (its lane was torn down and another command may hold the custody) by setting `retired`.
+          isLive: () => !custody.retired,
           release: () => {
             custody.released += 1;
           },
@@ -129,6 +131,7 @@ describe('MobileMenuDrawer', () => {
     importRevision.current = 0;
     custody.busy = false;
     custody.released = 0;
+    custody.retired = false;
     storeStateMock.hasUnsavedChanges = false;
     storeStateMock.currentArgs.current = {};
     storeStateMock.previewLayers.current = {};
@@ -338,6 +341,131 @@ describe('MobileMenuDrawer', () => {
     });
   });
 
+  describe('New takes the same open custody (PEWORK-1672)', () => {
+    it('takes it before it counts the request, and gives it back when the discard question is declined', async () => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      renderDrawer(true);
+      const requests = documentRequestCount();
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+      expect(documentRequestCount()).toBe(requests + 1);
+      await user.click(await screen.findByTestId('confirm-dialog-cancel-button'));
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(openNewImageDialogMock).not.toHaveBeenCalled();
+    });
+
+    it('is refused before it counts a request, asks a question or opens the dialog while another open holds the custody', async () => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      custody.busy = true;
+      renderDrawer(true);
+      const requests = documentRequestCount();
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+
+      expect(documentRequestCount()).toBe(requests);
+      expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
+      expect(openNewImageDialogMock).not.toHaveBeenCalled();
+      expect(setBlankImageMock).not.toHaveBeenCalled();
+      expect(custody.released).toBe(0);
+    });
+
+    it('opens no dialog and creates nothing when the hold was retired while the discard question was open', async () => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      renderDrawer(true);
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+      const confirm = await screen.findByTestId('confirm-dialog-confirm-button');
+      custody.retired = true;
+      await user.click(confirm);
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(openNewImageDialogMock).not.toHaveBeenCalled();
+      expect(setBlankImageMock).not.toHaveBeenCalled();
+    });
+
+    it('creates nothing when the hold was retired while the New dialog was open', async () => {
+      const user = userEvent.setup();
+      const params = { color: '#fff', opacity: 1, size: { width: 4, height: 4 } };
+      let finish!: (value: typeof params) => void;
+      openNewImageDialogMock.mockReturnValueOnce(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderDrawer(true);
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+      await waitFor(() => expect(openNewImageDialogMock).toHaveBeenCalledTimes(1));
+
+      custody.retired = true;
+      await act(async () => finish(params));
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(setBlankImageMock).not.toHaveBeenCalled();
+    });
+
+    it('creates nothing when the hold was retired while a renewed consent was asked', async () => {
+      const user = userEvent.setup();
+      const params = { color: '#fff', opacity: 1, size: { width: 4, height: 4 } };
+      storeStateMock.hasUnsavedChanges = true;
+      let finish!: (value: typeof params) => void;
+      openNewImageDialogMock.mockReturnValueOnce(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderDrawer(true);
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+      await user.click(await screen.findByTestId('confirm-dialog-confirm-button'));
+      await waitFor(() => expect(openNewImageDialogMock).toHaveBeenCalledTimes(1));
+      Object.assign(storeStateMock, { documentRevision: 2 });
+      await act(async () => finish(params));
+      const renewal = await screen.findByTestId('confirm-dialog-confirm-button');
+
+      custody.retired = true;
+      await user.click(renewal);
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(setBlankImageMock).not.toHaveBeenCalled();
+      delete (storeStateMock as Record<string, unknown>).documentRevision;
+    });
+
+    it('holds it while the New dialog is open and gives it back only after the document is created', async () => {
+      const user = userEvent.setup();
+      const params = { color: '#fff', opacity: 1, size: { width: 4, height: 4 } };
+      let finish!: (value: typeof params) => void;
+      openNewImageDialogMock.mockReturnValueOnce(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderDrawer(true);
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+      await waitFor(() => expect(openNewImageDialogMock).toHaveBeenCalledTimes(1));
+      expect(custody.released).toBe(0);
+
+      await act(async () => finish(params));
+
+      await waitFor(() => expect(setBlankImageMock).toHaveBeenCalledExactlyOnceWith(params));
+      expect(custody.released).toBe(1);
+    });
+
+    it('gives it back when the dialog is cancelled', async () => {
+      const user = userEvent.setup();
+      openNewImageDialogMock.mockResolvedValueOnce(null);
+      renderDrawer(true);
+
+      await user.click(screen.getByRole('button', { name: /New Document/ }));
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(setBlankImageMock).not.toHaveBeenCalled();
+    });
+  });
+
   describe('Open', () => {
     it('opens the file dialog on a clean document', async () => {
       const user = userEvent.setup();
@@ -350,7 +478,12 @@ describe('MobileMenuDrawer', () => {
       expect(screen.queryByTestId('confirm-dialog')).not.toBeInTheDocument();
       expect(setImageFromUploadMock).toHaveBeenCalledExactlyOnceWith(
         { fileName: 'loaded.png' },
-        { startedAtRevision: 0, approval: expect.any(Object) }
+        {
+          startedAtRevision: 0,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
@@ -404,7 +537,12 @@ describe('MobileMenuDrawer', () => {
       await waitFor(() => expect(setImageFromUploadMock).toHaveBeenCalledTimes(1));
       expect(setImageFromUploadMock).toHaveBeenCalledWith(
         { fileName: 'slow.png' },
-        { startedAtRevision: 7, approval: expect.any(Object) }
+        {
+          startedAtRevision: 7,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
@@ -424,7 +562,12 @@ describe('MobileMenuDrawer', () => {
       await waitFor(() => expect(setImageFromUploadMock).toHaveBeenCalledTimes(1));
       expect(setImageFromUploadMock).toHaveBeenCalledWith(
         { fileName: 'loaded.png' },
-        { startedAtRevision: 5, approval: expect.any(Object) }
+        {
+          startedAtRevision: 5,
+          approval: expect.any(Object),
+          callerIsLive: expect.any(Function),
+          runAsOwner: expect.any(Function),
+        }
       );
     });
 
@@ -516,6 +659,7 @@ describe('MobileMenuDrawer', () => {
             busy: false,
             unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
             openPicker: vi.fn(),
+            newPhoto: vi.fn(),
           }}
         >
           <UnsavedChangesProvider>
@@ -543,6 +687,7 @@ describe('MobileMenuDrawer', () => {
               busy,
               unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
               openPicker: vi.fn(),
+              newPhoto: vi.fn(),
             }}
           >
             <UnsavedChangesProvider>
@@ -570,6 +715,7 @@ describe('MobileMenuDrawer', () => {
             busy: false,
             unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
             openPicker,
+            newPhoto: vi.fn(),
           }}
         >
           <UnsavedChangesProvider>
@@ -584,6 +730,39 @@ describe('MobileMenuDrawer', () => {
 
       expect(calls).toEqual(['close', 'open-picker']);
       expect(openPicker).toHaveBeenCalledOnce();
+    });
+  });
+
+  describe('New and Open in the multi-photo editor (PEWORK-1774)', () => {
+    it.each([
+      ['New', 'mobile-menu-new-button', 'newPhoto'],
+      ['Open', 'mobile-menu-open-button', 'openPicker'],
+    ] as const)('%s adds a tab beside an unsaved photo, asking nothing', async (_name, testId, command) => {
+      const user = userEvent.setup();
+      storeStateMock.hasUnsavedChanges = true;
+      const secondPhoto = {
+        enabled: true,
+        available: true,
+        busy: false,
+        unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+        openPicker: vi.fn(),
+        newPhoto: vi.fn(),
+      };
+      render(
+        <SecondPhotoOpenContext.Provider value={secondPhoto}>
+          <UnsavedChangesProvider>
+            <MobileMenuDrawer isOpen onClose={vi.fn()} />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
+
+      await user.click(screen.getByTestId(testId));
+
+      expect(secondPhoto[command]).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('dialog', { name: /unsaved|discard/i })).not.toBeInTheDocument();
+      expect(screen.queryByText(/Discard unsaved changes/)).not.toBeInTheDocument();
+      expect(openNewImageDialogMock).not.toHaveBeenCalled();
+      expect(openLoadImageDialogMock).not.toHaveBeenCalled();
     });
   });
 

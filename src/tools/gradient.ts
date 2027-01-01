@@ -1,7 +1,14 @@
-import type { Point } from '../contexts/general-types.ts';
+import { retireCanvas } from '../contexts/retire-canvas.ts';
+import type { Point, Pos, Size } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { blendPixel, forEachPixelInSize, fromHex, type Rgba } from '../util/pixels.ts';
-import { createSelectionAlphaMask, type SelectionProcessorSnapshot } from '../util/selection.ts';
+import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from '../util/selection-mask.ts';
+import { completeRectangleRegion } from '../util/selection-coverage.ts';
+import {
+  createSelectionAlphaMask,
+  createSelectionRegionMask,
+  type SelectionProcessorSnapshot,
+} from '../util/selection.ts';
 
 export type GradientType = 'linear' | 'radial' | 'angle' | 'reflected' | 'diamond';
 
@@ -119,6 +126,39 @@ const readShape = (type: GradientType, { dx, dy, lengthSquared, radius }: Gradie
   }
 };
 
+/** The distance transform's own "no seed" value: from this radius up, a feather reaches past any halo. */
+const FEATHER_LIMIT = 1_000_000;
+
+/**
+ * Whether `createSelectionRegionMask` gives exactly the whole-raster mask's coverage: a readable packed mask on whole
+ * pixels whose padded region is within the helper's limit. Fractional origins and malformed or incomplete snapshots (old
+ * history) keep the whole-raster path, as does every outline but one rectangle on whole pixels.
+ *
+ * Not `regionalSelectionMask`, which accepts fractional origins and snapshots without `points` or flags; this path
+ * keeps the whole-raster mask for those.
+ */
+const qualifiesForRegion = (selection: SelectionProcessorSnapshot, { width, height }: Size): boolean => {
+  const { points, rasterMask, featherRadius, antiAlias } = selection;
+  if (!rasterMask || !Array.isArray(points) || typeof antiAlias !== 'boolean') return false;
+  if (!Number.isFinite(featherRadius) || featherRadius < 0 || featherRadius >= FEATHER_LIMIT) return false;
+  if (!Number.isSafeInteger(rasterMask.x) || !Number.isSafeInteger(rasterMask.y)) return false;
+  const { width: maskWidth, height: maskHeight, data } = rasterMask;
+  if (!readRasterSelectionMask({ width: maskWidth, height: maskHeight, data })) return false;
+  const halo = 2 * Math.ceil(featherRadius);
+  return Math.min(width, maskWidth + halo) * Math.min(height, maskHeight + halo) <= MAX_RASTER_SELECTION_PIXELS;
+};
+
+/** The selection's coverage, and the part of the raster that `alpha` describes row by row. */
+const readCoverage = (selection: SelectionProcessorSnapshot, size: Size): { alpha: Uint8Array; bounds: Pos } => {
+  const region = qualifiesForRegion(selection, size)
+    ? createSelectionRegionMask(selection, size)
+    : completeRectangleRegion(selection, size);
+  if (region === undefined) {
+    return { alpha: createSelectionAlphaMask(selection, size, selection), bounds: { x: 0, y: 0, ...size } };
+  }
+  return region ?? { alpha: new Uint8Array(0), bounds: { x: 0, y: 0, width: 0, height: 0 } };
+};
+
 /**
  * Photoshop's Gradient Tool, rasterized in the pixel buffer rather than through
  * `createLinearGradient` / `createRadialGradient`.
@@ -157,42 +197,52 @@ export const gradient =
   ({ type, from, to, colorA, colorB, alpha, reverse, selection }: GradientToolArgs): ToolResult => {
     const { width, height } = rasterSize(size);
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
-    ctx.drawImage(bitmap, 0, 0);
+    try {
+      const ctx = canvas.getContext('2d')!;
+      ctx.drawImage(bitmap, 0, 0);
 
-    if (isDegenerate(from, to)) return [canvas];
+      if (isDegenerate(from, to)) return [canvas];
 
-    const axis = readAxis(from, to)!;
-    const a = readStop(reverse ? colorB : colorA);
-    const b = readStop(reverse ? colorA : colorB);
-    if (!a || !b) return [canvas];
+      const axis = readAxis(from, to)!;
+      const a = readStop(reverse ? colorB : colorA);
+      const b = readStop(reverse ? colorA : colorB);
+      if (!a || !b) return [canvas];
 
-    // The reduced-canvas guard production already uses elsewhere (`src/test/setup.ts:191`
-    // documents why the global context has no read-back): with no buffer to walk, there is
-    // nothing to rasterize into.
-    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
+      // The reduced-canvas guard production already uses elsewhere (`src/test/setup.ts:191`
+      // documents why the global context has no read-back): with no buffer to walk, there is
+      // nothing to rasterize into.
+      if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
 
-    const imageData = ctx.getImageData(0, 0, width, height);
-    const positionOf = readShape(type, axis);
-    // The selection scales the gradient's opacity per pixel, once, the way the Eraser scales its
-    // erase: 0 outside leaves the source byte for byte, a feathered edge gets a partial fill.
-    const selectionMask = selection ? createSelectionAlphaMask(selection, { width, height }, selection) : null;
+      const imageData = ctx.getImageData(0, 0, width, height);
+      const positionOf = readShape(type, axis);
+      // The selection scales the gradient's opacity per pixel, once, the way the Eraser scales its
+      // erase: 0 outside leaves the source byte for byte, a feathered edge gets a partial fill.
+      // Only the walk and the mask are regional. The raster is still read and written whole, because a smaller
+      // read-back could change the bytes of partly transparent pixels.
+      const coverage = selection ? readCoverage(selection, { width, height }) : null;
+      const bounds = coverage?.bounds ?? { x: 0, y: 0, width, height };
 
-    forEachPixelInSize({ width, height }, (x, y, offset) => {
-      const selectionCoverage = selectionMask ? (selectionMask[y * width + x] ?? 0) / 255 : 1;
-      if (!(selectionCoverage > 0)) return;
+      forEachPixelInSize(bounds, (column, row) => {
+        const selectionCoverage = coverage ? (coverage.alpha[row * bounds.width + column] ?? 0) / 255 : 1;
+        if (!(selectionCoverage > 0)) return;
 
-      const projected = positionOf(x - from.x, y - from.y);
+        const x = bounds.x + column;
+        const y = bounds.y + row;
+        const projected = positionOf(x - from.x, y - from.y);
 
-      // Clamp rather than skip: a projection below 0 or above 1 is a defined position on the
-      // axis (behind `from`, past `to`), and Photoshop holds the nearest end colour there.
-      // Written so that the NaN of an astronomically distant drag (-Infinity + Infinity) takes the
-      // first colour instead of being painted as black.
-      const t = projected > 0 ? (projected < 1 ? projected : 1) : 0;
-      blendPixel(imageData.data, offset, sampleStop(a, b, t), alpha * selectionCoverage);
-    });
+        // Clamp rather than skip: a projection below 0 or above 1 is a defined position on the
+        // axis (behind `from`, past `to`), and Photoshop holds the nearest end colour there.
+        // Written so that the NaN of an astronomically distant drag (-Infinity + Infinity) takes the
+        // first colour instead of being painted as black.
+        const t = projected > 0 ? (projected < 1 ? projected : 1) : 0;
+        blendPixel(imageData.data, (y * width + x) * 4, sampleStop(a, b, t), alpha * selectionCoverage);
+      });
 
-    ctx.putImageData(imageData, 0, 0);
+      ctx.putImageData(imageData, 0, 0);
 
-    return [canvas];
+      return [canvas];
+    } catch (error) {
+      retireCanvas(canvas);
+      throw error;
+    }
   };

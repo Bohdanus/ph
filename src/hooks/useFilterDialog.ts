@@ -22,7 +22,7 @@ import {
   type RegisteredFilterType,
 } from '../filters/filter-registry.ts';
 import { clearPrecomputedFilterResult, offerPrecomputedFilterResult } from '../filters/precomputed-filter-result.ts';
-import { runSliced, yieldToEventLoop, type SlicedRunOptions } from '../filters/sliced-runner.ts';
+import { runSliced, waitForScheduler, yieldToEventLoop, type SlicedRunOptions } from '../filters/sliced-runner.ts';
 import type { FilterToolArgs } from '../tools/filter.ts';
 import {
   RASTER_COMMAND_OK,
@@ -39,6 +39,7 @@ import {
   releaseDraftPreview,
   type FilterPreviewDraft,
 } from './filter-gallery-draft.ts';
+import { pageView, type HeavyRelease } from '../contexts/open-physical-scope.ts';
 import { readLayerFilterRasterInBands } from './filter-layer-raster.ts';
 import { filterDialogGpuRefusal, filterGpuRefusal } from './filter-gpu-refusal.ts';
 import { filterDialogAdmissionRefusal, filterLiveGpuState } from './filter-run-admission.ts';
@@ -312,12 +313,14 @@ export const useFilterDialog = ({
       if (!target) return null;
       // A sliced filter has no GPU form: its plan is CPU only, and the GPU is not probed for it.
       const available = !sliced && live.gpuAvailable();
+      const selected = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
       return filterDialogAdmissionRefusal(
         {
           type,
           params: values,
           ...rasterCommandSize(target),
-          hasSelection: Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
+          hasSelection: Boolean(selected),
+          rasterMask: selected?.rasterMask,
           purpose,
           gpuState: filterLiveGpuState(available, live.gpuState()),
           maxTextureSize: available ? (live.gpuMaxSide() ?? null) : null,
@@ -580,8 +583,11 @@ export const useFilterDialog = ({
       const controller = new AbortController();
       abortRef.current = controller;
       const yieldTask = live.slicedRun?.yieldToEventLoop ?? yieldToEventLoop;
+      // Between the stages there is only the scheduler to wait for, so Cancel and close do not wait for its wake.
+      const pause = () => waitForScheduler(yieldTask, controller.signal);
       let raster: FilterRaster;
-      let job: ReturnType<NonNullable<typeof algorithm.sliced>['plan']>;
+      // A planned job holds the input and a full-size output. runSliced disposes what it is given; until then, we do.
+      let job: ReturnType<NonNullable<typeof algorithm.sliced>['plan']> | undefined;
       try {
         if (live.readRaster) {
           raster = live.readRaster(layer);
@@ -589,30 +595,29 @@ export const useFilterDialog = ({
         } else {
           // Three tasks, not one: the readback in bands, then the plan, then the first slice. A 12 MP layer made
           // these one 222 ms task inside the submit event (CI run 49239384203, macOS shard 2).
-          raster = await readLayerFilterRasterInBands(layer, yieldTask, undefined, controller.signal);
+          raster = await readLayerFilterRasterInBands(layer, pause, undefined, controller.signal);
           if (!closedRef.current && !isCurrentSession(session)) close();
           if (closedRef.current || controller.signal.aborted) throw new RunLeftError();
-          await yieldTask();
+          await pause();
           if (!closedRef.current && !isCurrentSession(session)) close();
           if (closedRef.current || controller.signal.aborted) throw new RunLeftError();
           job = algorithm.sliced.plan(raster, entry.params, built.stack.edge);
-          await yieldTask();
+          await pause();
+          if (!closedRef.current && !isCurrentSession(session)) close();
         }
+        if (closedRef.current || controller.signal.aborted) throw new RunLeftError();
       } catch (error) {
         abortRef.current = null;
+        try {
+          job?.dispose();
+        } catch (failure) {
+          console.error(`${label} could not release a job that never ran`, failure);
+        }
         if (!closedRef.current && !isCurrentSession(session)) close();
         if (closedRef.current) return stale;
         if (error instanceof RunLeftError || controller.signal.aborted) return fail('cancelled');
         console.error(`${label} cannot read the active layer ${layer.id}`, error);
         return fail('stage-failed');
-      }
-      if (closedRef.current) {
-        abortRef.current = null;
-        return stale;
-      }
-      if (controller.signal.aborted) {
-        abortRef.current = null;
-        return fail('cancelled');
       }
 
       const now = live.slicedRun?.now ?? (() => performance.now());
@@ -638,7 +643,7 @@ export const useFilterDialog = ({
         // The last slice and the commit are two tasks, not one: the commit stages, compares and records
         // a raster of the layer's size, which is as long as the biggest slice and not to be added to it.
         // Cancel still works across this yield, so the run stays cancellable until the commit starts.
-        if (outcome.status === 'done') await (live.slicedRun?.yieldToEventLoop ?? yieldToEventLoop)();
+        if (outcome.status === 'done') await pause();
       } catch (error) {
         console.error(`${label} failed while running`, error);
         return fail('commit-refused');
@@ -660,7 +665,7 @@ export const useFilterDialog = ({
 
   const ok = useCallback(async (): Promise<RasterCommandResult> => {
     const stale = { ok: false, refusal: rasterCommandFailure('filter', 'nothing-to-apply', label) } as const;
-    if (closedRef.current || abortRef.current) return stale;
+    if (closedRef.current || abortRef.current || committingRef.current) return stale;
     cancelPending();
     const session = sessionRef.current;
     if (!session || !isCurrentSession(session)) {
@@ -688,45 +693,60 @@ export const useFilterDialog = ({
       requestPreview();
       return { ok: false, refusal: refusedToCommit };
     }
+    // PEWORK-2058: a sliced run owns the page from before its first read until its commit has settled, so no Open,
+    // Switch or other full-frame job allocates beside the layer's read, the sliced output and the commit's own stages.
+    let releasePage: HeavyRelease | null = null;
     if (sliced) {
-      setStatus(null);
-      const unfinished = await runSlicedComputation(session, built);
-      if (unfinished) return unfinished;
+      releasePage = pageView().holdHeavy(`${label} filter`);
+      if (!releasePage) {
+        const refusal = rasterCommandFailure('filter', 'busy', label);
+        setStatus(refusal);
+        return { ok: false, refusal };
+      }
     }
-    // The commit replaces the preview: remove it (only the session's own) first.
-    releaseOwnPreview();
-    committingRef.current = true;
-    let committed: boolean;
-    let gpuFailure: GpuFailureReason | null;
     try {
-      // The processor runs in the synchronous part of the commit, so the scope sees this commit's own
-      // GPU failure and no other run's.
-      const started = asOwnRun(() =>
-        withGpuRunScope(() =>
-          liveRef.current.layerCallbacks.updateLayerByTool({
-            id: built.layerId,
-            toolArgs: built.toolArgs,
-          })
-        )
-      );
-      gpuFailure = started.gpuFailure;
-      committed = await started.value;
+      if (sliced) {
+        setStatus(null);
+        const unfinished = await runSlicedComputation(session, built);
+        if (unfinished) return unfinished;
+      }
+      // The commit replaces the preview: remove it (only the session's own) first.
+      releaseOwnPreview();
+      committingRef.current = true;
+      let committed: boolean;
+      let gpuFailure: GpuFailureReason | null;
+      try {
+        // The processor runs in the synchronous part of the commit, so the scope sees this commit's own
+        // GPU failure and no other run's.
+        const started = asOwnRun(() =>
+          withGpuRunScope(() =>
+            liveRef.current.layerCallbacks.updateLayerByTool({
+              id: built.layerId,
+              toolArgs: built.toolArgs,
+            })
+          )
+        );
+        gpuFailure = started.gpuFailure;
+        committed = await started.value;
+      } finally {
+        committingRef.current = false;
+        // The bytes are for this one commit: whether or not it went through, they are not kept.
+        if (sliced) clearPrecomputedFilterResult();
+      }
+      if (!committed) {
+        const refusal = gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused', label);
+        setStatus(refusal);
+        requestPreview();
+        return { ok: false, refusal };
+      }
+      rememberedParams.set(type, { ...values });
+      // The commit moved the history index: the session is complete, not stale, and owns no preview.
+      sessionRef.current = null;
+      close();
+      return RASTER_COMMAND_OK;
     } finally {
-      committingRef.current = false;
-      // The bytes are for this one commit: whether or not it went through, they are not kept.
-      if (sliced) clearPrecomputedFilterResult();
+      releasePage?.();
     }
-    if (!committed) {
-      const refusal = gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused', label);
-      setStatus(refusal);
-      requestPreview();
-      return { ok: false, refusal };
-    }
-    rememberedParams.set(type, { ...values });
-    // The commit moved the history index: the session is complete, not stale, and owns no preview.
-    sessionRef.current = null;
-    close();
-    return RASTER_COMMAND_OK;
   }, [
     admissionRefusal,
     asOwnRun,

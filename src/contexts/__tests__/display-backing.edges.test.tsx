@@ -2,6 +2,9 @@
  * PEWORK-1477: the edges of the one authority that resizes the overlay backings, with no editor mounted: the room a growth
  * needs (the new backing, the backing the width is written through, the old backing unless it is charged already), what is
  * charged after it, what a refusal leaves untouched, and what asks a refused growth again.
+ *
+ * PEWORK-1913, OPEN DEFECT, at the end: a shrink releases the old charge before it takes the new one. The `it.fails` cases
+ * pass only while that is so; drop `.fails` with the repair. The failures are injected into a modelled ledger.
  */
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -23,13 +26,20 @@ import {
 } from '../activation-admission.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
-import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import {
+  LedgerError,
+  MAX_LEDGER_METADATA_UNITS,
+  Reservation,
+  type HolderCapability,
+  WorkspaceMemoryLedger,
+} from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { claimDocumentGesture, resetDocumentGestures } from '../../hooks/document-gesture.ts';
+import { pageView } from '../open-physical-scope.ts';
 
 const BUDGET = 1_000_000;
 let ledger: WorkspaceMemoryLedger;
 const reservations: { fail: () => void }[] = [];
-const held: Parameters<WorkspaceMemoryLedger['release']>[0][] = [];
+const held: HolderCapability[] = [];
 
 type Ref = { current: HTMLCanvasElement | null };
 const surfaces = (): Ref[] => [0, 1, 2].map(() => ({ current: document.createElement('canvas') }));
@@ -85,8 +95,9 @@ beforeEach(() => {
   });
   const adopt = ledger.adopt.bind(ledger);
   vi.spyOn(ledger, 'adopt').mockImplementation((identity, bytes) => {
-    held.push(identity);
-    return adopt(identity, bytes);
+    const capability = adopt(identity, bytes);
+    held.push(capability);
+    return capability;
   });
   setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
 });
@@ -103,13 +114,7 @@ afterEach(() => {
     }
   }
   // A charge a test left held on purpose is given back here, so the next test starts from a free policy.
-  for (const identity of held.splice(0)) {
-    try {
-      ledger.release(identity);
-    } catch {
-      /* already returned */
-    }
-  }
+  for (const capability of held.splice(0)) capability.release();
   setExportMemoryPolicy(null);
 });
 
@@ -145,6 +150,35 @@ describe('the room a growth needs', () => {
     expect(scales(refs)).toEqual(['1.5', '1.5', '1.5']);
     expect(free()).toBe(3 * (100 + 36) - 300);
     expect(chargedDisplayBytes()).toBe(300);
+  });
+
+  it.each([2, 3, 5, 6, 8, 9])('admits every overlay or none with %i free metadata units', (available) => {
+    const refs = mounted();
+    const writes = watchWrites(refs);
+    const identity = {};
+    const taken = Array.from({ length: MAX_LEDGER_METADATA_UNITS - available - 1 }, () => ledger.adopt(identity, 0));
+    try {
+      applyDisplayBacking(refs, 3, 3, 2);
+      expect(ledger.snapshot().openReservations).toBe(0);
+      if (available === 9) {
+        expect(dims(refs)).toEqual(all(6));
+        expect(chargedDisplayBytes()).toBe(432);
+      } else {
+        expect(writes).toEqual([]);
+        expect(dims(refs)).toEqual(all(3));
+        expect(chargedDisplayBytes()).toBe(0);
+        expect(keptDisplayScale()).toBe(1);
+      }
+    } finally {
+      for (const holder of taken) holder.release();
+    }
+
+    applyDisplayBacking(refs, 3, 3, 2);
+    expect(dims(refs)).toEqual(all(6));
+    expect(chargedDisplayBytes()).toBe(432);
+    disposeDisplayBacking();
+    expect(ledger.snapshot()).toMatchObject({ liveBytes: 0, openReservations: 0 });
+    ledger.assertConsistent();
   });
 
   it('does not ask again for what is charged: the next growth needs the new backing alone', () => {
@@ -285,7 +319,91 @@ describe('what is charged after a growth', () => {
     // Two charges are kept for the overlays that are still there, and the stuck one is not given back.
     expect(chargedDisplayBytes()).toBe(200);
     expect(free()).toBe(BUDGET - 300);
+
+    delete (stuck as { width?: number }).width;
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    expect([stuck.width, stuck.height]).toEqual([0, 0]);
+    expect(chargedDisplayBytes()).toBe(200);
+    expect(free()).toBe(BUDGET - 200);
   });
+
+  it('keeps a retired charge discoverable when reading a cleared backing throws', () => {
+    const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const refs = mounted();
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    const unreadable = refs[0]!.current!;
+    const sibling = refs[1]!.current!;
+    const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
+    const failure = new Error('backing readback failed');
+    Object.defineProperty(unreadable, 'width', {
+      configurable: true,
+      get: () => {
+        throw failure;
+      },
+      set: (value: number) => width.set!.call(unreadable, value),
+    });
+    refs[0]!.current = null;
+    refs[1]!.current = null;
+
+    try {
+      applyDisplayBacking(refs, 3, 3, 1.5);
+      expect(diagnostic).toHaveBeenCalledWith(
+        'An overlay canvas could not be freed; its memory stays charged',
+        failure
+      );
+      expect([sibling.width, sibling.height]).toEqual([0, 0]);
+      expect(chargedDisplayBytes()).toBe(100);
+      expect(ledger.snapshot().liveBytes).toBe(200);
+    } finally {
+      delete (unreadable as { width?: number }).width;
+    }
+
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    expect([unreadable.width, unreadable.height]).toEqual([0, 0]);
+    expect(ledger.snapshot().liveBytes).toBe(100);
+  });
+
+  it.each(['retired backing', 'in-place replacement'] as const)(
+    'attempts an uncertain release of a %s once and settles the other holders',
+    (mode) => {
+      const diagnostic = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const failure = new Error('holder release outcome is unknown');
+      const release = vi.fn(() => {
+        throw failure;
+      });
+      const refs = mounted();
+      const originalMaterialize = Reservation.prototype.materialize;
+      let confirmLedgerCleanup: (() => unknown) | undefined;
+      const materialize = vi.spyOn(Reservation.prototype, 'materialize').mockImplementationOnce(function (
+        this: Reservation,
+        identity
+      ) {
+        const capability = originalMaterialize.call(this, identity);
+        confirmLedgerCleanup = () => capability.release();
+        return { ...capability, release };
+      });
+      try {
+        applyDisplayBacking(refs, 3, 3, 1.5);
+        if (mode === 'in-place replacement') {
+          applyDisplayBacking(refs, 3, 3, 2);
+          expect(dims(refs)).toEqual(all(6));
+          expect(chargedDisplayBytes()).toBe(432);
+          expect(ledger.snapshot()).toMatchObject({ liveBytes: 532, openReservations: 0 });
+          applyDisplayBacking(refs, 3, 3, 2);
+          expect(dims(refs)).toEqual(all(6));
+        }
+        disposeDisplayBacking();
+        disposeDisplayBacking();
+        expect(release).toHaveBeenCalledOnce();
+        expect(diagnostic).toHaveBeenCalledExactlyOnceWith('An overlay charge release could not be confirmed', failure);
+        expect(ledger.snapshot()).toMatchObject({ liveBytes: 100, openReservations: 0 });
+        expect(dims(refs)).toEqual(all(0));
+      } finally {
+        materialize.mockRestore();
+        confirmLedgerCleanup?.();
+      }
+    }
+  );
 
   it('is nothing at all with no workspace memory policy', () => {
     setExportMemoryPolicy(null);
@@ -298,26 +416,27 @@ describe('what is charged after a growth', () => {
 });
 
 describe('a resize that throws', () => {
-  it('puts every grown overlay back and returns the reservation', () => {
+  it.each([0, 1, 2])('restores the original dimensions when growth fails on overlay %i', (position) => {
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const refs = mounted();
     const height = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height')!;
-    const canvas = refs[1]!.current!;
+    const canvas = refs[position]!.current!;
     Object.defineProperty(canvas, 'height', {
       configurable: true,
       get: () => height.get!.call(canvas) as number,
       set: (v: number) => {
-        if (v === 5) throw new Error('allocation failed');
+        if (v === 8) throw new Error('allocation failed');
         height.set!.call(canvas, v);
       },
     });
-    applyDisplayBacking(refs, 3, 3, 1.5);
+    applyDisplayBacking(refs, 5, 4, 2);
     expect(dims(refs)).toEqual(all(3));
+    expect(scales(refs)).toEqual([null, null, null]);
     expect(free()).toBe(BUDGET);
     expect(keptDisplayScale()).toBe(1);
     delete (canvas as { height?: number }).height;
-    applyDisplayBacking(refs, 3, 3, 1.5);
-    expect(dims(refs)).toEqual(all(5));
+    applyDisplayBacking(refs, 5, 4, 2);
+    expect(dims(refs)).toEqual(all(10, 8));
   });
 
   it('keeps the reservation when an overlay cannot be put back', () => {
@@ -347,8 +466,92 @@ describe('a resize that throws', () => {
     });
     applyDisplayBacking(refs, 3, 3, 1.5);
     expect(keptDisplayScale()).toBe(1);
-    // What was asked for stays reserved: this overlay may well have the new width.
-    expect(free()).toBe(BUDGET - 3 * (100 + 36));
+    // The failed restoration keeps its own charge, while the other two can settle.
+    expect(dims(refs)).toEqual([
+      [3, 3],
+      [5, 3],
+      [3, 3],
+    ]);
+    expect(free()).toBe(BUDGET - (100 + 36));
+    expect(ledger.snapshot().openReservations).toBe(1);
+
+    disposeDisplayBacking();
+    expect([canvas.width, canvas.height]).toEqual([0, 0]);
+    expect(free()).toBe(BUDGET);
+    expect(ledger.snapshot().openReservations).toBe(0);
+    ledger.assertConsistent();
+  });
+});
+
+describe('a growth that is still owed (PE1709)', () => {
+  /** Overlay 1's growth gets as far as its width, then fails, and its width cannot be put back: its growth stays reserved. */
+  function owedGrowth() {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const refs = mounted();
+    const width = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'width')!;
+    const height = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, 'height')!;
+    const canvas = refs[1]!.current!;
+    const control = { grown: false, ignoring: false };
+    Object.defineProperty(canvas, 'width', {
+      configurable: true,
+      get: () => width.get!.call(canvas) as number,
+      set: (v: number) => {
+        if (control.ignoring) return;
+        if (control.grown && v === 3) throw new Error('allocation failed');
+        width.set!.call(canvas, v);
+        if (v === 5) control.grown = true;
+      },
+    });
+    Object.defineProperty(canvas, 'height', {
+      configurable: true,
+      get: () => height.get!.call(canvas) as number,
+      set: (v: number) => {
+        if (control.ignoring) return;
+        if (v === 5) throw new Error('allocation failed');
+        height.set!.call(canvas, v);
+      },
+    });
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    expect(ledger.snapshot().openReservations).toBe(1);
+    return { refs, canvas, control };
+  }
+
+  it('resizes nothing else while a growth is owed, and asks nothing new of the ledger', () => {
+    const { refs } = owedGrowth();
+    const before = dims(refs);
+    // The owed overlay is asked to restore itself again; the others are left alone.
+    const writes = watchWrites([refs[0]!, refs[2]!]);
+    const reserved = ledger.snapshot();
+
+    applyDisplayBacking(refs, 4, 4, 1);
+
+    expect(writes).toEqual([]);
+    expect(dims(refs)).toEqual(before);
+    expect(ledger.snapshot().openReservations).toBe(1);
+    expect(ledger.snapshot().liveBytes).toBe(reserved.liveBytes);
+  });
+
+  it('retires the old backing, never restores it, when its overlay was replaced, and stays reserved until that is confirmed', () => {
+    const { refs, canvas, control } = owedGrowth();
+    const replacement = document.createElement('canvas');
+    replacement.width = 3;
+    replacement.height = 3;
+    refs[1]!.current = replacement;
+    control.ignoring = true;
+
+    applyDisplayBacking(refs, 3, 3, 1.5);
+
+    // Resetting the replaced canvas did not take: its growth stays reserved and nothing is credited for it.
+    expect([canvas.width, canvas.height]).toEqual([5, 3]);
+    expect(ledger.snapshot().openReservations).toBe(1);
+
+    control.ignoring = false;
+    applyDisplayBacking(refs, 3, 3, 1.5);
+
+    expect([canvas.width, canvas.height]).toEqual([0, 0]);
+    expect(ledger.snapshot().openReservations).toBe(0);
+    disposeDisplayBacking();
+    ledger.assertConsistent();
   });
 });
 
@@ -576,5 +779,114 @@ describe('what listens while a growth is refused', () => {
     expect(remove.mock.calls.filter(([type, listener]) => type === 'resize' && listener === added[0]![1])).toHaveLength(
       1
     );
+  });
+});
+
+/**
+ * Three overlays grown to 100 bytes each, the release of one charge failing: `before` it reached the ledger or `after`.
+ * `confirm` is the test's way out, giving the charge back so that nothing stays owed to the next test.
+ */
+function grownWithAFailingRelease(position: number, effect: 'before' | 'after') {
+  const materialize = Reservation.prototype.materialize;
+  let made = 0;
+  let real: HolderCapability | undefined;
+  const release = vi.fn(() => {
+    if (effect === 'after') real!.release();
+    throw new Error('holder release outcome is unknown');
+  });
+  const spy = vi.spyOn(Reservation.prototype, 'materialize').mockImplementation(function (this: Reservation, identity) {
+    const capability = materialize.call(this, identity);
+    if (made++ !== position) return capability;
+    real = capability;
+    return { ...capability, release };
+  });
+  const refs = mounted();
+  applyDisplayBacking(refs, 3, 3, 1.5);
+  spy.mockRestore();
+  const confirm = () => {
+    real!.release();
+    disposeDisplayBacking();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+  };
+  return { refs, release, confirm };
+}
+
+/** Applies a ratio and hands back what it threw, if anything. */
+function thrownByApplying(refs: readonly Ref[], ratio: number): unknown {
+  try {
+    applyDisplayBacking(refs, 3, 3, ratio);
+    return undefined;
+  } catch (error) {
+    return error;
+  }
+}
+
+describe('a shrink (PEWORK-1913)', () => {
+  it.each([0, 63, 64])('with %i bytes free, never leaves a live overlay uncharged', (spare) => {
+    const refs = mounted();
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    leaveFree(spare);
+    applyDisplayBacking(refs, 3, 3, 1.25);
+    expect(dims(refs)).toEqual(all(4));
+    // 192 once every charge is lowered; up to the old 300 if lowering one is put off.
+    expect(ledger.snapshot().liveBytes).toBeGreaterThanOrEqual(192);
+    expect(ledger.snapshot().liveBytes).toBeLessThanOrEqual(300);
+  });
+
+  it.fails('keeps each live overlay charged when the replacement holders are refused', () => {
+    const refs = mounted();
+    applyDisplayBacking(refs, 3, 3, 1.5);
+    const adopt = vi.mocked(ledger.adopt);
+    const original = adopt.getMockImplementation()!;
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    adopt.mockImplementation((identity, bytes) => {
+      if (bytes === 64) throw new LedgerError('over-budget', 'replacement overlay holder refused');
+      return original(identity, bytes);
+    });
+    try {
+      applyDisplayBacking(refs, 3, 3, 1.25);
+      expect(dims(refs)).toEqual(all(4));
+      expect(ledger.snapshot().liveBytes).toBe(300);
+    } finally {
+      adopt.mockImplementation(original);
+    }
+  });
+});
+
+const failingReleases = [0, 1, 2].flatMap((position) =>
+  (['before', 'after'] as const).map((effect) => [position, effect] as const)
+);
+
+describe.each(failingReleases)('a shrink whose release of charge %i fails %s taking effect', (position, effect) => {
+  it('tries that release once, resets no canvas until disposed, and credits nothing unconfirmed', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { refs, release, confirm } = grownWithAFailingRelease(position, effect);
+    try {
+      thrownByApplying(refs, 1.25);
+      thrownByApplying(refs, 1.25);
+      expect(release).toHaveBeenCalledOnce();
+      expect(dims(refs)).toEqual(all(4));
+
+      disposeDisplayBacking();
+      disposeDisplayBacking();
+      expect(release).toHaveBeenCalledOnce();
+      expect(dims(refs)).toEqual(all(0));
+      expect(ledger.snapshot().liveBytes).toBe(effect === 'before' ? 100 : 0);
+    } finally {
+      confirm();
+    }
+  });
+
+  it.fails('lowers the other charges and stops throwing, leaving no live overlay uncharged', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { refs, confirm } = grownWithAFailingRelease(position, effect);
+    try {
+      thrownByApplying(refs, 1.25);
+      expect(thrownByApplying(refs, 1.25)).toBeUndefined();
+      // A release with no effect keeps the old 100, with or without a new 64 beside it.
+      expect(effect === 'before' ? [228, 292] : [192]).toContain(ledger.snapshot().liveBytes);
+    } finally {
+      confirm();
+    }
   });
 });

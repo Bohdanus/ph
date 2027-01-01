@@ -2,13 +2,14 @@
  * Custody of the canvases an Eraser call makes on a layer that has a physical backing, over the REAL Eraser, the REAL
  * backing capture and restoration, and tracked canvases.
  *
- * The books: the call makes an opaque input and takes the coverage the Eraser returns; both are given back, each side
- * once, after the restoration read them and never before; the processed raster, the backing, the layer's own raster and
- * everything the caller holds keep their size and are never touched; the restored backing is bit for bit what an
- * independent statement of the rule gives, whether or not a size setter refuses; and a failure anywhere is reported as
- * itself. The Eraser itself is wrapped by a function that keeps the module export's identity, so the production
- * identity test sees the processor it is meant to recognise, and a test can make that processor hand back a surface it
- * does not own.
+ * The books: the call makes one coverage canvas for the built-in Eraser and no copy of anything into it, and gives it
+ * back, each side once, after the restoration read it and never before; the processed raster, the backing, the layer's
+ * own raster and everything the caller holds keep their size and are never touched; the restored backing is bit for bit
+ * what an independent statement of the rule gives, whether or not a size setter refuses; and a failure anywhere is
+ * reported as itself. Any other processor is handed an opaque input, which the call owns, and keeps what it answers.
+ *
+ * The coverage of the rule, and the reference of the comparison at the end, are the Eraser's own answer over an opaque
+ * white source drawn into its canvas: the way the coverage was made before it was made on one canvas.
  *
  * The sweep length is 40 seeds and 120 repeated calls by default. Set RASTER_BACKING_SWEEP_SEEDS and
  * RASTER_BACKING_SWEEP_CALLS for a long run.
@@ -23,26 +24,13 @@ import {
   usesAfterRelease,
   zeroings,
 } from '../../__tests__/fixtures/trackedCanvas.ts';
-import { eraser } from '../../tools/eraser.ts';
+import { eraser, produceBuiltinEraserCoverage } from '../../tools/eraser.ts';
 import { resolveToolProcessorVersion } from '../../tools/processorVersions.ts';
 import { findToolProcessor, toolProcessors } from '../../tools/toolProcessors.ts';
 import type { ToolArgs } from '../tool-types.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { captureRasterBacking } from '../raster-backing.ts';
 import { restoreToolRasterBacking } from '../raster-processor-backing.ts';
-
-const hook = vi.hoisted(() => ({
-  /** Replaces what the Eraser answers while it is set: the one call a restoration makes measures the coverage. */
-  answer: null as null | ((params: Record<string, unknown>, real: () => unknown[]) => unknown[]),
-}));
-
-vi.mock('../../tools/eraser.ts', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../tools/eraser.ts')>();
-  const wrapped = (params: never) => (args: never) => {
-    const real = () => (actual.eraser as (p: never) => (a: never) => unknown[])(params)(args);
-    return hook.answer ? hook.answer(params as Record<string, unknown>, real) : real();
-  };
-  return { ...actual, eraser: wrapped };
-});
 
 const SEEDS = Number(process.env.RASTER_BACKING_SWEEP_SEEDS ?? '40');
 const CALLS = Number(process.env.RASTER_BACKING_SWEEP_CALLS ?? '120');
@@ -111,10 +99,8 @@ beforeEach(() => {
   made = installTrackedCanvas();
   vi.stubGlobal('OffscreenCanvas', ScriptedCanvas as unknown as typeof OffscreenCanvas);
   arm();
-  hook.answer = null;
 });
 afterEach(() => {
-  hook.answer = null;
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -246,15 +232,17 @@ const untouched = (canvases: readonly TrackedCanvas[]) => canvases.every((canvas
 
 describe('an Eraser call on a layer with a physical backing', () => {
   it.each([0, 1, 2, 3, 4])(
-    'gives back the opaque input and the coverage once per side and returns the restored backing (seed %i)',
+    'makes one coverage canvas, copies nothing into it, gives it back once per side and returns the backing (seed %i)',
     (seed) => {
       const held = stage(seed);
       arm();
       const result = restore(held);
       const fresh = made.slice(held.first);
 
-      expect(fresh).toHaveLength(2);
-      expect(fresh.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
+      expect(fresh).toHaveLength(1);
+      expect(fresh[0]!.constructedAs).toEqual([held.s.size.width, held.s.size.height]);
+      expect(fresh[0]!.events.filter(({ kind }) => kind === 'draw')).toEqual([]);
+      expect(fresh.map(zeroings)).toEqual(['1w/1h']);
       expect(fresh.every(releasedAfterLastUse)).toBe(true);
       expect(usesAfterRelease(made)).toEqual([]);
       // The restored backing is the layer's own physical raster, edited where the Eraser touched it.
@@ -323,50 +311,42 @@ describe('an Eraser call on a layer with a physical backing', () => {
 });
 
 describe('a size setter that refuses while the scratch is given back', () => {
-  const TARGETS = [
-    ['the opaque input', 0],
-    ['the coverage', 1],
-  ] as const;
-  it.each(
-    TARGETS.flatMap(([name, order]) =>
-      (['width', 'height', 'both'] as const).map((side) => [name, order, side] as const)
-    )
-  )('keeps the restored result exactly as it would be, with %s refusing %s (call %#)', (_name, order, side) => {
-    for (const seed of [0, 1, 3]) {
-      const clean = stage(seed);
-      arm();
-      const cleanBytes = bytes(restore(clean));
+  it.each(['width', 'height', 'both'] as const)(
+    'keeps the restored result exactly as it would be, with the coverage refusing %s',
+    (side) => {
+      for (const seed of [0, 1, 3]) {
+        const clean = stage(seed);
+        arm();
+        const cleanBytes = bytes(restore(clean));
 
-      const held = stage(seed);
-      arm({ refuse: new Map([[order, side as Refusal]]) });
-      const result = restore(held);
-      const fresh = made.slice(held.first);
+        const held = stage(seed);
+        arm({ refuse: new Map([[0, side as Refusal]]) });
+        const result = restore(held);
+        const fresh = made.slice(held.first);
 
-      expect(result).toBe(held.backing.canvas);
-      expect(bytes(result)).toBe(cleanBytes);
-      expect(bytes(result)).toBe(held.reference);
-      // Both sides of both scratch canvases were tried once, whatever the refused one did.
-      expect(fresh.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
-      expect(fresh[order]!.events.filter(({ kind }) => kind.startsWith('set-'))).toHaveLength(2);
-      expect(fresh[1 - order]!.released).toBe(true);
+        expect(result).toBe(held.backing.canvas);
+        expect(bytes(result)).toBe(cleanBytes);
+        expect(bytes(result)).toBe(held.reference);
+        // Both sides of the coverage were tried once, whatever the refused one did.
+        expect(fresh.map(zeroings)).toEqual(['1w/1h']);
+        expect(fresh[0]!.events.filter(({ kind }) => kind.startsWith('set-'))).toHaveLength(2);
+      }
     }
-  });
+  );
 
-  it('does not replace the failure of the restoration, and still tries the other side and the other canvas', () => {
+  it('does not replace the failure of the restoration, and still tries the other side', () => {
     const held = stage(2);
     arm({ refuse: new Map([[0, 'width']]) });
     // A position off the pixel grid is what restoring onto a denser raster refuses.
     expect(() => restore(held, { x: 0.5 })).toThrowError(/Invalid raster backing placement/);
     const fresh = made.slice(held.first);
 
-    expect(fresh).toHaveLength(2);
-    expect(fresh.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
-    expect(fresh[1]!.released).toBe(true);
+    expect(fresh.map(zeroings)).toEqual(['1w/1h']);
   });
 });
 
 describe('a failure at each step of the call', () => {
-  it('refuses with the context error and gives back the opaque input when the 2d context is missing', () => {
+  it('refuses with the context error and gives back the coverage canvas when the 2d context is missing', () => {
     const held = stage(0);
     arm({ nullContext: new Set([0]) });
 
@@ -379,61 +359,78 @@ describe('a failure at each step of the call', () => {
     expect(bytes(held.backing.canvas)).toBe(held.before);
   });
 
-  it('gives back both scratch canvases when the restoration cannot read the coverage', () => {
+  it.each([
+    ['the stroke', 0],
+    ['the restoration', 1],
+  ] as const)('gives back the coverage canvas when %s cannot read it', (_name, nth) => {
     const held = stage(0);
-    // The coverage is the second canvas the call makes; its first read is the Eraser's own, its second the restoration's.
-    arm({ readFails: new Map([[1, 1]]) });
+    // The first read of the coverage is the Eraser's own, the second the restoration's.
+    arm({ readFails: new Map([[0, nth]]) });
 
     expect(() => restore(held)).toThrowError('read refused');
 
     const fresh = made.slice(held.first);
-    expect(fresh).toHaveLength(2);
-    expect(fresh.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
+    expect(fresh.map(zeroings)).toEqual(['1w/1h']);
     expect(untouched([held.processed, held.backing.canvas as unknown as TrackedCanvas])).toBe(true);
     expect(bytes(held.backing.canvas)).toBe(held.before);
   });
 
-  it('gives back both scratch canvases when the restoration cannot read the processed raster', () => {
+  it('never reads the processed raster, so one that cannot be read does not stop the restoration (PEWORK-2066)', () => {
     const held = stage(0);
-    (held.processed as ScriptedCanvas).failEveryRead = true;
+    const processed = held.processed as ScriptedCanvas;
+    processed.failEveryRead = true;
     arm();
+    const readBefore = processed.reads;
 
-    expect(() => restore(held)).toThrowError('read refused');
+    expect(() => restore(held)).not.toThrow();
 
+    expect(processed.reads).toBe(readBefore);
     const fresh = made.slice(held.first);
-    expect(fresh.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
+    expect(fresh.map(zeroings)).toEqual(['1w/1h']);
     expect(dims(held.processed)).toBe(`${held.s.size.width}x${held.s.size.height}`);
   });
 
-  it('gives back the coverage even when the coverage the Eraser made is the wrong size, and reports that', () => {
+  it('gives back the coverage canvas when the restoration refuses its placement', () => {
     const held = stage(0);
-    hook.answer = (params) => [
-      new OffscreenCanvas((params.size as { width: number }).width + 1, (params.size as { height: number }).height),
-    ];
+    held.processed = new OffscreenCanvas(held.s.size.width + 1, held.s.size.height) as unknown as TrackedCanvas;
+    const first = made.length;
     arm();
 
-    expect(() => restore(held)).toThrowError(/Invalid eraser coverage placement/);
+    expect(() => restore(held, { x: -1 })).toThrowError(/Invalid eraser coverage placement/);
 
-    const fresh = made.slice(held.first);
-    expect(fresh.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
+    expect(made.slice(first).map(zeroings)).toEqual(['1w/1h']);
   });
 });
 
-describe('a coverage the call does not own', () => {
-  const answerWith = (pick: (held: Held, params: Record<string, unknown>) => unknown) => (held: Held) => {
-    hook.answer = (params) => [pick(held, params)];
-  };
+/** The registry's Eraser behind a function that is not the built-in one, which `answer` may also replace. */
+const otherProcessor = (answer?: (params: Record<string, unknown>) => unknown) => ({
+  ...processor(),
+  imageProcessor: ((params: never) => (args: never) =>
+    answer ? [answer(params)] : (eraser as unknown as (p: never) => (a: never) => unknown[])(params)(args)) as never,
+});
 
+const restoreWith = (held: Held, definition: ReturnType<typeof otherProcessor>) =>
+  restoreToolRasterBacking(
+    held.backing,
+    asSource(held.processed),
+    { x: 0, y: 0, ...held.s.size },
+    undefined,
+    definition,
+    held.s.args,
+    held.s.size
+  );
+
+describe('a coverage the call does not own', () => {
   it.each([
     ['the processed raster', (held: Held) => held.processed],
     ['the backing', (held: Held) => held.backing.canvas],
   ])('never retires it when it is %s', (_name, pick) => {
     const held = stage(0);
-    answerWith((h) => pick(h) as never)(held);
+    const definition = otherProcessor(() => pick(held));
     arm();
     // Wrong size for the coverage rule, so the restoration refuses; the alias must still be untouched.
     try {
-      restore(held);
+      restoreWith(held, definition);
     } catch {
       // The refusal is not what is under test.
     }
@@ -447,11 +444,13 @@ describe('a coverage the call does not own', () => {
   it('never retires a surface that is not a canvas', () => {
     const held = stage(0);
     const bitmapLike = { width: held.s.size.width, height: held.s.size.height, close: vi.fn() };
-    answerWith(() => bitmapLike)(held);
     arm();
 
     try {
-      restore(held);
+      restoreWith(
+        held,
+        otherProcessor(() => bitmapLike)
+      );
     } catch {
       // A bitmap carrier has no context to read: the refusal is not what is under test.
     }
@@ -464,18 +463,8 @@ describe('a coverage the call does not own', () => {
 
   it('never retires the coverage of an Eraser that is only wrapped, and still gives back its own opaque input', () => {
     const held = stage(2);
-    const wrapped = (params: never) => (args: never) =>
-      (eraser as unknown as (p: never) => (a: never) => unknown[])(params)(args);
     arm();
-    const result = restoreToolRasterBacking(
-      held.backing,
-      asSource(held.processed),
-      { x: 0, y: 0, ...held.s.size },
-      undefined,
-      { ...processor(), imageProcessor: wrapped as never },
-      held.s.args,
-      held.s.size
-    );
+    const result = restoreWith(held, otherProcessor());
     const fresh = made.slice(held.first);
 
     // Same pixels as the recognised Eraser gives: the coverage is still honoured.
@@ -488,10 +477,12 @@ describe('a coverage the call does not own', () => {
 
   it('retires a coverage that is the opaque input it was handed once it is no longer read', () => {
     const held = stage(0);
-    answerWith((_held, params) => params.bitmap)(held);
     arm();
 
-    restore(held);
+    restoreWith(
+      held,
+      otherProcessor((params) => params.bitmap)
+    );
 
     const opaque = made[held.first]!;
     expect([opaque.width, opaque.height]).toEqual([0, 0]);
@@ -518,7 +509,7 @@ describe('the registry', () => {
 });
 
 describe('repeated calls and seeded scenes', () => {
-  it(`give back 2 canvases per call and keep every caller surface alive over ${CALLS} calls`, () => {
+  it(`give back the one canvas of each call and keep every caller surface alive over ${CALLS} calls`, () => {
     const held = stage(3);
     const mark = made.length;
     const expected = bytes(held.backing.canvas);
@@ -528,7 +519,7 @@ describe('repeated calls and seeded scenes', () => {
     }
     const fresh = made.slice(mark);
 
-    expect(fresh).toHaveLength(2 * CALLS);
+    expect(fresh).toHaveLength(CALLS);
     expect(fresh.filter((canvas) => zeroings(canvas) !== '1w/1h')).toHaveLength(0);
     expect(untouched([held.processed, held.backing.canvas as unknown as TrackedCanvas])).toBe(true);
     // Erasing again over an already erased cell can only lower alpha further: the byte length never changes.
@@ -540,14 +531,13 @@ describe('repeated calls and seeded scenes', () => {
     for (let seed = 100; seed < 100 + SEEDS; seed++) {
       for (const refusal of [undefined, 'width', 'height', 'both'] as const) {
         const held = stage(seed);
-        const order = seed % 2;
-        arm(refusal ? { refuse: new Map([[order, refusal]]) } : {});
+        arm(refusal ? { refuse: new Map([[0, refusal]]) } : {});
         const result = restore(held);
         const fresh = made.slice(held.first);
         const label = `seed ${seed} ${refusal ?? 'none'}`;
         if (result !== held.backing.canvas) problems.push(`${label}: result is not the backing`);
         if (bytes(result) !== held.reference) problems.push(`${label}: pixels differ from the rule`);
-        if (fresh.length !== 2 || fresh.some((canvas) => zeroings(canvas) !== '1w/1h'))
+        if (fresh.length !== 1 || fresh.some((canvas) => zeroings(canvas) !== '1w/1h'))
           problems.push(`${label}: books ${fresh.map(zeroings)}`);
         if (
           !untouched([held.processed, held.backing.canvas as unknown as TrackedCanvas, held.s.original, held.s.logical])
@@ -556,5 +546,134 @@ describe('repeated calls and seeded scenes', () => {
       }
     }
     expect(problems).toEqual([]);
+  });
+});
+
+type Stroke = Record<string, unknown>;
+
+/**
+ * The context settings each stroke and rectangle fill is made under. The pixel double rasterises no path and does not
+ * composite `destination-out`, so for the Block and the legacy Pencil these calls are what it can compare.
+ */
+const paintStates = () => {
+  const states: string[] = [];
+  const context = new OffscreenCanvas(1, 1).getContext('2d')!;
+  const prototype = Object.getPrototypeOf(context) as Record<'stroke' | 'fillRect', (...args: number[]) => void>;
+  for (const call of ['stroke', 'fillRect'] as const) {
+    const own = prototype[call];
+    vi.spyOn(prototype, call).mockImplementation(function (this: OffscreenCanvasRenderingContext2D, ...args) {
+      states.push(
+        JSON.stringify([
+          call,
+          args,
+          this.globalAlpha,
+          this.globalCompositeOperation,
+          this.strokeStyle,
+          this.fillStyle,
+          this.lineWidth,
+          this.lineCap,
+          this.lineJoin,
+          this.imageSmoothingEnabled,
+        ])
+      );
+      own.apply(this, args);
+    });
+  }
+  return states;
+};
+
+describe('the coverage made on one canvas against the coverage made from an opaque source', () => {
+  const line = [
+    { x: 1, y: 1 },
+    { x: 5, y: 3 },
+  ];
+  const cells = { x: 0, y: 0, width: 3, height: 3 };
+  const rasterMask = {
+    ...encodeRasterSelectionMask(Uint8Array.of(1, 1, 0, 1, 1, 1, 0, 1, 1), 3, 3, cells)!,
+    x: 1,
+    y: 0,
+  };
+  const MODES: [string, Stroke][] = [
+    ['brush tip', { mode: 'brush' }],
+    ['brush flow', { mode: 'brush', flow: 40 }],
+    ['pencil flow', { mode: 'pencil', flow: 100 }],
+    ['pencil legacy', { mode: 'pencil' }],
+    ['block', { mode: 'block' }],
+  ];
+  const OPTIONS: [string, Stroke][] = [
+    ['partial alpha', { alpha: 0.6, points: line }],
+    ['full alpha, hard', { alpha: 1, hardness: 100, points: line }],
+    ['feathered tip', { alpha: 0.9, hardness: 0, points: line }],
+    ['zero alpha', { alpha: 0, points: line }],
+    ['invalid alpha', { alpha: 2, points: line }],
+    ['a single point', { points: [{ x: 2, y: 2 }] }],
+    ['no points', { points: [] }],
+    ['off the raster', { points: [{ x: -40, y: -40 }] }],
+    ['a raster mask selection', { points: line, selection: { points: [], rasterMask, featherRadius: 0 } }],
+    ['a feathered selection', { points: line, selection: { points: [], rasterMask, featherRadius: 1 } }],
+    ['the Background', { points: line, backgroundPaint: '#336699' }],
+    [
+      'the Background under a selection',
+      { points: line, backgroundPaint: '#336699', selection: { points: [], rasterMask, featherRadius: 0 } },
+    ],
+  ];
+  const CASES = MODES.flatMap(([mode, modeArgs]) =>
+    OPTIONS.map(([option, optionArgs]) => [`${mode}, ${option}`, { ...modeArgs, ...optionArgs }] as const)
+  );
+
+  it.each(CASES)('is the same coverage and the same restored backing: %s', (name, settings) => {
+    const args = {
+      toolName: 'eraser',
+      lineWidth: 3,
+      alpha: 0.7,
+      hardness: 50,
+      spacing: 25,
+      color: '#123456',
+      ...settings,
+    } as unknown as ToolArgs;
+    const size = { width: 6, height: 4 };
+    const states = paintStates();
+    const coverageArgs = { ...(args as unknown as Stroke) };
+    delete coverageArgs.backgroundPaint;
+
+    const source = new OffscreenCanvas(size.width, size.height) as unknown as TrackedCanvas;
+    source.ctx.pixels.fill(255);
+    const before = eraser({ bitmap: asSource(source), size })(
+      coverageArgs as unknown as ToolArgs
+    )[0] as unknown as TrackedCanvas;
+    const beforeStates = states.splice(0);
+    const after = produceBuiltinEraserCoverage(size, coverageArgs as unknown as ToolArgs) as unknown as TrackedCanvas;
+
+    expect(bytes(after)).toBe(bytes(before));
+    // Only the dab paths write alpha in this double.
+    const erases = !/^(pencil legacy|block)/.test(name) && !/zero alpha|no points|off the raster/.test(name);
+    const data = readPixelSource(after)!.data;
+    expect(data.some((value, index) => index % 4 === 3 && value !== 255)).toBe(erases);
+    // The one call more is the white fill of the sheet, under the default settings.
+    const [sheet, ...strokeCalls] = states.splice(0);
+    expect(JSON.parse(sheet!).slice(0, 4)).toEqual(['fillRect', [0, 0, 6, 4], 1, 'source-over']);
+    expect(strokeCalls).toEqual(beforeStates);
+    expect(after.ctx.recordedMarks).toEqual(before.ctx.recordedMarks);
+
+    for (const scale of [1.5, 2]) {
+      const rand = mulberry(17);
+      const original = painted(size.width * scale, size.height * scale, rand);
+      const logical = painted(size.width, size.height, rand);
+      const run = (definition: ReturnType<typeof otherProcessor>) => {
+        const backing = captureRasterBacking(asSource(original), asSource(logical), size)!;
+        return bytes(
+          restoreToolRasterBacking(
+            backing,
+            asSource(logical),
+            { x: 0, y: 0, ...size },
+            undefined,
+            definition,
+            args,
+            size
+          )
+        );
+      };
+      expect(run(processor() as never)).toBe(run(otherProcessor()));
+    }
   });
 });

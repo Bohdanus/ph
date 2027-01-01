@@ -1,9 +1,11 @@
 import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
+import { pageView, type HeavyRelease } from '../../contexts/open-physical-scope.ts';
 import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import { admitQuickSelectionStroke } from '../../contexts/quick-selection-admission.ts';
@@ -16,11 +18,11 @@ import {
 import { canvasToDocumentPoint, documentFrameFromSize, type DocumentFrame } from '../../contexts/document-frame.ts';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts';
 import { readCanvasImageDataAtLogicalSize } from '../../util/canvas-image-data.ts';
-import { createSelectionRasterOutlineCanvas, type SelectionRasterOutline } from '../../hooks/useSelectionAnts.ts';
+import { withTransientSelectionOutline, type SelectionRasterOutline } from '../../hooks/useSelectionAnts.ts';
 import {
   QUICK_SELECTION_SOURCE_TOOL,
   appendQuickSelectionStrokeSeeds,
-  createQuickSelectionAccumulator,
+  createQuickSelectionAccumulatorFromOwnedMask,
   createQuickSelectionPolygon,
   createQuickSelectionStrokeSeedSampler,
   growAlongStroke,
@@ -140,6 +142,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   const selectionDraftStartedRef = useRef(false);
   /** Gives back the stroke's working-set charge; null when nothing is held or no ledger is installed. */
   const releaseWorkspaceRef = useRef<(() => void) | null>(null);
+  /** The page, held from before the readback until the stroke's buffers are gone. */
+  const releasePageRef = useRef<HeavyRelease | null>(null);
   /** A handler that may still hold the stroke's buffers is on the stack. */
   const holdingBuffersRef = useRef(false);
   const strokeDocumentContextRef = useRef<{
@@ -162,9 +166,6 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   const strokeToleranceRef = useRef<number>(args?.tolerance ?? 0);
   const selectionChangedRef = useRef(false);
   const previewPointsRef = useRef<Point[][] | null>(null);
-  const previewRasterRef = useRef<{ outline: SelectionRasterOutline; x: number; y: number; scale: number } | null>(
-    null
-  );
   const previewAnimationFrameRef = useRef<number | null>(null);
 
   /**
@@ -215,28 +216,24 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   function refreshPreview(accumulator: QuickSelectionAccumulator): void {
     const { mask, width, height, scale } = accumulator.preview;
     const polygon = createQuickSelectionPolygon(mask, width, height);
+    const previewSize = { width: accumulator.width, height: accumulator.height };
     if (polygon?.rasterMask) {
-      const outline = createSelectionRasterOutlineCanvas(polygon.rasterMask);
-      previewRasterRef.current =
-        outline === null
-          ? null
-          : { outline, x: (polygon.bounds.x - 1) * scale, y: (polygon.bounds.y - 1) * scale, scale };
       previewPointsRef.current = null;
-    } else {
-      previewRasterRef.current = null;
-      previewPointsRef.current =
-        polygon?.points.map((contour) =>
-          contour.map((point) => ({
-            x: Math.min(point.x * scale, accumulator.width),
-            y: Math.min(point.y * scale, accumulator.height),
-          }))
-        ) ?? null;
+      const x = (polygon.bounds.x - 1) * scale;
+      const y = (polygon.bounds.y - 1) * scale;
+      withTransientSelectionOutline(polygon.rasterMask, (outline) =>
+        redrawOverlay({ previewRaster: outline && { outline, x, y, scale }, previewSize })
+      );
+      return;
     }
-    redrawOverlay({
-      previewPoints: previewPointsRef.current,
-      previewRaster: previewRasterRef.current,
-      previewSize: { width: accumulator.width, height: accumulator.height },
-    });
+    previewPointsRef.current =
+      polygon?.points.map((contour) =>
+        contour.map((point) => ({
+          x: Math.min(point.x * scale, accumulator.width),
+          y: Math.min(point.y * scale, accumulator.height),
+        }))
+      ) ?? null;
+    redrawOverlay({ previewPoints: previewPointsRef.current, previewSize });
   }
 
   function schedulePreview(accumulator: QuickSelectionAccumulator): void {
@@ -296,6 +293,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     if (holdingBuffersRef.current || claimedGestureRef.current) return;
     releaseWorkspaceRef.current?.();
     releaseWorkspaceRef.current = null;
+    releasePageRef.current?.();
+    releasePageRef.current = null;
   }, []);
 
   /** Runs a handler and returns the charge only once it has returned, if it left no stroke behind. */
@@ -329,7 +328,6 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     strokeModeRef.current = null;
     selectionChangedRef.current = false;
     previewPointsRef.current = null;
-    previewRasterRef.current = null;
     releaseIdleWorkspace();
   }, [releaseIdleWorkspace]);
 
@@ -384,7 +382,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !args) return;
-    if (renderSelector.source === 'pending') return;
+    // The canvas is reused from photo to photo, so one still marked with another document is as stale as a pending one.
+    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvasRef.current, documentId)) return;
     if (isDocumentGestureOpen()) return;
     if (!isPointerDownValid(event)) return;
 
@@ -416,6 +415,19 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       // base makes a `subtract` stroke select nothing — the same no-op Photoshop gives a
       // subtract brush with no selection to subtract from.
       const activeSelection = getActiveSelection(selections, activeSelectionId);
+      // The page first: a file being opened, other heavy work, a release callback or unfreed memory owns it, and then
+      // nothing is read. The numeric budget below says the stroke fits, not that it may run beside another producer.
+      const page = pageView();
+      const owner = page.releaseExecuting() ? null : page.holdHeavy('Quick Selection stroke');
+      if (!owner) {
+        releasePointer();
+        reportCommandRefusal(
+          { code: 'commit-refused', message: 'Wait for the current operation to finish, then try again.' },
+          commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+        );
+        return;
+      }
+      releasePageRef.current = owner;
       // Asked before the readback: a refused stroke allocates nothing and leaves nothing behind.
       const admission = admitQuickSelectionStroke(canvasRef.current, totalSize, activeSelection ?? null);
       if (admission && !admission.ok) {
@@ -462,7 +474,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       const baseMask = activeSelection
         ? rasterizeSelectionState(activeSelection, size, { x: documentFrame.x, y: documentFrame.y })
         : null;
-      const accumulator = createQuickSelectionAccumulator(size, baseMask);
+      const accumulator = createQuickSelectionAccumulatorFromOwnedMask(size, baseMask);
       const seedSampler = createQuickSelectionStrokeSeedSampler(args.size);
       const point = getLocalCoords(event);
 
@@ -476,7 +488,6 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       seedSamplerRef.current = seedSampler;
       selectionChangedRef.current = false;
       previewPointsRef.current = null;
-      previewRasterRef.current = null;
 
       dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: QUICK_SELECTION_SOURCE_TOOL } });
       selectionDraftStartedRef.current = true;
@@ -573,7 +584,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     if (!selection || !selectionChanged) {
       try {
         if (shouldClearEmptiedSelection) {
-          clearSelections();
+          if (clearSelections() === false) cancelSelectionDraft();
           selectionDraftStartedRef.current = false;
         } else {
           cancelSelectionDraft();
@@ -591,7 +602,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     // into a local mask and repainted the overlay; the store saw nothing until here, so a
     // drag of any length is one undoable edit.
     try {
-      commitSelection(selection, 'create');
+      // Refused, and said by the writer. The stroke's pointer is gone, so it ends as an abort.
+      if (commitSelection(selection, 'create') === false) cancelSelectionDraft();
       selectionDraftStartedRef.current = false;
     } catch (error) {
       cancelSelectionDraft();

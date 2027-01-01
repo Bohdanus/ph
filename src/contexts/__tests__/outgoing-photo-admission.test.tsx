@@ -1,5 +1,11 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 /** The profile judgement has its own suite; here it only has to grant B a known charge. */
 vi.mock('../../engine/memory/decode-profile-qualification.ts', () => ({
@@ -88,7 +94,13 @@ function openA() {
   const documentId = `outgoing-${++sequence}`;
   opened.push(documentId);
   const rasters = { base: bitmap(10, 10), deleted: bitmap(3, 3), redo: bitmap(5, 5), clip: bitmap(9, 9) };
-  const { result } = renderHook(() => useStore(), { wrapper: StoreProvider });
+  const { result } = renderHook(
+    () => {
+      const [store, dispatch] = useStore();
+      return [store, withFixtureTopology(store.getCurrentState, dispatch)] as ReturnType<typeof useStore>;
+    },
+    { wrapper: StoreProvider }
+  );
   const layers = { base: imageLayer('base', rasters.base) };
   act(() => {
     result.current[1]({
@@ -437,6 +449,20 @@ describe('admission that charges the outgoing photo', () => {
     expect(b.slice).not.toHaveBeenCalled();
     expect(ledger.snapshot()).toMatchObject(empty());
     end?.();
+  });
+
+  it.each([
+    ['Select the Move tool and try again.', { type: 'SET_TOOL_NAME', payload: 'brush' }],
+    ['Clear the selection and try again.', { type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'select' } }],
+  ])('tells the person to "%s" when that is why the photo cannot be counted', async (remedy, action) => {
+    const a = openA();
+    install(1_000_000);
+    act(() => a.dispatch(action as never));
+
+    const result = await reserve(fileB().file, a.picked());
+
+    expect(result).toMatchObject({ ok: false, reason: 'outgoing-unknown', message: expect.stringContaining(remedy) });
+    expect(ledger.snapshot()).toMatchObject(empty());
   });
 
   it.each([

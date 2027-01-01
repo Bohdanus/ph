@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -96,6 +97,8 @@ describe('task worktree provisioning', () => {
 
     expect(created).toMatchObject({ created: true, baseSha: options.base });
     expect(reused).toMatchObject({ created: false, baseSha: options.base, worktreePath: created.worktreePath });
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', reused.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
     expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
     expect(options.installDeps).toHaveBeenCalledTimes(2);
   });
@@ -174,6 +177,76 @@ describe('task worktree provisioning', () => {
     expect(repo.git('-C', failure.receipt.worktreePath, 'log', '-1', '--format=%s')).toBe('advanced during install');
   });
 
+  it('reports tracked-file drift during dependency installation and does not authorize a retry', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const trackedFile = join(created.worktreePath, 'README.md');
+    options.installDeps.mockImplementation(() => writeFileSync(trackedFile, 'changed during install\n'));
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('reviewed task checkout must be clean'),
+      receipt: {
+        worktreePath: created.worktreePath,
+        nextAction: 'preserve-for-actual-owner',
+      },
+    });
+    expect(readFileSync(trackedFile, 'utf8')).toBe('changed during install\n');
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+  });
+
+  it.each(['removed', 'replaced'])(
+    'refuses pinned provisioning when the owner receipt is %s during dependencies',
+    async (change) => {
+      const repo = createRepo();
+      const options = reviewedOptions(repo);
+      const created = await provisionTask(options);
+      const ownerGitDir = currentGitDir(created.worktreePath);
+      const originalOwner = readOwnerRecord(ownerGitDir, {
+        worktreePath: created.worktreePath,
+        branch: created.branch,
+      });
+      const ownerPath = join(ownerGitDir, 'ph-owner.json');
+      options.installDeps.mockImplementation(() => {
+        if (change === 'removed') {
+          rmSync(ownerPath);
+        } else {
+          writeFileSync(
+            ownerPath,
+            JSON.stringify({ ...originalOwner, id: '0'.repeat(32), token: '1'.repeat(32) }, null, 2) + '\n'
+          );
+        }
+      });
+
+      const failure = await provisionTask(options).catch((error) => error);
+
+      expect(failure).toMatchObject({
+        stage: 'dependencies',
+        message: expect.stringContaining('owner receipt changed or is unreadable'),
+        receipt: {
+          worktreePath: created.worktreePath,
+          nextAction: 'preserve-for-actual-owner',
+        },
+      });
+      expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+      expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+      if (change === 'removed') {
+        expect(existsSync(ownerPath)).toBe(false);
+      } else {
+        expect(
+          readOwnerRecord(ownerGitDir, { worktreePath: created.worktreePath, branch: created.branch })
+        ).toMatchObject({
+          id: '0'.repeat(32),
+          token: '1'.repeat(32),
+        });
+      }
+    }
+  );
+
   function beginNoDiffMerge(repo, options, worktree) {
     const incoming = repo.git('commit-tree', options.expectTree, '-p', options.base, '-m', 'empty incoming commit');
     repo.git('-C', worktree, 'merge', '--no-ff', '--no-commit', incoming);
@@ -222,6 +295,102 @@ describe('task worktree provisioning', () => {
     expect(repo.git('-C', failure.receipt.worktreePath, 'rev-parse', 'MERGE_HEAD')).toBe(incoming);
   });
 
+  it('refuses a private Git directory change during dependencies and preserves the changed pointer', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const expectedGitDir = currentGitDir(created.worktreePath);
+    const replacementGitDir = join(repo.root, '.kilo', 'copied-task-git-dir');
+    const pointer = join(created.worktreePath, '.git');
+    options.installDeps.mockImplementation((worktreePath) => {
+      cpSync(expectedGitDir, replacementGitDir, { recursive: true });
+      writeFileSync(join(replacementGitDir, 'commondir'), repo.commonDir + '\n');
+      writeFileSync(join(replacementGitDir, 'gitdir'), pointer + '\n');
+      writeFileSync(pointer, 'gitdir: ' + replacementGitDir + '\n');
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('Git directory or worktree changed'),
+      receipt: { worktreePath: created.worktreePath },
+    });
+    expect(readFileSync(pointer, 'utf8')).toBe('gitdir: ' + replacementGitDir + '\n');
+    expect(realpathSync(currentGitDir(created.worktreePath))).toBe(realpathSync(replacementGitDir));
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+  });
+
+  it('refuses a common Git directory change during dependencies and preserves the checkout', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const gitDir = currentGitDir(created.worktreePath);
+    const replacementCommonDir = join(repo.root, '.kilo', 'copied-common-dir');
+    cpSync(repo.commonDir, replacementCommonDir, { recursive: true });
+    options.installDeps.mockImplementation(() => {
+      writeFileSync(join(gitDir, 'commondir'), replacementCommonDir + '\n');
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('does not use the designated common Git directory'),
+      receipt: { nextAction: 'preserve-for-actual-owner' },
+    });
+    expect(readFileSync(join(gitDir, 'commondir'), 'utf8')).toBe(replacementCommonDir + '\n');
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+  });
+
+  it('refuses an unreadable registration backlink discovered during dependencies', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const unknownAdminDir = join(repo.commonDir, 'worktrees', 'unreadable-registration');
+    options.installDeps.mockImplementation(() => {
+      mkdirSync(unknownAdminDir, { recursive: true });
+      symlinkSync(join(created.worktreePath, '.git'), join(unknownAdminDir, 'gitdir'));
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('not the unique registered directory'),
+      receipt: { nextAction: 'preserve-for-actual-owner' },
+    });
+    expect(existsSync(join(unknownAdminDir, 'gitdir'))).toBe(true);
+    expect(options.installDeps).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a copied private Git directory that was substituted before pinned reuse', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const registeredGitDir = currentGitDir(created.worktreePath);
+    const replacementGitDir = join(repo.root, '.kilo', 'unregistered-task-git-dir');
+    const pointer = join(created.worktreePath, '.git');
+    cpSync(registeredGitDir, replacementGitDir, { recursive: true });
+    writeFileSync(join(replacementGitDir, 'commondir'), repo.commonDir + '\n');
+    writeFileSync(join(replacementGitDir, 'gitdir'), pointer + '\n');
+    writeFileSync(pointer, 'gitdir: ' + replacementGitDir + '\n');
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      message: expect.stringContaining('private Git directory does not match its registration'),
+      receipt: { nextAction: 'preserve-for-actual-owner' },
+    });
+    expect(readFileSync(pointer, 'utf8')).toBe('gitdir: ' + replacementGitDir + '\n');
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
   it('rejects inherited index routing before acquiring a lock for a reviewed checkout', async () => {
     const repo = createRepo();
     const options = reviewedOptions(repo);
@@ -229,6 +398,24 @@ describe('task worktree provisioning', () => {
     vi.stubEnv('GIT_INDEX_FILE', join(repo.root, 'alternate-index'));
     try {
       await expect(provisionTask({ ...options, acquireLock })).rejects.toThrow('inherited Git routing: GIT_INDEX_FILE');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(acquireLock).not.toHaveBeenCalled();
+    expect(options.install).not.toHaveBeenCalled();
+  });
+
+  it('rejects inherited global Git config before it can hide tracked mode drift', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const acquireLock = vi.fn();
+    const configPath = join(repo.root, 'reviewed-gitconfig');
+    writeFileSync(configPath, '[core]\n\tfilemode = false\n');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', configPath);
+    try {
+      await expect(provisionTask({ ...options, acquireLock })).rejects.toThrow(
+        'inherited Git routing: GIT_CONFIG_GLOBAL'
+      );
     } finally {
       vi.unstubAllEnvs();
     }
@@ -625,6 +812,39 @@ describe('task worktree provisioning', () => {
     } finally {
       if (held) await held.release();
     }
+  });
+
+  it('preserves the receipt when the released slot is free but the keeper reports failure', async () => {
+    const repo = createRepo();
+    const installDeps = vi.fn();
+    const failure = await provisionTask({
+      cwd: repo.root,
+      slug: 'false-release',
+      host: 'codex',
+      nativeChatId: chat,
+      deps: 'ci',
+      acquireLock: async (...args) => {
+        const lock = await acquirePhLock(...args);
+        return {
+          protected: lock.protected,
+          release: async () => {
+            await lock.release();
+            return false;
+          },
+        };
+      },
+      install: () => 'ok',
+      installDeps,
+    }).catch((error) => error);
+    expect(failure).toMatchObject({
+      stage: 'lock-release',
+      message: 'land lock release could not be confirmed',
+      receipt: { nextAction: 'preserve-until-land-lock-is-verified', completedStages: ['worktree', 'owner', 'hooks'] },
+    });
+    expect(installDeps).not.toHaveBeenCalled();
+    const lock = await acquirePhLock('land', { cwd: repo.root, command: 'test-after-false-release', log: () => {} });
+    expect(lock.protected).toBe(true);
+    await lock.release();
   });
 
   it('reports a release failure after successful hooks without starting dependencies', async () => {
@@ -1965,6 +2185,11 @@ describe('failure report hardening', () => {
         'a:',
         'A1_'.repeat(11) + ' ',
         '-----BEGIN A-----',
+        'password="',
+        'password=\\"',
+        '"token":[',
+        '"Cookie: a="',
+        'Authorization: x\n ',
       ]) {
         const out = sanitizeFailureText(unit.repeat(Math.ceil(500_000 / unit.length)), noEnv);
         expect(out.length).toBeLessThanOrEqual(500 + '...[truncated]'.length);

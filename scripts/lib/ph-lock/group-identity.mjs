@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 
 export const GROUP_IDENTITY_ARGUMENT_PREFIX = '--ph-lock-group-id=';
 export const GROUP_IDENTITY_TITLE_PREFIX = 'ph-lock-group-';
@@ -38,4 +39,22 @@ export function processTitleMatchesGroupIdentity(output, pid, pgid, identity) {
   return Boolean(
     match && Number(match[1]) === pid && Number(match[2]) === pgid && match[3] === processGroupIdentityTitle(identity)
   );
+}
+
+/** Prove the detached leader still belongs to this invocation before signalling its group. */
+export function processGroupIdentityMatches(pgid, identity, timeoutMs = 5_000) {
+  if (!Number.isSafeInteger(pgid) || pgid <= 1 || !isProcessGroupIdentity(identity)) return false;
+  try {
+    const result = spawnSync('ps', ['-ww', '-p', String(pgid), '-o', 'pid=,pgid=,command='], {
+      encoding: 'utf8',
+      timeout: timeoutMs,
+      windowsHide: true,
+      env: { ...process.env, LC_ALL: 'C', TZ: 'UTC' },
+    });
+    return (
+      result.status === 0 && !result.error && processTitleMatchesGroupIdentity(result.stdout, pgid, pgid, identity)
+    );
+  } catch {
+    return false;
+  }
 }

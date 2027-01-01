@@ -11,10 +11,19 @@ import {
   type BrushTipSettings,
 } from '../util/brush-engine.ts';
 import { pixelIndex } from '../util/pixels.ts';
-import { createSelectionAlphaMask } from '../util/selection.ts';
+import { parseHexColorBytes } from '../util/smudge-linear-color.ts';
+import { createSelectionAlphaMask, createSelectionRegionMask } from '../util/selection.ts';
+import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from '../util/selection-mask.ts';
+import { completeRectangleRegion } from '../util/selection-coverage.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
-import type { Point, PositionedRasterSelectionMask, SelectionPointPaths, Size } from '../contexts/general-types.ts';
+import type {
+  Point,
+  Pos,
+  PositionedRasterSelectionMask,
+  SelectionPointPaths,
+  Size,
+} from '../contexts/general-types.ts';
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /**
@@ -74,6 +83,11 @@ export type EraserToolArgs = {
    * handed to the shared painter always has a `fillStyle`/`strokeStyle` to write.
    */
   color: string;
+  /**
+   * Set only for a stroke on the Background, which cannot hold transparency: the stroke paints this
+   * colour, as it was when the stroke started, over the same pixels it would otherwise have erased.
+   */
+  backgroundPaint?: string;
   points: Point[];
   /** The committed selection snapshot that clips this stroke during replay. */
   selection?: {
@@ -219,6 +233,47 @@ const normalizeEraserFlow = (flow: number): number => {
 };
 
 /**
+ * A read of a few thousand pixels converts partial alpha differently from a whole-raster read in Chrome with the GPU on
+ * (measured: reads up to 4000 px differ, 8000 px and more do not), so a bounded read is never smaller than this square.
+ */
+const MIN_READ_SIDE = 256;
+
+/** `first .. last` widened to at least `MIN_READ_SIDE`, kept inside `0 .. limit - 1`. */
+const widen = (first: number, last: number, limit: number): [number, number] => {
+  const length = last - first + 1;
+  const side = Math.min(limit, Math.max(MIN_READ_SIDE, length));
+  const start = Math.max(0, Math.min(limit - side, first - Math.floor((side - length) / 2)));
+  return [start, start + side - 1];
+};
+
+/**
+ * The rectangle to read for these dabs: every pixel they can reach, widened as above, or `null` when none reaches the
+ * raster. A raster too narrow to give that many pixels around the stroke is read whole.
+ */
+const strokeRegion = (centers: Point[], radius: number, raster: Size): PixelSpan | null => {
+  let region: PixelSpan | null = null;
+  for (const center of centers) {
+    const span = dabSpan(center, radius, raster.width, raster.height);
+    // A centre that is not a number bounds no pixel, and its dab paints none.
+    if (!span || Number.isNaN(span.left + span.right + span.top + span.bottom)) continue;
+    region = region
+      ? {
+          left: Math.min(region.left, span.left),
+          top: Math.min(region.top, span.top),
+          right: Math.max(region.right, span.right),
+          bottom: Math.max(region.bottom, span.bottom),
+        }
+      : span;
+  }
+  if (!region) return null;
+  const [left, right] = widen(region.left, region.right, raster.width);
+  const [top, bottom] = widen(region.top, region.bottom, raster.height);
+  return (right - left + 1) * (bottom - top + 1) < MIN_READ_SIDE * MIN_READ_SIDE
+    ? { left: 0, top: 0, right: raster.width - 1, bottom: raster.height - 1 }
+    : { left, top, right, bottom };
+};
+
+/**
  * Apply a new Flow-aware stroke. Per-pixel coverage accumulates across dabs but is bounded by
  * Opacity, so overlap builds toward the stroke ceiling instead of repeatedly erasing the
  * remaining alpha past it. The extra state is allocated lazily in 64x64 tiles touched by the
@@ -229,7 +284,8 @@ const eraseWithFlow = (
   size: Size,
   points: Point[],
   tip: BrushTipSettings,
-  flow: number
+  flow: number,
+  wholeRaster: boolean
 ) => {
   const flowRate = normalizeEraserFlow(flow);
   if (points.length === 0 || !(tip.opacity > 0) || !(flowRate > 0)) return;
@@ -237,12 +293,20 @@ const eraseWithFlow = (
   const raster: Size = { width: extent(size.width), height: extent(size.height) };
   if (raster.width === 0 || raster.height === 0) return;
 
-  const image = ctx.getImageData(0, 0, raster.width, raster.height);
+  const radius = tip.size / 2;
+  const centers = brushDabCenters(points, tip.size, tip.spacing);
+  // PEWORK-2065: only a rectangle around the stroke is read and written back. Coverage stays addressed by raster
+  // position, so the tiles and the order of the dabs are what they were.
+  const region = wholeRaster
+    ? { left: 0, top: 0, right: raster.width - 1, bottom: raster.height - 1 }
+    : strokeRegion(centers, radius, raster);
+  if (!region) return;
+  const regionWidth = region.right - region.left + 1;
+  const image = ctx.getImageData(region.left, region.top, regionWidth, region.bottom - region.top + 1);
   const tileColumns = Math.ceil(raster.width / FLOW_TILE_SIZE);
   const tiles = new Map<number, FlowCoverageTile>();
 
-  for (const center of brushDabCenters(points, tip.size, tip.spacing)) {
-    const radius = tip.size / 2;
+  for (const center of centers) {
     const span = dabSpan(center, radius, raster.width, raster.height);
     if (!span) continue;
 
@@ -279,7 +343,7 @@ const eraseWithFlow = (
         }
 
         const localIndex = (y % FLOW_TILE_SIZE) * FLOW_TILE_SIZE + (x % FLOW_TILE_SIZE);
-        const offset = pixelIndex(x, y, raster.width);
+        const offset = pixelIndex(x - region.left, y - region.top, regionWidth);
         if (offset < 0 || offset + 3 >= image.data.length) continue;
 
         let originalAlpha = tile.originalAlpha[localIndex]!;
@@ -293,6 +357,90 @@ const eraseWithFlow = (
         tile.coverage[localIndex] = coverage;
         image.data[offset + 3] = originalAlpha * (1 - coverage / FLOW_COVERAGE_SCALE);
       }
+    }
+  }
+
+  ctx.putImageData(image, region.left, region.top);
+};
+
+/** A selection's coverage over the one rectangle it is stored for; zero everywhere else in the raster. */
+interface EraserCoverage {
+  alpha: Uint8Array;
+  bounds: Pos;
+}
+
+/** A selection that reaches no pixel of the raster. It is still a selection, so the stroke erases nothing. */
+const NOTHING_COVERED: EraserCoverage = { alpha: new Uint8Array(0), bounds: { x: 0, y: 0, width: 0, height: 0 } };
+
+/**
+ * A readable packed selection smaller than the raster, or a complete snapshot of one rectangle on whole pixels, is
+ * covered over its own reach and feather halo only. Every other selection keeps the whole-raster mask.
+ */
+const selectionCoverage = (selection: NonNullable<EraserToolArgs['selection']>, size: Size): EraserCoverage => {
+  // The raster as the masks measure it: whole pixels.
+  const raster = { width: Math.max(0, Math.floor(size.width)), height: Math.max(0, Math.floor(size.height)) };
+  const { rasterMask, featherRadius } = selection;
+  if (
+    rasterMask &&
+    Number.isFinite(featherRadius) &&
+    readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+  ) {
+    // The halo on both sides, and what a fractional origin can add. It must not fall short: the region is refused
+    // above the limit, where the whole-raster mask is not.
+    const margin = 2 * Math.ceil(Math.max(0, featherRadius)) + 2;
+    const reach = (rasterMask.width + margin) * (rasterMask.height + margin);
+    if (reach <= MAX_RASTER_SELECTION_PIXELS && reach < raster.width * raster.height) {
+      // The mask decides the region, so the outline is not read.
+      return createSelectionRegionMask({ ...selection, points: [] }, raster) ?? NOTHING_COVERED;
+    }
+  }
+  // PEWORK-2118: the size as given, so that a fractional one keeps the whole-raster mask.
+  const rectangle = completeRectangleRegion(selection, size);
+  if (rectangle !== undefined) return rectangle ?? NOTHING_COVERED;
+  return { alpha: createSelectionAlphaMask(selection, raster, selection), bounds: { x: 0, y: 0, ...raster } };
+};
+
+const coverageAt = ({ alpha, bounds }: EraserCoverage, x: number, y: number): number => {
+  const column = x - bounds.x;
+  const row = y - bounds.y;
+  return column >= 0 && column < bounds.width && row >= 0 && row < bounds.height
+    ? alpha[row * bounds.width + column]! / 255
+    : 0;
+};
+
+/**
+ * The Background's stroke. `ctx` holds the stroke erased out of an opaque sheet, so the alpha missing
+ * from each pixel is how much of the background colour covers `original` there.
+ */
+const paintBackground = (
+  ctx: OffscreenCanvasRenderingContext2D,
+  original: ImageData,
+  [red, green, blue]: [number, number, number],
+  selected: EraserCoverage | null
+) => {
+  const image = ctx.getImageData(0, 0, original.width, original.height);
+  const from = original.data;
+  const to = image.data;
+
+  for (let y = 0, offset = 0; y < original.height; y++) {
+    for (let x = 0; x < original.width; x++, offset += 4) {
+      const weight = ((255 - to[offset + 3]) / 255) * (selected ? coverageAt(selected, x, y) : 1);
+      const kept = (from[offset + 3] / 255) * (1 - weight);
+      const alpha = weight + kept;
+
+      // An untouched pixel keeps its bytes, a fully transparent one's colour channels included.
+      if (!(weight > 0)) {
+        to[offset] = from[offset];
+        to[offset + 1] = from[offset + 1];
+        to[offset + 2] = from[offset + 2];
+        to[offset + 3] = from[offset + 3];
+        continue;
+      }
+
+      to[offset] = Math.round((red * weight + from[offset] * kept) / alpha);
+      to[offset + 1] = Math.round((green * weight + from[offset + 1] * kept) / alpha);
+      to[offset + 2] = Math.round((blue * weight + from[offset + 2] * kept) / alpha);
+      to[offset + 3] = Math.round(alpha * 255);
     }
   }
 
@@ -311,10 +459,13 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
   if (sourceBitmap) ctx.drawImage(sourceBitmap, 0, 0, size.width, size.height);
 
   const { mode } = eraserArgs;
-  const selectionMask = eraserArgs.selection
-    ? createSelectionAlphaMask(eraserArgs.selection, size, eraserArgs.selection)
-    : null;
-  const original = selectionMask ? ctx.getImageData(0, 0, size.width, size.height) : null;
+  const selected = eraserArgs.selection ? selectionCoverage(eraserArgs.selection, size) : null;
+  const paint = eraserArgs.backgroundPaint;
+  const original = selected || paint !== undefined ? ctx.getImageData(0, 0, size.width, size.height) : null;
+  if (paint !== undefined) {
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, size.width, size.height);
+  }
 
   // `setupDrawCtx` writes the composite operator, stroke and alpha and deliberately leaves them on
   // the context, so the caller owns the bracket — the same contract `draw()` and `shape()` honour.
@@ -333,7 +484,8 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
           size,
           brushArgs.points,
           buildTipSettings(args),
-          brushArgs.flow
+          brushArgs.flow,
+          original !== null
         );
       } else {
         eraseWithTip(ctx as OffscreenCanvasRenderingContext2D, size, brushArgs.points, buildTipSettings(args));
@@ -344,7 +496,8 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
         size,
         eraserArgs.points,
         buildPencilTipSettings(args),
-        eraserArgs.flow
+        eraserArgs.flow,
+        original !== null
       );
     } else if (
       mode === 'pencil' &&
@@ -358,22 +511,49 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
       drawLine({ args: strokeArgs, ctx });
     }
 
-    if (selectionMask && original) {
+    if (paint !== undefined && original) {
+      paintBackground(ctx as OffscreenCanvasRenderingContext2D, original, parseHexColorBytes(paint), selected);
+    } else if (selected && original) {
       const image = ctx.getImageData(0, 0, size.width, size.height);
-      for (let index = 0; index < selectionMask.length; index++) {
-        const offset = index * 4;
-        const coverage = selectionMask[index] / 255;
-        const erasedAlpha = original.data[offset + 3] - image.data[offset + 3];
-        image.data[offset + 3] = Math.round(original.data[offset + 3] - erasedAlpha * coverage);
-        image.data[offset] = original.data[offset];
-        image.data[offset + 1] = original.data[offset + 1];
-        image.data[offset + 2] = original.data[offset + 2];
+      for (let y = 0, offset = 0; y < image.height; y++) {
+        for (let x = 0; x < image.width; x++, offset += 4) {
+          const coverage = coverageAt(selected, x, y);
+          const erasedAlpha = original.data[offset + 3] - image.data[offset + 3];
+          image.data[offset + 3] = Math.round(original.data[offset + 3] - erasedAlpha * coverage);
+          image.data[offset] = original.data[offset];
+          image.data[offset + 1] = original.data[offset + 1];
+          image.data[offset + 2] = original.data[offset + 2];
+        }
       }
       ctx.putImageData(image, 0, 0);
     }
   } finally {
     ctx.restore();
   }
+};
+
+/**
+ * The built-in Eraser's coverage of one stroke: the stroke erased out of an opaque white sheet, so the alpha missing
+ * from a pixel is how much of it the stroke removes. The sheet is filled on the canvas that is then erased, so no
+ * second canvas is made only to be copied into it. The caller owns the answer and gives it back.
+ */
+export const produceBuiltinEraserCoverage = (size: Size, args: ToolArgs): OffscreenCanvas => {
+  const canvas = new OffscreenCanvas(size.width, size.height);
+  try {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('An eraser coverage context is required');
+    // Bracketed so that the stroke starts from the default context state, as it does over a drawn source.
+    ctx.save();
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, size.width, size.height);
+    ctx.restore();
+    eraseInto(canvas, { size }, args);
+  } catch (error) {
+    // The caller never receives the canvas, so nothing else can release it.
+    releaseCanvas(canvas);
+    throw error;
+  }
+  return canvas;
 };
 
 /**

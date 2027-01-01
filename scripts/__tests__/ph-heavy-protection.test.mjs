@@ -36,8 +36,8 @@ const env = (extra = {}) => ({
   ...extra,
 });
 const starts = () => (existsSync(counter) ? readFileSync(counter, 'utf8').split('\n').filter(Boolean).length : 0);
-// `gate:push` is a whole-suite label and now also requires the `suite` slot (so it never starts unprotected on a local
-// linux/darwin machine); the controls that still expect an unprotected start use a label that is not one.
+// `gate:push` without the requirement is a branch push's gate and takes no slot at all, so the controls that expect
+// an unprotected start use another label.
 const runHeavy = (extra, label = 'gate:push') =>
   spawnSync(
     process.execPath,
@@ -106,6 +106,46 @@ describe('ph-heavy with PH_HEAVY_REQUIRE_PROTECTION=1 (main publication)', () =>
     expect(result.status).toBe(75);
     expect(result.stderr).toMatch(/DEFERRED: the heavy slot could not be held \(unsupported platform win32\)/);
     expect(starts()).toBe(0);
+  });
+
+  // An inherited PH_HEAVY_HELD=1 is a claim, not a slot. CI and a platform without the facility are exempt from the
+  // one-suite-at-a-time rule, never from having to prove a slot here.
+  it('a stale PH_HEAVY_HELD=1 on a platform without the slot facility: DEFERRED, zero starts', () => {
+    const asWin32 = `--import=data:text/javascript,${encodeURIComponent("Object.defineProperty(process,'platform',{value:'win32'})")}`;
+    const result = runHeavy({ PH_HEAVY_REQUIRE_PROTECTION: '1', PH_HEAVY_HELD: '1', NODE_OPTIONS: asWin32 });
+    expect(result.status).toBe(75);
+    expect(starts()).toBe(0);
+  });
+
+  it('a stale PH_HEAVY_HELD=1 with an inherited CI=true and no usable lock directory: DEFERRED, zero starts', () => {
+    writeFileSync(path.join(dir, 'blocker'), 'not a directory');
+    const result = runHeavy({
+      CI: 'true',
+      PH_HEAVY_REQUIRE_PROTECTION: '1',
+      PH_HEAVY_HELD: '1',
+      PH_LOCK_DIR: path.join(dir, 'blocker', 'locks'),
+    });
+    expect(result.status).toBe(75);
+    expect(starts()).toBe(0);
+  });
+
+  it.skipIf(!HAS_SLOT_FACILITY)('CI=true: a stale PH_HEAVY_HELD=1 takes a real slot instead of being believed', () => {
+    const result = runHeavy({ CI: 'true', PH_HEAVY_REQUIRE_PROTECTION: '1', PH_HEAVY_HELD: '1' });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toMatch(/heavy slot held/);
+    expect(result.stdout).not.toContain('reusing the caller');
+  });
+
+  it.skipIf(!HAS_SLOT_FACILITY)('CI=true: a command nested under the real holder reuses its slot', () => {
+    const inner = `const r = require('child_process').spawnSync(process.execPath, [${JSON.stringify(HEAVY)}, 'tsc', '--', process.execPath, '-e', ''], { env: process.env, encoding: 'utf8' }); process.stdout.write(r.stdout); process.exit(r.status ?? 1);`;
+    const result = spawnSync(process.execPath, [HEAVY, 'gate:push', '--', process.execPath, '-e', inner], {
+      cwd: REPO_ROOT,
+      env: env({ CI: 'true', PH_HEAVY_REQUIRE_PROTECTION: '1', PH_LOCK_MAX_WAIT: '5s' }),
+      encoding: 'utf8',
+      timeout: 30_000,
+    });
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    expect(result.stdout).toContain('reusing the caller');
   });
 
   it('control: the same unavailable lock WITHOUT the requirement still runs unprotected (non-publishing work is unchanged)', () => {

@@ -438,6 +438,9 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
           : layer,
       ignoreInside
     );
+    // `false` also means "accepted, not a handle", so acceptance is read from the live pointer: a press refused for
+    // capture or viewport gets no pointer-up, and nothing may be selected, claimed or recorded for it (PEWORK-1877).
+    if (!isMouseDown.current || pointerIdRef.current !== pointerId) return;
     if (dragHandleClicked) {
       startLayerInteraction(selectedLayerIdRef.current, pointerId);
       // The resize half of the gesture, and the reason this claim is taken on
@@ -589,39 +592,38 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     containerRef.current!.classList.remove('cursor-grabbing');
   }
 
-  /**
-   * Give the document back and drop the running interaction, which is what both
-   * abort routes — the pointer leaving the surface and the UA cancelling the
-   * pointer outright — have in common.
-   */
-  function abandonInteraction() {
-    // Abort the temporary pixel transform before dropping its owner refs. A cancelled or
-    // interrupted drag must return to the committed layer presentation.
-    const layerId = interactionLayerIdRef.current;
-    if (isInteractionActiveRef.current && layerId) cancelLayerPreview(layerId);
-
-    // Paired with the interaction teardown rather than left to pointerup: these
-    // handlers are the abort routes that already abandon the drag, so a document
-    // claim left open here would outlive a gesture that is over.
-    releaseDocumentClaim();
-
+  function abandonInteraction(restoreOverlay?: () => void) {
+    const previewLayerId = isInteractionActiveRef.current ? interactionLayerIdRef.current : null;
+    // Restoring the rectangle repaints the overlay. Stop that repaint from publishing a layer preview.
     isInteractionActiveRef.current = false;
-    interactionLayerIdRef.current = null;
-    interactionStartPosRef.current = null;
-    interactionStartBoundsRef.current = null;
-    interactionStartCanvasRectRef.current = null;
-    noOpMovePreviewLayerRef.current = null;
-    interactionStartRotationRef.current = null;
-    interactionCurrentRotationRef.current = null;
     interactionPointerIdRef.current = null;
+
+    try {
+      restoreOverlay?.();
+    } finally {
+      interactionLayerIdRef.current = null;
+      interactionStartPosRef.current = null;
+      interactionStartBoundsRef.current = null;
+      interactionStartCanvasRectRef.current = null;
+      noOpMovePreviewLayerRef.current = null;
+      interactionStartRotationRef.current = null;
+      interactionCurrentRotationRef.current = null;
+      try {
+        if (previewLayerId) cancelLayerPreview(previewLayerId);
+      } finally {
+        releaseDocumentClaim();
+        containerRef.current?.classList.remove('cursor-grabbing');
+      }
+    }
   }
 
   function handlePointerLeave(event: React.PointerEvent<HTMLDivElement>) {
     lastHoverRef.current = null;
+    // With no press the outline is the hover's, and the pointer that drew it has gone.
+    if (pointerIdRef.current === null) ants.clear();
     if (pointerIdRef.current !== event.pointerId) return;
 
     abandonInteraction();
-    containerRef.current?.classList.remove('cursor-grabbing');
     event.currentTarget.style.cursor = '';
 
     ants.clear();
@@ -633,13 +635,13 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       return;
     }
 
-    // Let useRect reject a foreign cancel and reset its own pointer, RAF, and overlay state for
-    // the pointer it owns. This wrapper also owns the layer preview and document claim.
-    handlePointerCancel_useRect?.(event);
-    if (interactionPointerIdRef.current !== getPointerId(event)) return;
+    const pointerId = getPointerId(event);
+    if (pointerId === null || interactionPointerIdRef.current !== pointerId) {
+      handlePointerCancel_useRect?.(event);
+      return;
+    }
 
-    abandonInteraction();
-    containerRef.current?.classList.remove('cursor-grabbing');
+    abandonInteraction(() => handlePointerCancel_useRect?.(event));
   }
 
   function handleDoubleClick(event: React.MouseEvent<HTMLDivElement>) {
@@ -655,7 +657,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     const target = layer ? textLayerEditTarget(layer, documentFrame) : null;
     if (!target) return;
     if (goToTool('text') === false) return;
-    setActiveLayer(target.layerId);
+    if (setActiveLayer(target.layerId) === false) return;
     beginTextLayerEdit(target.layerId);
     setToolArgs(target.args);
   }
@@ -688,7 +690,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       onPointerUp={handlePointerUp}
       onPointerLeave={handlePointerLeave}
       onPointerCancel={handlePointerCancel}
-      onLostPointerCapture={moveSelection.cancel}
+      onLostPointerCapture={handlePointerCancel}
       onDoubleClick={handleDoubleClick}
     />
   );

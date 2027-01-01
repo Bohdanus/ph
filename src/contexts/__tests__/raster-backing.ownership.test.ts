@@ -206,7 +206,7 @@ describe('raster backing scratch ownership', () => {
     expect(output.close).not.toHaveBeenCalled();
   });
 
-  it('retires expansion and both fallback copies on invalid coverage', () => {
+  it('rejects invalid coverage before allocating scratch canvases', () => {
     const original = new TrackingCanvas(5, 5);
     const logical = new TrackingCanvas(3, 2);
     const backing = captureRasterBacking(bitmap(original), bitmap(logical), size, undefined, true)!;
@@ -215,9 +215,9 @@ describe('raster backing scratch ownership', () => {
     expect(() => restoreRasterBacking(backing, bitmap(output), bounds, growth, bitmap(coverage))).toThrow(
       'Invalid eraser coverage placement'
     );
-    expect(allocations).toHaveLength(5);
-    allocations.slice(2).forEach(assertRetired);
+    expect(allocations).toHaveLength(2);
     assertUnchanged(original, 5, 5);
+    assertUnchanged(logical, 3, 2);
     expect(output.close).not.toHaveBeenCalled();
     expect(coverage.close).not.toHaveBeenCalled();
   });

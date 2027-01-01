@@ -266,6 +266,47 @@ describe('readImageFromClipboard', () => {
     expect(decodeImage).toHaveBeenCalledOnce();
   });
 
+  it('fetches only the types the caller accepts, in order, across items', async () => {
+    const jpeg = vi.fn().mockResolvedValue(makeBlob());
+    const png = vi.fn().mockResolvedValue(makeBlob());
+    const bitmap = { width: 2, height: 2 } as ImageBitmap;
+    const decodeImage = vi.fn().mockResolvedValue(bitmap);
+    const result = await readImageFromClipboard({
+      clipboard: {
+        read: vi.fn().mockResolvedValue([
+          { types: ['image/jpeg'], getType: jpeg },
+          { types: ['image/webp', 'image/png'], getType: png },
+        ]),
+      },
+      acceptsType: (type) => type === 'image/png',
+      decodeImage,
+    });
+
+    expect(jpeg).not.toHaveBeenCalled();
+    expect(png).toHaveBeenCalledExactlyOnceWith('image/png');
+    expect(result).toEqual({ bitmap, mimeType: 'image/png' });
+  });
+
+  it('asks the caller again before each type and before each decode, and stops without fetching or decoding once it says no', async () => {
+    const getType = vi.fn().mockResolvedValue(makeBlob());
+    const decodeImage = vi.fn().mockResolvedValue({ width: 1, height: 1 } as ImageBitmap);
+    const clipboard = { read: vi.fn().mockResolvedValue([{ types: ['image/png', 'image/gif'], getType }]) };
+
+    // Turned away before the first type is fetched.
+    await expect(readImageFromClipboard({ clipboard, isWanted: () => false, decodeImage })).resolves.toBeNull();
+    expect(getType).not.toHaveBeenCalled();
+
+    // Turned away after its bytes arrived, before they are decoded.
+    let wanted = true;
+    getType.mockImplementationOnce(async () => {
+      wanted = false;
+      return makeBlob();
+    });
+    await expect(readImageFromClipboard({ clipboard, isWanted: () => wanted, decodeImage })).resolves.toBeNull();
+    expect(getType).toHaveBeenCalledOnce();
+    expect(decodeImage).not.toHaveBeenCalled();
+  });
+
   it('returns null when clipboard read is unavailable, denied, or has no image', async () => {
     const decodeImage = vi.fn();
     await expect(readImageFromClipboard({ clipboard: null, decodeImage })).resolves.toBeNull();

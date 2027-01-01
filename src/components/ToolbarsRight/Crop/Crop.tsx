@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   CROP_OVERLAYS,
   GRID_DIVISIONS_DEFAULT,
@@ -67,6 +67,7 @@ const Crop: React.FC<{}> = () => {
   const originalAspectRatio =
     currentFrame.width > 0 && currentFrame.height > 0 ? currentFrame.width / currentFrame.height : null;
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const settingsButtonRef = useRef<HTMLButtonElement>(null);
   const orientationValue =
     typeof overlayOrientation === 'number' ? overlayOrientation : overlayOrientation === 'flipped' ? 1 : 0;
   const orientationCount = overlayType === 'triangle' ? 4 : 8;
@@ -119,6 +120,7 @@ const Crop: React.FC<{}> = () => {
         </label>
         <select
           id="aspect-ratio"
+          data-bar-pin
           value={useOriginalAspectRatio ? 'original' : (aspectRatio ?? '')}
           onChange={(e) => {
             const val = e.target.value;
@@ -161,13 +163,30 @@ const Crop: React.FC<{}> = () => {
         </select>
       </div>
 
-      <div className="relative">
+      {/* While it is open, Escape dismisses this popover and leaves the draft (PEWORK-1895). The crop tool listens at
+          window capture, so `data-own-escape` is how it knows to let the key through to the handler here. */}
+      <div
+        className="relative"
+        data-own-escape={settingsOpen || undefined}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || !settingsOpen) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setSettingsOpen(false);
+          settingsButtonRef.current?.focus();
+        }}
+      >
         <button
+          ref={settingsButtonRef}
           type="button"
           aria-label="Crop settings"
           aria-expanded={settingsOpen}
           className={SECONDARY_BUTTON}
-          onClick={() => setSettingsOpen((open) => !open)}
+          onClick={(event) => {
+            // Not every browser focuses a clicked button, and Escape has to start from inside the popover.
+            event.currentTarget.focus();
+            setSettingsOpen((open) => !open);
+          }}
         >
           Settings
         </button>

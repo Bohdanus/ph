@@ -3,6 +3,7 @@ import type { Point } from '../../contexts/general-types.ts';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { commitTonalStroke } from '../../hooks/commit-tonal-stroke.ts';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointsToLayerLocal } from '../../util/layer-space.ts';
@@ -50,7 +51,21 @@ type DodgeToolAreaProps = {
  * conversion is made at this callback boundary rather than in the hook or in the processor.
  */
 export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
-  const [{ containerRef, activeLayerId, layers, totalSize, selections, activeSelectionId }] = useStore();
+  const [
+    {
+      containerRef,
+      activeLayerId,
+      layers,
+      totalSize,
+      selections,
+      activeSelectionId,
+      documentId,
+      documentRevision,
+      branchRevision,
+      historyIndex,
+      previewLayers,
+    },
+  ] = useStore();
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
   const { getToolArgs } = useCurrentTool();
 
@@ -99,9 +114,16 @@ export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
       // addresses on replay (`src/contexts/useHistory.ts` — `applyRasterTool`).
       onCommit: (points) => {
         if (!args || !activeLayerId) return;
-        void updateLayerByTool({
-          id: activeLayerId,
-          toolArgs: strokeArgs(points),
+        void commitTonalStroke({
+          toolLabel: 'Dodge',
+          scope: { documentId, documentRevision, branchRevision, historyIndex, activeLayerId },
+          commit: () =>
+            updateLayerByTool({
+              id: activeLayerId,
+              toolArgs: strokeArgs(points),
+            }),
+          readPreview: () => previewLayers.current[activeLayerId],
+          dropPreview: () => cancelLayerPreview(activeLayerId),
         });
         previewLayerIdRef.current = null;
         selectionRef.current = undefined;

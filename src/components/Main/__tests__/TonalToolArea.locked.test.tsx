@@ -23,6 +23,7 @@ const state = vi.hoisted(() => ({
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
+      previewLayers: { current: {} },
       containerRef: state.containerRef,
       activeLayerId: state.activeLayerId,
       layers: { 'layer-1': state.layer },

@@ -23,6 +23,31 @@ import { act, renderHook, type RenderHookResult } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
+import { inspectWorkspaceRegistry } from '../../__tests__/fixtures/workspaceRegistryProbe.ts';
+vi.mock('../store-workspace.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../store-workspace.ts')>();
+  const { observeWorkspaceFactory } = await import('../../__tests__/fixtures/workspaceRegistryProbe.ts');
+  const observed = observeWorkspaceFactory(actual);
+  return {
+    ...observed,
+    createStoreWorkspace: (host: Parameters<typeof actual.createStoreWorkspace>[0]) =>
+      observed.createStoreWorkspace({
+        ...host,
+        dispatch(action) {
+          const type =
+            action.type === 'REPLACE_DOCUMENT' && action.payload.retainOutgoing !== true ? 'plain' : action.type;
+          const index = injected.state.dispatch.findIndex((entry) => entry.type === type);
+          const hit = index < 0 ? null : injected.state.dispatch.splice(index, 1)[0]!;
+          const error = type === 'RELEASE_PARKED_DOCUMENT' ? injected.errors.release : injected.errors.dispatch;
+          if (hit) injected.state.fired.push(type);
+          if (hit?.when === 'before') throw error;
+          host.dispatch(action);
+          if (hit?.when === 'after') throw error;
+        },
+      }),
+  };
+});
+
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
@@ -78,32 +103,6 @@ const injected = vi.hoisted(() => ({
 }));
 
 const freshInjection = (): Injection => ({ dispatch: [], transform: null, sampler: null, ruler: null, fired: [] });
-
-vi.mock('../StoreContext.tsx', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
-  const { useCallback } = await import('react');
-  return {
-    ...actual,
-    useStore: () => {
-      const [store, dispatch] = actual.useStore();
-      const faulted = useCallback(
-        (action: Parameters<typeof dispatch>[0]) => {
-          const type =
-            action.type === 'REPLACE_DOCUMENT' && action.payload.retainOutgoing !== true ? 'plain' : action.type;
-          const index = injected.state.dispatch.findIndex((entry) => entry.type === type);
-          const hit = index < 0 ? null : injected.state.dispatch.splice(index, 1)[0]!;
-          const error = type === 'RELEASE_PARKED_DOCUMENT' ? injected.errors.release : injected.errors.dispatch;
-          if (hit) injected.state.fired.push(type);
-          if (hit?.when === 'before') throw error;
-          dispatch(action);
-          if (hit?.when === 'after') throw error;
-        },
-        [dispatch]
-      );
-      return [store, faulted] as const;
-    },
-  };
-});
 
 function viewFault(slot: 'sampler' | 'ruler', step: 'capture' | 'step'): StepFault | null {
   const armed = injected.state[slot];
@@ -273,7 +272,7 @@ afterEach(() => {
 });
 
 const live = (hook: Hook) => hook.result.current.store.getCurrentState();
-const registry = (hook: Hook) => hook.result.current.workspace.workspace.getSnapshot();
+const registry = (hook: Hook) => inspectWorkspaceRegistry(hook.result.current.workspace);
 const workspaceOf = (hook: Hook) => hook.result.current.workspace;
 
 function rendered(layers: LayersRecord) {
@@ -482,17 +481,18 @@ function predict(
       const reports = reportsOf(post);
       arrive(model, neighbour, post, reports);
       const expected: Expected = { unchanged: false, reports, revisionDelta: 1, holds: 1 };
-      if (post?.release) {
+      if (post?.release === 'before') {
         model.failed.add(active!);
         return { ...expected, threw: E.release };
       }
+      if (post?.release === 'after') reports.push([E.release]);
       const closedId = ids(active!);
       model.order = model.order.filter((id) => id !== active);
       model.entries.delete(active!);
       return { ...expected, value: { ok: true, closedId, activeId: ids(neighbour) } };
     }
     case 'closeParked': {
-      if (post?.release) {
+      if (post?.release === 'before') {
         model.failed.add(target!);
         return { threw: E.release, unchanged: false, reports: [], revisionDelta: 0, holds: 0 };
       }
@@ -503,7 +503,7 @@ function predict(
       return {
         value: { ok: true, closedId, activeId: active === null ? null : ids(active) },
         unchanged: false,
-        reports: [],
+        reports: post?.release === 'after' ? [[E.release]] : [],
         revisionDelta: 0,
         holds: 0,
       };
@@ -515,10 +515,11 @@ function predict(
       leave(model, post, reports);
       const closedId = ids(active!);
       const expected: Expected = { unchanged: false, reports, revisionDelta: 1, holds: 0 };
-      if (post?.release) {
+      if (post?.release === 'before') {
         model.failed.add(active!);
         return { ...expected, value: { ok: false, reason: 'release-failed', error: E.release } };
       }
+      if (post?.release === 'after') reports.push([E.release]);
       model.order = model.order.filter((id) => id !== active);
       model.entries.delete(active!);
       return { ...expected, value: { ok: true, closedId } };

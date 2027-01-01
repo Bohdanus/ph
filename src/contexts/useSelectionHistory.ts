@@ -4,6 +4,7 @@ import { isEqual } from 'lodash-es';
 import { useStore, type StoreData, type StoreDispatch } from './StoreContext.tsx';
 import { SELECTION_ACTION } from '../util/constants.ts';
 import { planHistoryAppend } from './history-append.ts';
+import { foregroundAdmits } from './foreground-authority.ts';
 import { documentFrameFromSize } from './document-frame.ts';
 import type { Selection } from './general-types.ts';
 import type { SelectionSnapshot } from './history-model.ts';
@@ -11,6 +12,14 @@ import { selectionSnapshot } from './selection-baseline.ts';
 import type { NewHistoryItem } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
 import { createCommittedRectangleSelection } from '../util/selection.ts';
+import { clearCommandStatus, commandStatusScope, reportAppendRefusal } from '../hooks/command-status-store.ts';
+import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
+
+/** What the footer says when the releases of the previous edit refuse a selection. A file being opened has its own notice. */
+const SELECTION_REFUSED: RasterCommandRefusal = Object.freeze({
+  code: 'commit-refused',
+  message: 'The selection could not be changed while the previous edit was finishing. Try again.',
+});
 
 /**
  * Which raw selection action a gesture used to dispatch.
@@ -207,7 +216,21 @@ export function appendSelectionClear({ getCurrentState, dispatch }: SelectionCle
  * called outside a component render.
  */
 export const useSelectionHistory = () => {
-  const [{ getCurrentState }, dispatch] = useStore();
+  const [{ getCurrentState, isReleasingBackings }, dispatch] = useStore();
+
+  /**
+   * Whether the Store will accept a selection edit now. It refuses one while the releases of an accepted transition run
+   * (PEWORK-1664) and while a file is being opened. Neither can start or end inside one synchronous writer call, so the
+   * answer read before the dispatch is the answer of the dispatch.
+   */
+  const admitsEdit = useCallback(() => {
+    if (isReleasingBackings?.()) {
+      // Reported for the live state: the footer has not rendered the transition whose releases are running.
+      reportAppendRefusal(SELECTION_REFUSED, commandStatusScope(getCurrentState()));
+      return false;
+    }
+    return foregroundAdmits();
+  }, [getCurrentState, isReleasingBackings]);
 
   /**
    * Clear every selection as one undoable document edit.
@@ -220,11 +243,15 @@ export const useSelectionHistory = () => {
    * marker: bumping that marker on a no-op would still be an edit, so the
    * no-op branch skips the dispatch entirely rather than dispatching a
    * marker-only bump.
+   *
+   * `false` means the Store refused the edit and nothing was cleared.
    */
-  const clearSelections = useCallback(
-    () => appendSelectionClear({ getCurrentState, dispatch }),
-    [dispatch, getCurrentState]
-  );
+  const clearSelections = useCallback((): boolean => {
+    const admitted = admitsEdit();
+    // Still dispatched when refused: the Store is the boundary, and it says why.
+    appendSelectionClear({ getCurrentState, dispatch });
+    return admitted;
+  }, [admitsEdit, dispatch, getCurrentState]);
 
   /**
    * Commit a drawn or moved selection as one undoable document edit.
@@ -242,9 +269,13 @@ export const useSelectionHistory = () => {
    * invoke this **once per completed gesture**. A drag dispatches nothing per
    * pointer move — the live rectangle is canvas overlay, not store state — so
    * the commit belongs at gesture end and nowhere else.
+   *
+   * `false` means the Store refused the edit and nothing changed, so the caller
+   * must keep its draft, or end a drag whose pointer is gone as an abort. `true`
+   * means the selection is in the document, or already was.
    */
   const commitSelection = useCallback(
-    (selection: Selection, mode: SelectionCommitMode) => {
+    (selection: Selection, mode: SelectionCommitMode): boolean => {
       // Gesture callbacks may be retained across a same-turn dispatch. Read the
       // synchronous store here rather than rebuilding the selection array and
       // history baseline from the render that created this callback.
@@ -267,7 +298,10 @@ export const useSelectionHistory = () => {
       // unsaved changes, so it would also mark the document dirty. Deep
       // compared, because a selection is compared by value — a move rebuilds
       // `points`, `pos` and `metadata`, so an identity check would never fire.
-      if (next.activeSelectionId === activeSelectionId && isEqual(next.selections, existing)) return;
+      if (next.activeSelectionId === activeSelectionId && isEqual(next.selections, existing)) return true;
+      const admitted = admitsEdit();
+      // Before the dispatch: a release that it runs may be refused, and that reason must stay.
+      if (admitted) clearCommandStatus();
 
       // Captured before any dispatch, so the durable `before` baseline is the
       // state the user actually had, never a value read back after the store
@@ -331,8 +365,9 @@ export const useSelectionHistory = () => {
         console.error('Unable to plan durable history for a selection commit', error);
         dispatch({ type: 'COMMIT_DOCUMENT_EDIT', payload: { updates, historyItem: createHistoryItem(item, id) } });
       }
+      return admitted;
     },
-    [dispatch, getCurrentState]
+    [admitsEdit, dispatch, getCurrentState]
   );
 
   /**

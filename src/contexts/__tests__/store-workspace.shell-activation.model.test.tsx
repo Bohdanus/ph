@@ -4,13 +4,14 @@
  * The real StoreProvider, workspace store, registry, memory ledger and the display's own surface staging run. The model:
  *  - an activation holds one grant on the ledger from its admission;
  *  - a refused, cancelled or failed attempt frees the canvases it staged and gives the grant back only when every one is
- *    freed; a canvas that will not free keeps the grant for good, and so does a staging failure that left one behind;
+ *    freed; an unresolved canvas keeps the grant until actual retirement retry, and refuses independent allocation;
  *  - a published attempt gives the grant back only when its photo has been painted and its staged canvases are settled
  *    (taken by the display, or freed); a photo that leaves before the display took them drops them;
  *  - one attempt's grant is never returned for another's, and nothing is freed twice.
  * After every operation the ledger (reservations and bytes), the staged canvases (alive, freed, on screen, how many times a
  * free was attempted) and the store's live document are compared with the model.
  *
+ * The seeded harness supplies the real Store lifetime authority to its semantic Workspace host.
  * Faults are INJECTED: a canvas that refuses to be freed, a staging that fails after some canvases were made, a switch the
  * store refuses, a preparation that stays pending, a cancel, a leave before the display committed.
  *
@@ -19,6 +20,23 @@
  */
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
+import type { EditorAuthority } from '../editor-authority.ts';
+import { pageView } from '../open-physical-scope.ts';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+const probe = vi.hoisted(() => ({ authority: null as EditorAuthority | null }));
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  const observed = observeEditorAuthorityFactory(actual);
+  return {
+    ...observed,
+    createEditorAuthority(read?: Parameters<typeof actual.createEditorAuthority>[0]) {
+      const authority = observed.createEditorAuthority(read);
+      probe.authority = authority;
+      return authority;
+    },
+  };
+});
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
@@ -30,7 +48,6 @@ import {
   prepareDocumentSurfaces,
   publishDocumentSurfaces,
   registerDocumentSurface,
-  resetUnfreedDocumentSurfacesForTests,
 } from '../../util/document-surfaces.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
@@ -74,6 +91,7 @@ type Op =
   | { k: 'commit' }
   | { k: 'paint' }
   | { k: 'leave' }
+  | { k: 'retry-retirement' }
   | { k: 'add'; size: number };
 
 function generate(seed: number, length: number): Op[] {
@@ -112,7 +130,14 @@ type Attempt = {
 };
 
 type Photo = { sessionId: string; docId: string; size: Size };
-type Canvas = { element: HTMLCanvasElement; zeroWrites: number; stuck: boolean; stage: number; index: number };
+type Canvas = {
+  element: HTMLCanvasElement;
+  zeroWrites: number;
+  successfulZeroWrites: number;
+  stuck: boolean;
+  stage: number;
+  index: number;
+};
 type Answer = Awaited<ReturnType<ReturnType<typeof createStoreWorkspace>['activateFromShell']>>;
 
 function replacePayload(documentId: string, size: Size): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['payload'] {
@@ -152,6 +177,8 @@ let sequenceCount = 0;
 
 /** One sequence against the real code. Returns the first disagreement, or null. */
 async function run(ops: readonly Op[], seed: number): Promise<string | null> {
+  expect(pageView().hasUnsettledMemory()).toBe(false);
+  expect(pageView().heavyHeld()).toBe(false);
   const displays = [0, 1, 2].map(() => {
     const ref = { current: document.createElement('canvas') as HTMLCanvasElement | null };
     unregister.push(
@@ -186,6 +213,7 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
       const record: Canvas = {
         element: canvas,
         zeroWrites: 0,
+        successfulZeroWrites: 0,
         stuck: recording.plan.stuck[recording.count] ?? false,
         stage: recording.stage,
         index: recording.count,
@@ -200,6 +228,7 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
             if (record.stuck) throw new Error('the canvas cannot be freed');
           }
           nativeWidth.set!.call(canvas, value);
+          if (value === 0) record.successfulZeroWrites += 1;
         },
       });
       if (recording.plan.failAt === recording.count) (canvas as { getContext: unknown }).getContext = () => null;
@@ -215,20 +244,16 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
   let stages = 0;
   let cap = 0;
   let ledger!: WorkspaceMemoryLedger;
-  /** Every reservation granted: some are held for good on purpose, and the policy cannot be removed while one is open. */
-  const reservations: { fail: () => void }[] = [];
   const installLedger = (budget: number) => {
     ledger = new WorkspaceMemoryLedger(budget);
-    const tryReserve = ledger.tryReserve.bind(ledger);
-    vi.spyOn(ledger, 'tryReserve').mockImplementation((...request) => {
-      const outcome = tryReserve(...request);
-      if (outcome.ok) reservations.push(outcome.reservation);
-      return outcome;
-    });
     setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
     cap = budget;
   };
+  expect(probe.authority).not.toBeNull();
   const host: StoreWorkspaceHost = {
+    // Capture the real Store lifetime root once, then let its semantic commands own
+    // preparation, staging, publication and release. No per-dispatch minting.
+    authority: probe.authority!,
     getCurrentState: () => result.current.store.getCurrentState(),
     dispatch: (action) => {
       if (action.type === 'SWITCH_DOCUMENT' && state.refuseSwitch) return;
@@ -262,7 +287,7 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
   let callPending = false;
   let heldCall: {
     resolve: () => void;
-    promise: Promise<unknown>;
+    promise: Promise<Answer>;
     attempt: Attempt;
     refuse: boolean;
     photo: Photo;
@@ -397,6 +422,27 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
           hit('busy');
           return null;
         }
+        // A failed retirement is still a physical obligation, even when the ledger
+        // has ample room. An independent allocation must not start a new stage.
+        if (attempts.some((attempt) => attempt.stage === 'unfreed')) {
+          const earlierStages = stages;
+          const before = liveState();
+          const roster = snapshot();
+          let refused: Answer | undefined;
+          await act(async () => {
+            refused = await binding.activateFromShell(photo.sessionId);
+          });
+          if (
+            refused?.ok ||
+            refused?.reason !== 'busy' ||
+            stages !== earlierStages ||
+            liveState() !== before ||
+            snapshot() !== roster
+          )
+            return 'a new activation overtook unsettled surface custody';
+          hit('busy with unfreed stage');
+          return null;
+        }
         // The shell has been rendered by the time a user starts an activation, so the display is not still showing this photo.
         if (lastCommitted === photo.docId) await doCommit();
         const grant = grantOf(photo.size);
@@ -410,10 +456,11 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
           : null;
         const free = cap - held().reduce((sum, a) => sum + a.grant, 0);
         let answer: Answer | undefined;
-        let promise!: Promise<unknown>;
+        let promise!: Promise<Answer>;
         await act(async () => {
           promise = binding.activateFromShell(photo.sessionId).then((value) => {
             answer = value;
+            return value;
           });
           await Promise.resolve();
           await Promise.resolve();
@@ -470,13 +517,29 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
         if (!heldCall) return null;
         const { resolve, promise, attempt, refuse, photo } = heldCall;
         heldCall = null;
+        // A shell commit can discard a prepared stage while the host is still
+        // awaiting preparation. If that retirement failed, even the admitted
+        // topology owner cannot publish an allocating switch across that debt.
+        const refused = refuse || attempt.stage === 'unfreed';
+        let answer!: Answer;
         await act(async () => {
           resolve();
-          await promise;
+          answer = await promise;
         });
         callPending = false;
-        if (attempt.phase === 'inflight') conclude(attempt, refuse, photo);
-        else hit('preparation ended after its attempt was cancelled');
+        if (attempt.phase === 'inflight') {
+          if (refused ? answer.ok : !answer.ok)
+            return `released preparation answered ${JSON.stringify(answer)} with refused=${refused}`;
+          if (!refuse && attempt.stage === 'unfreed') {
+            if (answer.ok || answer.reason !== 'publish-failed')
+              return `unsettled preparation should fail at Store publication: ${JSON.stringify(answer)}`;
+            hit('prepared stage retired unsuccessfully before publication');
+          }
+          conclude(attempt, refused, photo);
+        } else {
+          if (answer.ok) return 'cancelled preparation unexpectedly published';
+          hit('preparation ended after its attempt was cancelled');
+        }
         return null;
       }
       case 'cancel': {
@@ -500,14 +563,39 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
         return null;
       case 'leave':
         return doLeave();
+      case 'retry-retirement': {
+        const failed = attempts.filter((attempt) => attempt.stage === 'unfreed');
+        if (failed.length === 0) return null;
+        if (!pageView().hasUnsettledMemory()) return 'model has retained debt but page lost its physical receipt';
+        for (const record of made) {
+          if (failed.some((attempt) => attempt.n === record.stage)) record.stuck = false;
+        }
+        await act(async () => {
+          pageView().retryUnsettledMemory();
+          await Promise.resolve();
+        });
+        if (pageView().hasUnsettledMemory()) return 'exact recovered stage failed to settle';
+        for (const attempt of failed) attempt.stage = 'freed';
+        hit('actual retirement retry');
+        return null;
+      }
       case 'add': {
         if (!live) return null;
+        const debt = attempts.some((attempt) => attempt.stage === 'unfreed');
+        const before = liveState();
+        const roster = snapshot();
         const documentId = docFor();
         const size = SIZES[op.size]!;
         let added!: ReturnType<typeof binding.addPhoto>;
         act(() => {
           added = binding.addPhoto({ label: 'added', payload: replacePayload(documentId, size) });
         });
+        if (debt) {
+          if (added.ok || added.reason !== 'busy' || snapshot() !== roster || liveState() !== before)
+            return 'Add changed the workspace despite unfreed surface custody';
+          hit('add busy with unfreed stage');
+          return null;
+        }
         if (!added.ok) return `addPhoto refused: ${JSON.stringify(added)}`;
         parked.push(live);
         live = { sessionId: added.sessionId, docId: documentId, size };
@@ -517,6 +605,9 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
   }
 
   function check(): string | null {
+    const expectedDebt = attempts.some((attempt) => attempt.stage === 'unfreed');
+    if (pageView().hasUnsettledMemory() !== expectedDebt)
+      return `page physical debt differs from model: expected ${expectedDebt}`;
     const expected = held();
     const snap = ledger.snapshot();
     const bytes = expected.reduce((sum, attempt) => sum + attempt.grant, 0);
@@ -530,8 +621,8 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
     for (const attempt of attempts) {
       const own = made.filter((c) => c.stage === attempt.n);
       for (const canvas of own) {
-        if (canvas.zeroWrites > 1)
-          return `canvas ${canvas.index} of stage ${attempt.n} was freed ${canvas.zeroWrites} times`;
+        if (canvas.successfulZeroWrites > 1)
+          return `canvas ${canvas.index} of stage ${attempt.n} was successfully freed ${canvas.successfulZeroWrites} times`;
         const where = `stage ${attempt.n} (${attempt.stage}) canvas ${canvas.index}`;
         if (attempt.stage === 'pending' && (!alive(canvas) || onScreen(canvas)))
           return `${where} should be staged and alive`;
@@ -542,6 +633,8 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
         if (attempt.stage !== 'pending' && attempt.stage !== 'displayed' && !canvas.stuck && alive(canvas)) {
           return `${where} should be freed`;
         }
+        if (canvas.stuck && attempt.stage === 'unfreed' && canvas.zeroWrites === 0)
+          return `${where} was never asked to retire`;
         if (canvas.stuck && attempt.stage !== 'pending' && !alive(canvas))
           return `${where} refuses to free yet is gone`;
       }
@@ -579,10 +672,10 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
       }
       if (failure) failure = `at the end: ${failure}`;
       if (!failure) {
-        const stuckForever = attempts.filter((a) => a.stage === 'unfreed').reduce((sum, a) => sum + a.grant, 0);
+        const stillFaulted = attempts.filter((a) => a.stage === 'unfreed').reduce((sum, a) => sum + a.grant, 0);
         const heldBytes = cap - ledger.snapshot().availableBytes;
-        if (heldBytes !== stuckForever) {
-          failure = `at the end the ledger holds ${heldBytes} bytes, only ${stuckForever} are held for canvases that will not free`;
+        if (heldBytes !== stillFaulted) {
+          failure = `at the end the ledger holds ${heldBytes} bytes, only ${stillFaulted} are held for canvases that still refuse retirement`;
         }
       }
     }
@@ -591,21 +684,26 @@ async function run(ops: readonly Op[], seed: number): Promise<string | null> {
     for (const waiter of awaitingCommit.splice(0)) waiter();
     state.held = null;
     (heldCall as { resolve: () => void } | null)?.resolve();
-    // What was waiting for a paint or a preparation settles before the reservations are returned by hand.
-    await new Promise<void>((resolve) => {
-      setTimeout(resolve, 0);
+    // Restore only the injected failure. Never force-credit a reservation or
+    // erase the real stage/retirement records between seeds.
+    for (const record of made) record.stuck = false;
+    await act(async () => {
+      binding.cancelPendingOperations();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
+      for (const resolve of awaitingPaint.splice(0)) resolve();
+      pageView().retryUnsettledMemory();
+      await new Promise<void>((resolve) => {
+        setTimeout(resolve, 0);
+      });
     });
-    for (const reservation of reservations.splice(0)) {
-      try {
-        reservation.fail();
-      } catch {
-        /* already returned by the code under test */
-      }
-    }
-    setExportMemoryPolicy(null);
     cleanup();
     for (const remove of unregister.splice(0)) remove();
-    resetUnfreedDocumentSurfacesForTests();
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+    expect(ledger.snapshot()).toMatchObject({ openReservations: 0, availableBytes: cap });
+    ledger.assertConsistent();
+    setExportMemoryPolicy(null);
     creating.mockRestore();
     quiet.mockRestore();
     sequenceCount += 1;
@@ -656,6 +754,50 @@ describe('shell activation against a model of its memory grant', () => {
       expect(coverage[name] ?? 0, `the sequences never reached: ${name}`).toBeGreaterThan(0);
     }
   }, 600_000);
+
+  it('refuses another activation until the exact failed stage retires, then admits a fresh activation', async () => {
+    const ops: Op[] = [
+      { k: 'activate', pick: 0, failAt: 1, stuck: [true, false, false], hold: false, refuse: false },
+      { k: 'activate', pick: 1, failAt: 0, stuck: [false, false, false], hold: false, refuse: false },
+      { k: 'retry-retirement' },
+      { k: 'activate', pick: 1, failAt: 0, stuck: [false, false, false], hold: false, refuse: false },
+      { k: 'commit' },
+      { k: 'paint' },
+    ];
+    const before = {
+      busy: coverage['busy with unfreed stage'] ?? 0,
+      retried: coverage['actual retirement retry'] ?? 0,
+      published: coverage.published ?? 0,
+    };
+    expect(await run(ops, 13)).toBeNull();
+    expect(coverage['busy with unfreed stage']).toBe(before.busy + 1);
+    expect(coverage['actual retirement retry']).toBe(before.retried + 1);
+    expect(coverage.published).toBe(before.published + 1);
+  });
+
+  it('refuses an admitted switch when its stage retirement fails during held preparation, then permits a fresh switch', async () => {
+    const ops: Op[] = [
+      { k: 'activate', pick: 0, failAt: 0, stuck: [false, false, false], hold: false, refuse: false },
+      { k: 'commit' },
+      { k: 'leave' },
+      { k: 'activate', pick: 0, failAt: 0, stuck: [true, false, false], hold: true, refuse: false },
+      { k: 'commit' },
+      { k: 'release-prepare' },
+      { k: 'retry-retirement' },
+      { k: 'activate', pick: 0, failAt: 0, stuck: [false, false, false], hold: false, refuse: false },
+      { k: 'commit' },
+      { k: 'paint' },
+    ];
+    const before = {
+      refused: coverage['prepared stage retired unsuccessfully before publication'] ?? 0,
+      retried: coverage['actual retirement retry'] ?? 0,
+      published: coverage.published ?? 0,
+    };
+    expect(await run(ops, 285)).toBeNull();
+    expect(coverage['prepared stage retired unsuccessfully before publication']).toBe(before.refused + 1);
+    expect(coverage['actual retirement retry']).toBe(before.retried + 1);
+    expect(coverage.published).toBe(before.published + 2);
+  });
 });
 
 /**
@@ -673,7 +815,8 @@ type FakeStage = {
 function world(cancelMode: 'frees' | 'late' | 'throws', budget: number) {
   const { result } = renderHook(
     () => {
-      const [store, dispatch] = useStore();
+      const [store, rawDispatch] = useStore();
+      const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
       return { store, dispatch };
     },
     { wrapper: StoreProvider }
@@ -910,7 +1053,8 @@ describe('shell round trips', () => {
     });
     const { result } = renderHook(
       () => {
-        const [store, dispatch] = useStore();
+        const [store, rawDispatch] = useStore();
+        const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
         return { store, dispatch };
       },
       { wrapper: StoreProvider }
@@ -1004,7 +1148,7 @@ describe('shell round trips', () => {
       setExportMemoryPolicy(null);
       cleanup();
       for (const remove of unregister.splice(0)) remove();
-      resetUnfreedDocumentSurfacesForTests();
+      expect(pageView().hasUnsettledMemory()).toBe(false);
     }
   });
 });

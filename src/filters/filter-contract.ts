@@ -1,3 +1,4 @@
+import type { Pos } from '../contexts/general-types.ts';
 import {
   isAvailableFilterType,
   MAX_FILTER_STACK_LENGTH,
@@ -365,10 +366,32 @@ export function replaceByCoverage(
   filtered: Uint8ClampedArray,
   mask: Uint8Array | Uint8ClampedArray
 ): Uint8ClampedArray {
+  assertCoverageSizes(original, filtered, mask);
+  const out = new Uint8ClampedArray(original.length);
+  blendByCoverage(out, original, filtered, mask);
+  return out;
+}
+
+function assertCoverageSizes(
+  original: Uint8ClampedArray,
+  filtered: Uint8ClampedArray,
+  mask: Uint8Array | Uint8ClampedArray
+): void {
   if (original.length !== filtered.length || original.length !== mask.length * 4) {
     throw new RangeError('The original, filtered and mask sizes do not match.');
   }
-  const out = new Uint8ClampedArray(original.length);
+}
+
+/**
+ * The arithmetic of `replaceByCoverage`, into `out`. `out` may be `original` itself, since every byte of it is read
+ * before it is written; it must share no memory with `filtered` or `mask`.
+ */
+function blendByCoverage(
+  out: Uint8ClampedArray,
+  original: Uint8ClampedArray,
+  filtered: Uint8ClampedArray,
+  mask: Uint8Array | Uint8ClampedArray
+): void {
   for (let pixel = 0, offset = 0; pixel < mask.length; pixel++, offset += 4) {
     const k = mask[pixel];
     const source = k === 255 ? filtered : original;
@@ -394,7 +417,6 @@ export function replaceByCoverage(
       out[channel] = Math.floor((original[channel] * w0 + filtered[channel] * w1 + half) / total);
     }
   }
-  return out;
 }
 
 /**
@@ -428,6 +450,87 @@ export function applyFilterStackV2(
   mask: Uint8Array | null,
   run: FilterAlgorithmRun
 ): Uint8ClampedArray {
+  const current = runFilterStack(original, width, height, stack, run);
+  if (current === original) return original.slice();
+  return mask ? replaceByCoverage(original, current, mask) : current;
+}
+
+/**
+ * `applyFilterStackV2` written into `pixels`, for a caller that owns them alone, as the filter processor owns its
+ * readback. The selection's blend then needs no second whole raster. The bytes and refusals are the same, and nothing
+ * is written before every filter has run.
+ *
+ * With a `region`, `mask` holds the selection's coverage of that rectangle of the raster only, row by row: a pixel
+ * outside it is not selected and keeps its bytes (PEWORK-2070). The filters still read and compute the whole raster.
+ */
+export function applyFilterStackV2InPlace(
+  pixels: Uint8ClampedArray,
+  width: number,
+  height: number,
+  stack: FilterStackV2,
+  mask: Uint8Array | null,
+  run: FilterAlgorithmRun,
+  region?: Pos
+): void {
+  const current = runFilterStack(pixels, width, height, stack, run);
+  if (current === pixels) return;
+  if (!mask) {
+    pixels.set(current);
+    return;
+  }
+  // Writing where another of the arrays still has to read would blend bytes that were already replaced.
+  if (region) {
+    const filtered = current.buffer === pixels.buffer ? current.slice() : current;
+    const coverage = mask.buffer === pixels.buffer ? mask.slice() : mask;
+    blendRegionByCoverage(pixels, filtered, coverage, width, height, region);
+    return;
+  }
+  if (current.buffer === pixels.buffer || mask.buffer === pixels.buffer) {
+    pixels.set(replaceByCoverage(pixels, current, mask));
+    return;
+  }
+  assertCoverageSizes(pixels, current, mask);
+  blendByCoverage(pixels, pixels, current, mask);
+}
+
+/** `blendByCoverage` into one rectangle of a `width` by `height` raster, `mask` holding that rectangle row by row. */
+function blendRegionByCoverage(
+  pixels: Uint8ClampedArray,
+  filtered: Uint8ClampedArray,
+  mask: Uint8Array,
+  width: number,
+  height: number,
+  region: Pos
+): void {
+  const { x, y, width: columns, height: rows } = region;
+  const inside =
+    [x, y, columns, rows].every((value) => Number.isInteger(value) && value >= 0) &&
+    x + columns <= width &&
+    y + rows <= height;
+  if (
+    !inside ||
+    pixels.length !== width * height * 4 ||
+    filtered.length !== pixels.length ||
+    mask.length !== columns * rows
+  ) {
+    throw new RangeError('The original, filtered and mask sizes do not match.');
+  }
+  for (let row = 0; row < rows; row++) {
+    const start = ((y + row) * width + x) * 4;
+    const line = pixels.subarray(start, start + columns * 4);
+    const source = filtered.subarray(start, start + columns * 4);
+    blendByCoverage(line, line, source, mask.subarray(row * columns, (row + 1) * columns));
+  }
+}
+
+/** Every enabled filter in order on the whole raster; `original` itself when none ran. */
+function runFilterStack(
+  original: Uint8ClampedArray,
+  width: number,
+  height: number,
+  stack: FilterStackV2,
+  run: FilterAlgorithmRun
+): Uint8ClampedArray {
   if (!Number.isInteger(width) || !Number.isInteger(height) || original.length !== width * height * 4) {
     throw new RangeError('The raster size does not match its pixels.');
   }
@@ -443,8 +546,7 @@ export function applyFilterStackV2(
     }
     current = run(algorithm, { width, height, data: current }, entry.params, stack.edge);
   });
-  if (current === original) return original.slice();
-  return mask ? replaceByCoverage(original, current, mask) : current;
+  return current;
 }
 
 /** `applyFilterStackV2` on the CPU reference alone. */

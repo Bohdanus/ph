@@ -3,13 +3,15 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, use
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
-import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
+import { getLiveLayer, getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { isLayerBlendMode, LAYER_BLEND_MODES, type Layer, type LayerId } from '../../contexts/layer-types.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { useApp } from '../../hooks/useApp.ts';
 import { canConvertBackgroundLayer } from '../../hooks/raster-command-refusal.ts';
 import { beginLayerWork } from '../../hooks/layer-work.ts';
+import { refuseWhileForegroundHeld } from '../../contexts/foreground-authority.ts';
+import { refuseWhileOperationHeld } from '../../hooks/document-gesture.ts';
 import { lockDragCursor, unlockDragCursor } from '../../hooks/dragCursorLock.ts';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
 import { EyeIcon } from '../Icons/EyeIcon.tsx';
@@ -421,7 +423,8 @@ function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacit
 }
 
 export default function LayersTab() {
-  const [{ documentId, layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage }] = useStore();
+  const [{ documentId, layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage, getCurrentState }] =
+    useStore();
   const {
     toggleVisibility,
     removeLayer,
@@ -481,17 +484,24 @@ export default function LayersTab() {
   const [isShrinking, setIsShrinking] = useState(false);
   const [isExpanding, setIsExpanding] = useState(false);
 
+  /** The layer a row stands for, while it is still there in the document the row was rendered from (PEWORK-2154). */
+  const liveRowLayer = (id: LayerId) => getLiveLayer(getCurrentState(), documentId, id);
+
   const selectLayer = (id: LayerId, allowTextEdit = true) => {
-    let layersAfterCommit = layers;
+    // A stale row is refused before anything is committed for it.
+    if (!liveRowLayer(id)) return;
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id) return;
-      const committedLayers = commitDirtyTool();
-      if (committedLayers === null) return;
-      layersAfterCommit = committedLayers;
+      // An accepted edit still running, or a file being opened, refuses the choice before the draft is committed or the editor
+      // retargeted (PEWORK-1633, PEWORK-1656).
+      if (refuseWhileOperationHeld() || refuseWhileForegroundHeld()) return;
+      if (commitDirtyTool() === null) return;
     }
-    setActiveLayer(id);
-    const selectedLayer = layersAfterCommit[id];
-    const source = selectedLayer?.source;
+    if (setActiveLayer(id) === false) return;
+    // Read after the commit and the choice, so the options are those the layer has now, not those it was rendered with.
+    const selectedLayer = liveRowLayer(id);
+    if (!selectedLayer) return;
+    const source = selectedLayer.source;
     if (source?.kind === 'tool' && source.args.toolName === toolArgs.toolName) {
       if (source.args.toolName === 'text') {
         if (!allowTextEdit) return;
@@ -508,23 +518,26 @@ export default function LayersTab() {
   };
 
   const enterTextLayer = (id: LayerId) => {
-    const layer = layers[id];
-    if (!layer) return;
-    let target = textLayerEditTarget(layer, documentFrame ?? documentFrameFromSize(totalSize));
+    const editTarget = () => {
+      const layer = liveRowLayer(id);
+      return layer ? textLayerEditTarget(layer, documentFrame ?? documentFrameFromSize(totalSize)) : null;
+    };
+    let target = editTarget();
     if (!target) return;
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id) {
         requestTextEditFocus({ kind: 'select-all', layerId: target.layerId });
         return;
       }
-      const committedLayers = commitDirtyTool();
-      if (committedLayers === null) return;
-      target = textLayerEditTarget(committedLayers[id], documentFrame ?? documentFrameFromSize(totalSize));
-      if (!target) return;
+      if (refuseWhileOperationHeld() || refuseWhileForegroundHeld()) return;
+      if (commitDirtyTool() === null) return;
     } else if (toolArgs.toolName !== 'text' && goToTool('text') === false) {
       return;
     }
-    setActiveLayer(id);
+    // The commit, or the one a tool switch makes, may have rewritten the layer.
+    target = editTarget();
+    if (!target) return;
+    if (setActiveLayer(id) === false) return;
     beginTextLayerEdit(target.layerId);
     setToolArgs(target.args);
     requestTextEditFocus({ kind: 'select-all', layerId: target.layerId });
@@ -689,16 +702,15 @@ export default function LayersTab() {
 
   function handleNameChange(layerId: LayerId, newName: string, labelNode: HTMLElement) {
     const trimmed = newName.trim();
-    const committed = Boolean(trimmed && trimmed !== layers[layerId]?.name);
-    if (committed) {
+    if (trimmed && trimmed !== layers[layerId]?.name) {
       updateLayer(layerId, { name: trimmed }, RENAME_LAYER_ACTION);
-    } else {
-      // A refused rename leaves the stored name untouched, so React re-renders with the very
-      // same text child and writes nothing — the blank text node the browser left behind would
-      // survive and the row would show a nameless layer. Writing the stored name back, the way
-      // the Escape branch does, has to happen before edit mode ends.
-      labelNode.textContent = layers[layerId]?.name ?? '';
     }
+    // A rename that was not made, blank or refused by the writer or the Store, leaves the stored name untouched, so React
+    // re-renders with the very same text child and writes nothing: the text the browser left behind would survive and the
+    // row would show a name the document does not have. Writing the stored name back, the way the Escape branch does, has
+    // to happen before edit mode ends. Read live, because an accepted rename has not rendered yet.
+    const stored = getCurrentState().layers[layerId]?.name ?? '';
+    if (labelNode.textContent !== stored) labelNode.textContent = stored;
     // Ending edit mode re-renders with the same text child, so the write-back must land first.
     setEditingLayerId(null);
   }
@@ -1026,6 +1038,10 @@ export default function LayersTab() {
                           e.preventDefault();
                           e.currentTarget.blur();
                         } else if (e.key === 'Escape') {
+                          if (isEditable) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                          }
                           e.currentTarget.textContent = layer.name;
                           setEditingLayerId(null);
                           e.currentTarget.blur();

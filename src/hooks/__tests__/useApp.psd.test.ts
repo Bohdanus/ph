@@ -311,7 +311,7 @@ describe('useApp PSD replacement', () => {
     expect(adoptLayerBitmaps).not.toHaveBeenCalled();
   });
 
-  it('discards an older PSD import that finishes after a newer import', async () => {
+  it('refuses a newer PSD import while an older one still converts, with nothing changed, and opens it when asked again (PEWORK-1672)', async () => {
     const olderStore = setup();
     const olderApp = useApp();
     const makeMutable = (document: PsdDocument) => {
@@ -352,22 +352,51 @@ describe('useApp PSD replacement', () => {
       vi.fn((canvas: OffscreenCanvas) => conversions.get(canvas)!)
     );
 
+    const revision = documentImportRevision();
     const olderImport = olderApp.setImageFromUpload({ fileName: 'older.psd', document: olderStore.document });
-    await newerApp.setImageFromUpload({ fileName: 'newer.psd', document: newerStore.document });
-    resolveOlderTop(olderRasters[0]);
-    resolveOlderBottom(olderRasters[1]);
-    await expect(olderImport).resolves.toBe(false);
+    // The first admitted import wins: the newer one is refused before it moves the revision or converts anything, so the older
+    // import is not overtaken and only its own first layer is in flight.
+    await expect(newerApp.setImageFromUpload({ fileName: 'newer.psd', document: newerStore.document })).resolves.toBe(
+      false
+    );
+    expect(documentImportRevision()).toBe(revision + 1);
+    expect(vi.mocked(createImageBitmap).mock.calls.map(([canvas]) => canvas)).toEqual([olderCanvases[0]]);
+    expect(newerStore.dispatch).not.toHaveBeenCalled();
+    // A raster upload is refused the same way, before it asks the layer path for anything.
+    mocks.createLayerFromBitmap.mockClear();
+    await expect(
+      newerApp.setImageFromUpload({ fileName: 'photo.png', image: { width: 80, height: 40 } as HTMLImageElement })
+    ).resolves.toBe(false);
+    expect(mocks.createLayerFromBitmap).not.toHaveBeenCalled();
 
-    expect(olderStore.dispatch).not.toHaveBeenCalled();
+    // Conversions run one at a time: the older import starts its second layer only after the first settled.
+    resolveOlderTop(olderRasters[0]);
+    await vi.waitFor(() =>
+      expect(vi.mocked(createImageBitmap).mock.calls.map(([canvas]) => canvas)).toEqual([
+        olderCanvases[0],
+        olderCanvases[1],
+      ])
+    );
+    resolveOlderBottom(olderRasters[1]);
+    await expect(olderImport).resolves.toBe(true);
+    expect(olderStore.dispatch).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        payload: expect.objectContaining({ updates: expect.objectContaining({ fileName: 'older.psd' }) }),
+      })
+    );
+    expect(olderRasters[0].close).not.toHaveBeenCalled();
+    expect(olderRasters[1].close).not.toHaveBeenCalled();
+    expect(newerStore.dispatch).not.toHaveBeenCalled();
+
+    // Asked again once the holder is done, the newer import is admitted and opens.
+    await expect(newerApp.setImageFromUpload({ fileName: 'newer.psd', document: newerStore.document })).resolves.toBe(
+      true
+    );
     expect(newerStore.dispatch).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({
         payload: expect.objectContaining({ updates: expect.objectContaining({ fileName: 'newer.psd' }) }),
       })
     );
-    expect(olderRasters[0].close).toHaveBeenCalledOnce();
-    expect(olderRasters[1].close).toHaveBeenCalledOnce();
-    expect(newerRasters[0].close).not.toHaveBeenCalled();
-    expect(newerRasters[1].close).not.toHaveBeenCalled();
   });
 
   it('retains the raster upload path rather than creating a PSD baseline', async () => {
@@ -394,14 +423,18 @@ describe('useApp PSD replacement', () => {
       undefined,
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // The import was given no custody to publish under.
+      undefined,
+      // ...and so no receipt of a decoded result.
+      undefined
     );
     expect(mocks.createLayerFromBitmap.mock.calls[0][2]?.()).toBe(true);
     expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: 'SET_FILE_NAME', payload: 'photo.png' });
     expect(dispatch.mock.calls.every(([action]) => !action.payload?.history)).toBe(true);
   });
 
-  it('does not resize or rename the document when a raster replacement is stale', async () => {
+  it('refuses a PSD import while a raster upload materializes, and the upload then opens with its own size (PEWORK-1672)', async () => {
     const { document, state, dispatch } = setup();
     const app = useApp();
     let resolveRasterMaterialization!: (materialized: boolean) => void;
@@ -421,22 +454,19 @@ describe('useApp PSD replacement', () => {
       naturalHeight: 40,
     } as HTMLImageElement;
 
-    const staleRasterUpload = app.setImageFromUpload({ fileName: 'stale.png', image });
-    await app.setImageFromUpload({ fileName: 'newer.psd', document });
-
-    expect(mocks.createLayerFromBitmap.mock.calls[0][2]?.()).toBe(false);
+    const rasterUpload = app.setImageFromUpload({ fileName: 'first.png', image });
+    const revision = documentImportRevision();
+    // The first admitted import wins: the PSD is refused with nothing changed, and does not overtake the upload.
+    await expect(app.setImageFromUpload({ fileName: 'newer.psd', document })).resolves.toBe(false);
+    expect(documentImportRevision()).toBe(revision);
+    expect(mocks.createLayerFromBitmap.mock.calls[0][2]?.()).toBe(true);
+    expect(dispatch).not.toHaveBeenCalled();
     resolveRasterMaterialization(true);
-    await staleRasterUpload;
+    await expect(rasterUpload).resolves.toBe(true);
 
-    expect(state.canvasRef.current).toMatchObject({ width: 320, height: 180 });
-    expect(state.toolOverlayRef.current).toMatchObject({ width: 320, height: 180 });
-    expect(state.rectOverlayRef.current).toMatchObject({ width: 320, height: 180 });
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({
-        type: 'REPLACE_DOCUMENT',
-        payload: expect.objectContaining({ updates: expect.objectContaining({ fileName: 'newer.psd' }) }),
-      })
-    );
+    expect(state.canvasRef.current).toMatchObject({ width: 80, height: 40 });
+    // The upload renamed the document; the refused PSD replaced nothing.
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'SET_FILE_NAME' }));
   });
 
   it('preserves the active selection when switching to a selection-aware tool', () => {

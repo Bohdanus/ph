@@ -1,6 +1,12 @@
 import { useLayoutEffect } from 'react';
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../../contexts/editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../contexts/editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
@@ -53,7 +59,8 @@ function layer(id: string): Layer {
 }
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   useLayoutEffect(() => {
     publishDocumentSurfaces(store.canvasRef, store.documentId);
   }, [store.canvasRef, store.documentId]);

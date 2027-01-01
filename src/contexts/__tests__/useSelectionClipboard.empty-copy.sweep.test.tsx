@@ -37,6 +37,10 @@ import {
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
 
+// This file observes `atob`, so packed masks are decoded through it here, also on an engine that needs no string
+// (PEWORK-2094).
+Reflect.deleteProperty(Uint8Array, 'fromBase64');
+
 const drafts = vi.hoisted(() => ({ discard: vi.fn() }));
 vi.mock('../../hooks/filter-gallery-draft.ts', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../hooks/filter-gallery-draft.ts')>()),

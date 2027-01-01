@@ -2,7 +2,7 @@ import { expect, test, type Page } from './fixtures/extended-test';
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup.ts';
 import { getWorkspaceCanvas, loadImageData } from './helpers/canvas-helpers';
 import { sampleDocumentPoint } from './helpers/document-sampling';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, newestOf } from './helpers/history-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
@@ -111,7 +111,7 @@ async function storedSavedAt(page: Page): Promise<number> {
   });
 }
 
-/** The History panel's rows, newest first. */
+/** The History panel's rows, oldest first and newest last. */
 const historyRows = (page: Page) => page.getByRole('listitem', { name: 'Click to go back to this state' });
 
 /**
@@ -285,7 +285,7 @@ test.describe('Filter Gallery: Invert end to end', () => {
     await expectWorkspaceRaster(page, previewRaster, 'Apply commits byte-identical preview pixels');
     const appliedRaster = await readWorkspaceRaster(page);
     await expect(historyRows(page), 'Apply records exactly one history state').toHaveCount(before + 1);
-    await expect(historyRows(page).first(), 'and that state is the filter').toContainText('filter');
+    await expect(newestOf(historyRows(page)), 'and that state is the filter').toContainText('filter');
 
     await getUndoButton(page).click();
     await expectDocumentLevel(page, 255, 'one undo removes the whole Apply');

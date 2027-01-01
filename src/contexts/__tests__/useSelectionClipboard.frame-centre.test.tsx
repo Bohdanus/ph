@@ -1,5 +1,11 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
@@ -8,6 +14,13 @@ import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import type { SelectionClipboard } from '../general-types.ts';
 import type { Layer } from '../layer-types.ts';
 import { captureDocumentSlice } from '../document-slice.ts';
+import { pageView } from '../open-physical-scope.ts';
+import { loadDocumentFile } from '../image-load-save-utils.ts';
+type ReadImageFromClipboardParams = Parameters<typeof import('../../util/clipboard.ts').readImageFromClipboard>[0];
+vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../image-load-save-utils.ts')>()),
+  loadDocumentFile: vi.fn(),
+}));
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
 import {
   installPixelCanvasElement,
@@ -64,7 +77,8 @@ const POSITIVE: { crop: Crop; frame: Frame } = {
 const ZERO: { crop: Crop; frame: Frame } = { crop: null, frame: { x: 0, y: 0, ...DOC } };
 
 function useHarness() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   return { store, dispatch, layers: useLayers(), history: useHistory(), clip: useSelectionClipboard() };
 }
 type Harness = { current: ReturnType<typeof useHarness> };
@@ -153,6 +167,7 @@ function renderAndRead(result: Harness, canvas: HTMLCanvasElement) {
 beforeEach(() => {
   stubPixelOffscreenCanvas();
   installPixelCanvasElement();
+  vi.mocked(loadDocumentFile).mockReset();
   readImageFromClipboardMock.mockReset();
   readImageFromClipboardMock.mockResolvedValue(null);
   vi.stubGlobal(
@@ -319,30 +334,57 @@ describe('a stale paste is refused, not re-centred into another document (PEWORK
     });
   };
 
-  it('system: a clipboard read that resolves after the document was replaced closes its bitmap and adds nothing', async () => {
+  it('system: a native clipboard decode that resolves after injected document replacement closes its exact bitmap and adds nothing', async () => {
     const { result } = setup(NEGATIVE.crop);
-    const bitmap = solidBitmap(40, 20);
-    let resolveRead!: (value: unknown) => void;
-    readImageFromClipboardMock.mockImplementationOnce(
+    const deferred = await startDeferredNativePaste(result);
+    try {
+      replaceDocument(result);
+      expect(result.current.store.documentId).toBe('doc-replacement');
+      expect(pageView().heavyHeld()).toBe(true);
+      expect(deferred.bitmap.close).not.toHaveBeenCalled();
+    } finally {
+      await expect(deferred.resolve()).resolves.toBe(false);
+    }
+    expect(deferred.bitmap.close).toHaveBeenCalledOnce();
+    expect(pastedLayers(result)).toHaveLength(0);
+    expect(result.current.store.documentId).toBe('doc-replacement');
+    expect(result.current.store.history.some((row) => row.actionName === NEW_LAYER_ACTION)).toBe(false);
+  });
+
+  it('system: a clipboard permission read that resolves after replacement never fetches or decodes bytes', async () => {
+    const { result } = setup(NEGATIVE.crop);
+    const actual = await vi.importActual<typeof import('../../util/clipboard.ts')>('../../util/clipboard.ts');
+    const getType = vi.fn(async () => new Blob(['png'], { type: 'image/png' }));
+    let answer!: (items: ClipboardItem[]) => void;
+    const read = vi.fn(
       () =>
-        new Promise((resolve) => {
-          resolveRead = resolve;
+        new Promise<ClipboardItem[]>((resolve) => {
+          answer = resolve;
         })
+    );
+    readImageFromClipboardMock.mockImplementationOnce((params: ReadImageFromClipboardParams) =>
+      actual.readImageFromClipboard({ ...params, clipboard: { read } })
     );
     let pending!: Promise<boolean>;
     act(() => {
       pending = result.current.clip.pasteSystemClipboardImage();
     });
-    replaceDocument(result);
-    await act(async () => {
-      resolveRead({ bitmap, mimeType: 'image/png' });
-      await pending;
-    });
-    await expect(pending).resolves.toBe(false);
-    expect(bitmap.close).toHaveBeenCalledOnce();
+    try {
+      expect(read).toHaveBeenCalledOnce();
+      expect(pageView().heavyHeld()).toBe(true);
+      replaceDocument(result);
+    } finally {
+      await act(async () => {
+        answer([{ types: ['image/png'], getType } as unknown as ClipboardItem]);
+        await expect(pending).resolves.toBe(false);
+      });
+    }
+    expect(getType).not.toHaveBeenCalled();
+    expect(loadDocumentFile).not.toHaveBeenCalled();
     expect(pastedLayers(result)).toHaveLength(0);
     expect(result.current.store.documentId).toBe('doc-replacement');
-    expect(result.current.store.history.some((row) => row.actionName === NEW_LAYER_ACTION)).toBe(false);
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
   });
 
   it('internal: a paste whose raster materialises after the document was replaced is refused', async () => {
@@ -401,6 +443,48 @@ function startDeferredSystemPaste(result: Harness, width = 40, height = 20) {
   return { bitmap, resolve };
 }
 
+/** Real clipboard item/decoder adapter; only native decode result is held. */
+async function startDeferredNativePaste(result: Harness, width = 40, height = 20) {
+  const bitmap = solidBitmap(width, height);
+  const image = Object.assign(document.createElement('img'), { width, height });
+  vi.mocked(loadDocumentFile).mockResolvedValueOnce({ fileName: 'clipboard.png', image });
+  const getType = vi.fn(async () => new Blob(['png'], { type: 'image/png' }));
+  const read = vi.fn(async () => [{ types: ['image/png'], getType } as unknown as ClipboardItem]);
+  const actual = await vi.importActual<typeof import('../../util/clipboard.ts')>('../../util/clipboard.ts');
+  readImageFromClipboardMock.mockImplementationOnce((params: ReadImageFromClipboardParams) =>
+    actual.readImageFromClipboard({ ...params, clipboard: { read } })
+  );
+  let release!: () => void;
+  const original = globalThis.createImageBitmap;
+  const decode = vi.fn((source: ImageBitmapSource) => {
+    if (source !== image) return original(source);
+    return new Promise<ImageBitmap>((resolve) => {
+      release = () => resolve(bitmap as unknown as ImageBitmap);
+    });
+  });
+  vi.stubGlobal('createImageBitmap', decode);
+  let pending!: Promise<boolean>;
+  act(() => {
+    pending = result.current.clip.pasteSystemClipboardImage();
+  });
+  await waitFor(() => expect(decode.mock.calls.filter(([source]) => source === image)).toHaveLength(1));
+  expect(read).toHaveBeenCalledOnce();
+  expect(getType).toHaveBeenCalledExactlyOnceWith('image/png');
+  expect(pageView().heavyHeld()).toBe(true);
+  const resolve = async () => {
+    await act(async () => {
+      release();
+      await pending;
+    });
+    await waitFor(() => {
+      expect(pageView().heavyHeld()).toBe(false);
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+    });
+    return pending;
+  };
+  return { bitmap, resolve };
+}
+
 describe('the system paste reads the frame AFTER the clipboard await (PEWORK-1072 review)', () => {
   it('a crop committed while the read is pending: the paste centres in the NEW frame', async () => {
     const { result } = setup(ZERO.crop);
@@ -450,7 +534,7 @@ describe('each half of the document guard refuses a stale system paste on its ow
     });
   };
   const live = (result: Harness) => result.current.store.getCurrentState();
-  const expectRefused = async (result: Harness, deferred: ReturnType<typeof startDeferredSystemPaste>) => {
+  const expectRefused = async (result: Harness, deferred: Awaited<ReturnType<typeof startDeferredNativePaste>>) => {
     await expect(deferred.resolve()).resolves.toBe(false);
     expect(deferred.bitmap.close).toHaveBeenCalledOnce();
     expect(pastedLayers(result)).toHaveLength(0);
@@ -461,35 +545,54 @@ describe('each half of the document guard refuses a stale system paste on its ow
     const { result } = setup(ZERO.crop);
     open(result, 'doc-same');
     const before = { id: live(result).documentId, revision: live(result).documentRevision };
-    const deferred = startDeferredSystemPaste(result);
+    const deferred = await startDeferredNativePaste(result);
 
-    open(result, 'doc-same');
-    expect(live(result).documentId).toBe(before.id);
-    expect(live(result).documentRevision).toBe(before.revision + 1);
-
-    await expectRefused(result, deferred);
+    try {
+      open(result, 'doc-same');
+      expect(live(result).documentId).toBe(before.id);
+      expect(live(result).documentRevision).toBe(before.revision + 1);
+    } finally {
+      await expectRefused(result, deferred);
+    }
   });
 
-  it('same revision, different document id (a switch to a parked photo with an equal revision): refused', async () => {
+  it('same revision, different document id: held paste refuses protected Switch; a stale scope cannot read after fresh Switch', async () => {
     const { result } = setup(ZERO.crop);
     open(result, 'photo-a');
     const a = captureDocumentSlice(live(result));
     open(result, 'photo-b', true);
     const b = captureDocumentSlice(live(result));
-    // Back to A (B parked), then C opened from A's revision, so C and B share one revision number.
     act(() => {
       result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: a } });
     });
     open(result, 'photo-c', true);
     expect(live(result).documentRevision).toBe(b.documentRevision);
-    const deferred = startDeferredSystemPaste(result);
-
+    const scope = { documentId: live(result).documentId, documentRevision: live(result).documentRevision };
+    const deferred = await startDeferredNativePaste(result);
+    try {
+      const history = live(result).history;
+      act(() => {
+        result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: b } });
+      });
+      expect(live(result).documentId).toBe('photo-c');
+      expect(live(result).documentRevision).toBe(scope.documentRevision);
+      expect(live(result).history).toBe(history);
+    } finally {
+      await expect(deferred.resolve()).resolves.toBe(true);
+    }
+    expect(pastedLayers(result)).toHaveLength(1);
+    expect(deferred.bitmap.close).not.toHaveBeenCalled();
     act(() => {
       result.current.dispatch({ type: 'SWITCH_DOCUMENT', payload: { incoming: b } });
     });
     expect(live(result).documentId).toBe('photo-b');
-    expect(live(result).documentRevision).toBe(b.documentRevision);
-
-    await expectRefused(result, deferred);
+    expect(live(result).documentRevision).toBe(scope.documentRevision);
+    const reads = readImageFromClipboardMock.mock.calls.length;
+    await act(async () => {
+      expect(await result.current.clip.pasteSystemClipboardImage(scope)).toBe(false);
+    });
+    expect(readImageFromClipboardMock).toHaveBeenCalledTimes(reads);
+    expect(pastedLayers(result)).toHaveLength(0);
+    expect(live(result).history.some((row) => row.actionName === NEW_LAYER_ACTION)).toBe(false);
   });
 });

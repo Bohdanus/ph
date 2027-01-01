@@ -6,6 +6,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { useHistory } from '../../contexts/useHistory.ts';
 import { useApp } from '../useApp.ts';
+import { beginAcceptance, createOpenDecodeLane, type OpenClaim } from '../../contexts/open-decode-lane.ts';
+import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../../contexts/open-physical-scope.ts';
+import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
 import { createHistoryItem } from '../../contexts/history-utils.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../util/constants.ts';
@@ -676,6 +679,484 @@ describe('opening an image kills the outgoing document history and layers', () =
     expect(Object.keys(result.current.store.layers)).toHaveLength(1);
     expect(result.current.store.totalSize).toEqual({ width: 64, height: 48 });
     expect(result.current.store.fileName).toBe('photo.png');
+  });
+
+  /** The claim the page's lane would hand an Open for `data`: a real decode custody on the page scope, settled by hand. */
+  async function claimOf(data: ImageUploadResponse) {
+    const lane = createOpenDecodeLane(
+      () => Promise.resolve(data),
+      { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() },
+      openPhysicalScope()
+    );
+    lane.mount();
+    const claim = await lane.enter(new File(['x'], data.fileName), () => true);
+    if (!claim) throw new Error('the lane granted no claim');
+    return { claim, lane };
+  }
+  const withClaim = (claim: OpenClaim) => ({
+    receipt: claim.receipt,
+    runAsOwner: claim.runAsOwner,
+    callerIsLive: claim.isLive,
+  });
+
+  afterEach(() => {
+    resetOpenPhysicalScopeForTests();
+  });
+
+  it('opens a raster through its claim: the Store accepts the receipt at the commit, once', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const { claim, lane } = await claimOf(data);
+    expect(claim.receipt.accepted()).toBe(false);
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, withClaim(claim))).toBe(true);
+    });
+
+    expect(claim.receipt.accepted()).toBe(true);
+    expect(beginAcceptance(claim.receipt)).toBeNull();
+    expect(result.current.store.fileName).toBe('photo.png');
+    claim.release('accepted');
+    lane.unmount();
+  });
+
+  it('opens a layered file through its claim: accepted at the commit', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const { claim, lane } = await claimOf({ fileName: 'design.psd', document: createPsdDocument() });
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, withClaim(claim))).toBe(true);
+    });
+
+    expect(claim.receipt.accepted()).toBe(true);
+    expect(result.current.store.fileName).toBe('design.psd');
+    claim.release('accepted');
+    lane.unmount();
+  });
+
+  it("opens nothing for a receipt that is spent, ended, another result's or a look-alike, and releases the unaccepted result once", async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.fileName;
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const { claim, lane } = await claimOf(data);
+    const lookAlike = { data, admits: () => true, bound: () => true, accepted: () => false };
+    const elsewhere = { fileName: 'other.png', image: createImage(8, 8) };
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, { ...withClaim(claim), receipt: lookAlike })).toBe(
+        false
+      );
+      expect(await result.current.app.setImageFromUpload(elsewhere, withClaim(claim))).toBe(false);
+    });
+    expect(result.current.store.fileName).toBe(before);
+
+    claim.release('refused');
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, withClaim(claim))).toBe(false);
+    });
+    expect(result.current.store.fileName).toBe(before);
+    lane.unmount();
+  });
+
+  it("refuses a replacement under an Open's delegation that carries no receipt, another one, a look-alike, or the exact one with nothing of the file in the document", async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const { claim, lane } = await claimOf(data);
+    const before = result.current.store.documentId;
+    const replacement = (extra: object) => ({
+      type: 'REPLACE_DOCUMENT' as const,
+      payload: {
+        documentId: `replacement-${Math.random()}`,
+        history: [],
+        updates: { layers: {}, activeLayerId: null, hasImage: false },
+        ...extra,
+      },
+    });
+
+    act(() => {
+      claim.runAsOwner(() => {
+        result.current.dispatch(replacement({}) as never);
+        result.current.dispatch(replacement({ result: { ...claim.receipt } }) as never);
+      });
+    });
+    expect(result.current.store.documentId).toBe(before);
+    expect(claim.receipt.accepted()).toBe(false);
+
+    // The exact receipt, still admitting: it names the file, and a document that is not that file's Open is refused with nothing
+    // changed and no notice about another file: no image, no layer, no History entry or another file's name, each alone.
+    const told = vi.fn();
+    const unwatch = openPhysicalScope().watchRefusals({}, told);
+    const shaped = {
+      history: [{ id: 'opened', actionName: 'Open' }],
+      updates: { layers: { a: {} }, activeLayerId: 'a', hasImage: true, fileName: 'photo.png' },
+    };
+    const wrong = [
+      { ...shaped, updates: { ...shaped.updates, hasImage: false } },
+      { ...shaped, updates: { ...shaped.updates, layers: {} } },
+      { ...shaped, history: [] },
+      { ...shaped, updates: { ...shaped.updates, fileName: 'another.png' } },
+      { history: [], updates: { layers: {}, activeLayerId: null, hasImage: false } },
+    ];
+    for (const malformed of wrong) {
+      act(() => {
+        claim.runAsOwner(() => result.current.dispatch(replacement({ result: claim.receipt, ...malformed }) as never));
+      });
+      expect(result.current.store.documentId).toBe(before);
+      expect(claim.receipt.accepted()).toBe(false);
+      expect(claim.receipt.admits()).toBe(true);
+    }
+    expect(told).not.toHaveBeenCalled();
+    unwatch();
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, withClaim(claim))).toBe(true);
+    });
+    expect(result.current.store.documentId).not.toBe(before);
+    expect(claim.receipt.accepted()).toBe(true);
+    claim.release('accepted');
+    lane.unmount();
+  });
+
+  it('refuses a retained reservation runner after the hold became a claim: the document stays, and the exact claim still publishes once', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const data = { fileName: 'photo.png', image: createImage(64, 48) };
+    const lane = createOpenDecodeLane(
+      () => Promise.resolve(data),
+      { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() },
+      openPhysicalScope()
+    );
+    lane.mount();
+    const hold = lane.reserve();
+    if (!hold) throw new Error('the lane granted no hold');
+    const claim = await lane.enter(new File(['x'], data.fileName), () => true, hold);
+    if (!claim) throw new Error('the lane granted no claim');
+    const before = result.current.store.documentId;
+
+    expect(() =>
+      act(() => {
+        hold.runAsOwner(() =>
+          result.current.dispatch({
+            type: 'REPLACE_DOCUMENT',
+            payload: {
+              documentId: 'stale-reservation-replacement',
+              history: [],
+              updates: { layers: {}, activeLayerId: null, hasImage: false },
+            },
+          } as never)
+        );
+      })
+    ).toThrow();
+    expect(result.current.store.documentId).toBe(before);
+    expect(claim.receipt.accepted()).toBe(false);
+    expect(claim.receipt.admits()).toBe(true);
+
+    await act(async () => {
+      expect(await result.current.app.setImageFromUpload(claim.data, withClaim(claim))).toBe(true);
+    });
+    expect(result.current.store.documentId).not.toBe(before);
+    expect(claim.receipt.accepted()).toBe(true);
+    claim.release('accepted');
+    lane.unmount();
+  });
+
+  it('accepts the receipt only where the document is published: a disposal that throws first publishes nothing and accepts nothing', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.documentId;
+    const freed = vi.fn();
+    const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: freed }) };
+    const { claim, lane } = await claimOf(data);
+    const baselineHolders = () =>
+      new Set(
+        getAssetRegistry()
+          .censusHoldings()
+          .assets.flatMap((asset) => asset.baselineDocumentIds)
+      );
+    const holdersBefore = baselineHolders();
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument').mockImplementation(() => {
+      throw new Error('the outgoing document could not be disposed');
+    });
+    let opened: boolean | undefined;
+    try {
+      await act(async () => {
+        try {
+          opened = await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+        } catch {
+          // The disposal failure is the caller's to see.
+        }
+      });
+    } finally {
+      dispose.mockRestore();
+    }
+    expect(opened).not.toBe(true);
+    expect(result.current.store.documentId).toBe(before);
+    expect(claim.receipt.accepted()).toBe(false);
+    expect(claim.receipt.admits()).toBe(true);
+    // The replacement that was never published registered baselines for its document while it converted; none of them stays.
+    expect([...baselineHolders()].filter((id) => !holdersBefore.has(id))).toEqual([]);
+    // The publication that failed is over: a refusal now is made at once and frees what nobody holds.
+    claim.release('refused');
+    expect(claim.isLive()).toBe(false);
+    expect(freed).toHaveBeenCalled();
+    lane.unmount();
+  });
+
+  it('says the disposal failure and releases the claim even when the rollback of the refused replacement also fails', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.documentId;
+    const freed = vi.fn();
+    const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: freed }) };
+    const { claim, lane } = await claimOf(data);
+    const registry = getAssetRegistry();
+    const begin = registry.beginDocumentAssetTransaction.bind(registry);
+    const rollbacks = vi.fn();
+    const transaction = vi.spyOn(registry, 'beginDocumentAssetTransaction').mockImplementation((id) => {
+      const real = begin(id);
+      return {
+        commit: real.commit,
+        rollback: () => {
+          real.rollback();
+          rollbacks(id);
+          throw new Error('the rollback could not be completed');
+        },
+      };
+    });
+    const dispose = vi.spyOn(registry, 'disposeDocument').mockImplementation(() => {
+      throw new Error('the outgoing document could not be disposed');
+    });
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let thrown: unknown;
+    let reported: unknown[][] = [];
+    try {
+      await act(async () => {
+        try {
+          await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+        } catch (error) {
+          thrown = error;
+        }
+      });
+    } finally {
+      reported = [...report.mock.calls];
+      dispose.mockRestore();
+      transaction.mockRestore();
+      report.mockRestore();
+    }
+    // The replacement was refused and its registrations rolled back (and the rollback's own failure was reported, not thrown).
+    expect(rollbacks).toHaveBeenCalled();
+    expect(result.current.store.documentId).toBe(before);
+    expect(claim.receipt.accepted()).toBe(false);
+    // The error that was leaving is the one that arrives, and the rollback's own failure was reported rather than thrown.
+    expect(thrown).toBeInstanceOf(Error);
+    expect((thrown as Error).message).toContain('could not be disposed');
+    expect(reported).toContainEqual([
+      'Unable to settle the assets of a durable conversion',
+      expect.objectContaining({ message: 'the rollback could not be completed' }),
+    ]);
+    // The publication section is closed whatever the rollback did: a refusal now is made at once and frees what nobody holds.
+    claim.release('refused');
+    expect(claim.isLive()).toBe(false);
+    expect(freed).toHaveBeenCalled();
+    lane.unmount();
+  });
+
+  it('refuses before outgoing disposal when the exact claim ends during baseline preparation', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.getCurrentState();
+    const snapshot = () => {
+      const current = result.current.store.getCurrentState();
+      return {
+        documentId: current.documentId,
+        revision: current.documentRevision,
+        cursor: current.historyIndex,
+        dirty: current.hasUnsavedChanges,
+        history: current.history.map(({ id, actionName, layerId }) => ({ id, actionName, layerId })),
+        layers: Object.values(current.layers).map(({ id, name, order, opacity, pos }) => ({
+          id,
+          name,
+          order,
+          opacity,
+          pos: { ...pos },
+        })),
+      };
+    };
+    const acceptedBefore = snapshot();
+    const freed = vi.fn();
+    const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: freed }) };
+    const { claim, lane } = await claimOf(data);
+    const registry = getAssetRegistry();
+    const realRegister = registry.registerBaseline.bind(registry);
+    let target: string | null = null;
+    const register = vi.spyOn(registry, 'registerBaseline').mockImplementation((id, bitmap, options) => {
+      const asset = realRegister(id, bitmap, options);
+      if (id !== before.documentId && target === null) {
+        target = id;
+        claim.release('refused');
+      }
+      return asset;
+    });
+    const dispose = vi.spyOn(registry, 'disposeDocument');
+    try {
+      let opened: boolean | undefined;
+      await act(async () => {
+        opened = await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+      });
+      // Prove the fault happened after registry projection started, not at an early caller guard.
+      expect(target).not.toBeNull();
+      expect(freed).toHaveBeenCalledOnce();
+      expect(claim.isLive()).toBe(false);
+      expect({
+        opened,
+        receiptAccepted: claim.receipt.accepted(),
+        acceptedStateUnchanged: JSON.stringify(snapshot()) === JSON.stringify(acceptedBefore),
+        outgoingDisposed: dispose.mock.calls.some(([id]) => id === before.documentId),
+      }).toEqual({ opened: false, receiptAccepted: false, acceptedStateUnchanged: true, outgoingDisposed: false });
+      expect(snapshot()).toEqual(acceptedBefore);
+    } finally {
+      register.mockRestore();
+      dispose.mockRestore();
+      claim.release('refused');
+      lane.unmount();
+      // The exact independent registry-retention defect (PEMSG-10295/96) has
+      // its own desired-red witness, not a condition of this guard control.
+      if (target !== null && target !== result.current.store.getCurrentState().documentId)
+        registry.disposeDocument(target);
+    }
+  });
+
+  it('does not retain an unpublished target registry owner when the claim is released during its actual history conversion', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.getCurrentState();
+    const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: vi.fn() }) };
+    const { claim, lane } = await claimOf(data);
+    const registry = getAssetRegistry();
+    const register = registry.registerBaseline.bind(registry);
+    let target: string | null = null;
+    const spy = vi.spyOn(registry, 'registerBaseline').mockImplementation((id, bitmap, options) => {
+      const asset = register(id, bitmap, options);
+      if (id !== before.documentId && target === null) {
+        target = id;
+        claim.release('refused');
+      }
+      return asset;
+    });
+    let accepted: boolean | undefined;
+    try {
+      await act(async () => {
+        accepted = await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+      });
+      expect(target).not.toBeNull();
+      const orphan = registry.censusHoldings().assets.filter((asset) => asset.baselineDocumentIds.includes(target!));
+      expect({
+        accepted,
+        receipt: claim.receipt.accepted(),
+        sameDocument: result.current.store.getCurrentState().documentId === before.documentId,
+        sameHistory: result.current.store.getCurrentState().history === before.history,
+        targetRetains: orphan.length,
+      }).toEqual({ accepted: false, receipt: false, sameDocument: true, sameHistory: true, targetRetains: 0 });
+    } finally {
+      spy.mockRestore();
+      claim.release('refused');
+      lane.unmount();
+      if (target !== null && target !== result.current.store.getCurrentState().documentId)
+        registry.disposeDocument(target);
+    }
+  });
+
+  it('a refused Open leaves no baseline of the file it refused in the registry', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.getCurrentState();
+    const original = Object.assign(document.createElement('canvas'), { width: 20, height: 30 });
+    const psdDoc = createPsdDocument();
+    psdDoc.layers['psd-raster'].source = {
+      kind: 'image',
+      bitmap: original,
+      pos: { x: 0, y: 0, width: 20, height: 30 },
+    };
+    const bitmap = { width: 20, height: 30, close: vi.fn() } as unknown as ImageBitmap;
+    vi.stubGlobal(
+      'createImageBitmap',
+      vi.fn(async () => bitmap)
+    );
+    const { claim, lane } = await claimOf({ fileName: 'refused.psd', document: psdDoc });
+    const registry = getAssetRegistry();
+    const real = registry.registerBaseline.bind(registry);
+    let candidate: string | undefined;
+    const register = vi.spyOn(registry, 'registerBaseline').mockImplementation((id, backing, options) => {
+      const registered = real(id, backing, options);
+      if (id !== before.documentId && !candidate) {
+        candidate = id;
+        claim.release('refused');
+      }
+      return registered;
+    });
+    try {
+      let opened: boolean | undefined;
+      try {
+        await act(async () => {
+          opened = await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+        });
+      } catch {
+        /* a refused replacement may throw */
+      }
+      expect(candidate).toBeDefined();
+      expect(opened).not.toBe(true);
+      expect(result.current.store.getCurrentState()).toBe(before);
+      expect(claim.receipt.accepted()).toBe(false);
+      const retained = registry.censusHoldings().assets.filter((a) => a.baselineDocumentIds.includes(candidate!));
+      expect(bitmap.close).toHaveBeenCalledOnce();
+      expect(retained.map((asset) => ({ exact: asset.bitmap === bitmap, count: asset.retainCount }))).toEqual([]);
+    } finally {
+      register.mockRestore();
+      claim.release('refused');
+      lane.unmount();
+      if (candidate) registry.disposeDocument(candidate);
+    }
+  });
+
+  it('keeps the claim through the callbacks of the outgoing disposal: a refusal asked there waits, and the data the new document holds is not freed', async () => {
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const before = result.current.store.documentId;
+    const freed = vi.fn();
+    const data = { fileName: 'photo.png', image: Object.assign(createImage(64, 48), { removeAttribute: freed }) };
+    const { claim, lane } = await claimOf(data);
+    const registry = getAssetRegistry();
+    const real = registry.disposeDocument.bind(registry);
+    let asked = 0;
+    const dispose = vi.spyOn(registry, 'disposeDocument').mockImplementation((id: string) => {
+      asked += 1;
+      if (asked === 1) {
+        // A retirement callback of the outgoing document refuses the claim while the Store is publishing its file.
+        claim.release('refused');
+        expect(claim.isLive()).toBe(true);
+      }
+      return real(id);
+    });
+    let opened: boolean | undefined;
+    try {
+      await act(async () => {
+        opened = await result.current.app.setImageFromUpload(claim.data, withClaim(claim));
+      });
+    } finally {
+      dispose.mockRestore();
+    }
+    expect(asked).toBeGreaterThan(0);
+    expect(opened).toBe(true);
+    expect(result.current.store.documentId).not.toBe(before);
+    expect(claim.receipt.accepted()).toBe(true);
+    // Not freed as a refused result, and the custody has been handed on once the publication ended.
+    expect(freed).not.toHaveBeenCalled();
+    expect(claim.isLive()).toBe(false);
+    lane.unmount();
   });
 
   it('leaves only the imported layers after opening a layered document', async () => {

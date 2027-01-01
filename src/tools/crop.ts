@@ -1,3 +1,4 @@
+import { retireCanvas } from '../contexts/retire-canvas.ts';
 import { trimRect } from '../util/rect.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import type { RectXYSorted } from '../contexts/general-types.ts';
@@ -62,14 +63,18 @@ export const crop =
     const { x, y, width, height } = trimRect(rect, size);
     if (width <= 0 || height <= 0) return [bitmap];
 
-    const canvas = new OffscreenCanvas(size.width, size.height);
+    const canvas = new OffscreenCanvas(width, height);
+    try {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.drawImage(bitmap, x, y, width, height, 0, 0, width, height);
+        return [canvas, { width, height }];
+      }
+    } catch (error) {
+      retireCanvas(canvas);
+      throw error;
+    }
 
-    canvas.width = width;
-    canvas.height = height;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return [bitmap];
-    ctx.drawImage(bitmap, x, y, width, height, 0, 0, width, height);
-
-    return [canvas, { width, height }];
+    retireCanvas(canvas);
+    return [bitmap];
   };

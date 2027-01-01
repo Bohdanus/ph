@@ -1,15 +1,17 @@
-import { restoreToolRasterBacking } from './raster-processor-backing.ts';
+import { buildHistoryReplay } from './history-replay-build.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
-import type { Layer, LayersRecord } from './layer-types.ts';
+import type { LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
-import { findToolProcessor, type ToolResult } from '../tools/toolProcessors.ts';
-import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
-import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
-import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
-import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
+import { getSortedLayersArray, MissingInsertionAnchorError } from './layer-utils.ts';
+import { commandStatusScope, reportCommandRefusal } from '../hooks/command-status-store.ts';
+import { drawLayersToCanvas } from './layer-renderer.ts';
+import { foregroundAdmits } from './foreground-authority.ts';
+import { HistoryReplayEntryError } from './history-replay.ts';
+import { RasterFrameMismatchError } from './raster-frame.ts';
 import {
+  NEW_LAYER_ACTION,
   OPEN_DOCUMENT_ACTION,
   SELECTION_ACTION,
   SET_DOCUMENT_FRAME_ACTION,
@@ -18,7 +20,7 @@ import {
   TOOL_ACTION,
 } from '../util/constants.ts';
 import { updateHistoryTimeline } from './history-timeline.ts';
-import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
+import type { DocumentFrame } from './document-frame.ts';
 import type { MigrationDiagnostic } from './history-adapter.ts';
 import type { DurableDocument } from './history-model.ts';
 import {
@@ -27,23 +29,8 @@ import {
   selectionHistoryTitle,
   toolArgsHistoryTitle,
 } from './history-provenance.ts';
-import { operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
-import { eraser } from '../tools/eraser.ts';
-
-/**
- * A live commit moves its raster from `tmpCanvas` into `bitmap` (`PROMOTE_LAYER_PRESENTATIONS`), and every later edit
- * treats `tmpCanvas` as a cache it may drop: a move, a filter, a transform, a rotated crop. Replay promotes nothing, so
- * a raster that only `tmpCanvas` holds goes into both fields, as `resizeLayers` does.
- */
-function holdRaster(layer: Layer): Layer {
-  const { tmpCanvas } = layer;
-  if (!tmpCanvas) return layer;
-  // Text and shape layers too: their source can redraw them, but a brush or an eraser edits the raster.
-  return { ...layer, bitmap: tmpCanvas };
-}
 
 /** Undo/redo timing for Phase 0 replay budget measurement (ADR-0003). */
 const undoRedoTimings: number[] = [];
@@ -88,6 +75,10 @@ export function getHistoryItemTitle(item: HistoryItem) {
     // A filter command's state is named for its filter ("Gaussian Blur"); see `toolArgsHistoryTitle`.
     return toolArgsHistoryTitle(args) ?? (args as ToolArgs).toolName;
   }
+
+  // The Magic Eraser on the Background makes an ordinary layer and erases it in one state, named for the tool.
+  if (actionName === NEW_LAYER_ACTION && (args as ToolArgs | undefined)?.toolName === 'magic-eraser')
+    return 'magic-eraser';
 
   if (actionName === SET_DOCUMENT_FRAME_ACTION) return documentFrameHistoryTitle(args);
   if (actionName === SELECTION_ACTION) {
@@ -193,6 +184,14 @@ export function selectHistoryPanelProjection(input: HistoryPanelProjectionInput)
   return { source: 'durable', rows: Object.freeze(durableRows) };
 }
 
+/** Whether replay stopped because a layer's recorded place is gone, however the error was wrapped on the way. */
+function refusedForMissingAnchor(error: unknown): boolean {
+  for (let cause = error; cause instanceof Error; cause = cause.cause) {
+    if (cause instanceof MissingInsertionAnchorError) return true;
+  }
+  return false;
+}
+
 export const useHistory = () => {
   const [
     {
@@ -207,6 +206,7 @@ export const useHistory = () => {
       documentRevision,
       clearPreviewLayers,
       getCurrentState,
+      isReleasingBackings,
       publishDurableNavigationPresentation,
       replayAnchor,
       beginHistoryReplayPresentation,
@@ -290,17 +290,22 @@ export const useHistory = () => {
     return !canvas || drawLayersToCanvas(canvas, getSortedLayersArray(replayLayers), frame, undefined, dpr, true);
   }
 
-  async function resetHistoryTo(
+  /**
+   * The commands of this hook name a row and nothing else: a caller cannot hand the replay a timeline or a branch of its own. A
+   * numeric target is a position in the accepted timeline now. Only `toggleDisabled`, which derives its timeline from the accepted
+   * one itself, passes a plan, and it is not reachable from outside the hook.
+   */
+  async function replayToRow(
     requestedTarget: number | { historyId: string; documentId: string; documentRevision: number },
-    requestedHistory?: HistoryItem[],
-    requestedBranchRevision?: number
+    plan?: Readonly<{ entries: HistoryItem[]; branchRevision: number }>
   ) {
+    // PEWORK-1629: while a foreground decode holds the page the Store refuses the replay's publication (PEWORK-1749), so it is
+    // refused here, before it commits a Text draft, stages a copy or starts a raster processor for a timeline it cannot apply.
+    if (!foregroundAdmits() || isReleasingBackings?.()) return Promise.resolve();
     let current = getCurrentState();
     const stableTarget = typeof requestedTarget === 'number' ? null : requestedTarget;
-    let replayEntries = stableTarget ? current.history : (requestedHistory ?? current.history);
-    let replayBranchRevision = stableTarget
-      ? current.branchRevision
-      : (requestedBranchRevision ?? current.branchRevision);
+    let replayEntries = stableTarget ? current.history : (plan?.entries ?? current.history);
+    let replayBranchRevision = stableTarget ? current.branchRevision : (plan?.branchRevision ?? current.branchRevision);
     let targetIndex =
       typeof requestedTarget === 'number'
         ? requestedTarget
@@ -423,115 +428,18 @@ export const useHistory = () => {
     // durable publication paints the normal path when every identity, coverage,
     // and materialization gate succeeds.
     try {
-      const initialFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
-      const replay = replayHistory(
-        replayEntries,
+      const built = buildHistoryReplay({
+        accepted: current,
+        entries: replayEntries,
         targetIndex,
-        current.totalSize,
-        {
-          // Replay layers keep their tmpCanvas, and the renderer draws from it.
-          createLayer: ({ layerId, layers: runtimeLayers, source, insertAfterLayerId }) => {
-            const backingScale = source.kind === 'tool' ? (source.backingScale ?? dpr) : dpr;
-            return holdRaster(
-              createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale })
-            );
-          },
-          applyRasterTool: (layer, args, context) => {
-            const bitmap = layer.tmpCanvas ?? layer.bitmap;
-            if (!bitmap) return layer;
-            // A tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so the layer is
-            // left exactly as it was rather than replaced with an empty canvas.
-            const processor = context.processor ?? findToolProcessor(args.toolName);
-            if (!processor) return layer;
-            // The presented raster, not the raw one: a layer carrying a retained affine or filter
-            // is staged at its evaluated extent first, so a stroke commits against the geometry
-            // the screen showed. An evaluator throw here fails the navigation closed through the
-            // `catch` below, exactly as one from the publication does — `drawReplay` runs the same
-            // evaluation over the same layer — so it adds no failure class, only an earlier failure.
-            const staged = stageProcessorInputForTool(layer, bitmap, processor, args.toolName !== 'transform');
-            // The processor's output, once it is known to be this step's alone: only the built-in eraser promises
-            // a canvas nobody else holds. Another one may hand back a cache or an input it only borrows.
-            let ownOutput: ToolResult[0] | undefined;
-            try {
-              // Sample All Layers: the document as replayed up to this stroke, which is what the
-              // live preview composited from the committed layers when the stroke was made.
-              const record = args as unknown as Record<string, unknown>;
-              const documentSample = requiresDocumentSample(record)
-                ? (composeDocumentSample(
-                    documentSampleStack(getSortedLayersArray(context.layers), record, ({ id }) => id === layer.id),
-                    context.documentFrame
-                  ) ?? undefined)
-                : undefined;
-              let processed: ToolResult;
-              try {
-                processed = processor.imageProcessor({
-                  bitmap: staged.bitmap,
-                  size: staged.rasterSize,
-                  ...(staged.backing ? { backing: staged.backing.canvas } : {}),
-                  ...(documentSample ? { documentSample } : {}),
-                  layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
-                  layerExtent: { width: staged.bounds.width, height: staged.bounds.height },
-                })(args);
-              } finally {
-                // Composited for this one stroke; no result borrows it.
-                if (documentSample) releaseCanvas(documentSample.bitmap as OffscreenCanvas);
-              }
-              const [canvas, patch] = processed;
-              if (Object.is(processor.imageProcessor, eraser)) ownOutput = canvas;
-              // Published at the bounds that raster occupies, with the operations baked into it
-              // dropped from the list the renderer evaluates again. Keeping both was the double
-              // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then
-              // re-evaluated a transform and a filter the canvas already carried, at the layer's
-              // original `pos` instead of the evaluated one. The disabled entries survive, so
-              // `toggleDisabled()` still governs them.
-              return holdRaster({
-                ...layer,
-                pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
-                operations: operationsRetainedAfterBake(layer),
-                source: undefined,
-                tmpCanvas: restoreToolRasterBacking(
-                  staged.backing,
-                  canvas,
-                  staged.bounds,
-                  patch,
-                  processor,
-                  args,
-                  staged.rasterSize
-                ),
-                presentationBounds: null,
-              });
-            } catch (error) {
-              // PEWORK-1571: a refused step publishes nothing, so what was made for it goes back now. The layer's
-              // own raster is borrowed and stays.
-              const own = new Set([staged.bitmap, staged.backing?.canvas, ownOutput]);
-              own.delete(bitmap);
-              own.delete(undefined);
-              own.forEach((surface) => releaseCanvas(surface as OffscreenCanvas));
-              throw error;
-            }
-          },
-        },
-        initialFrame,
-        current.documentResolution ?? null
-      );
-      const sortedLayers = getSortedLayersArray(replay.layers);
-      const nextActiveLayerId =
-        current.activeLayerId && replay.layers[current.activeLayerId]
-          ? current.activeLayerId
-          : (sortedLayers[sortedLayers.length - 1]?.id ?? null);
+        // Only a switch (a toggle) is checked: undo, redo and a jump always go where they are asked.
+        switched: Boolean(plan),
+        dpr,
+      });
       dispatch({
         type: 'APPLY_HISTORY_REPLAY',
         payload: {
-          updates: {
-            layers: replay.layers,
-            deletedLayers: { ...current.deletedLayers },
-            activeLayerId: nextActiveLayerId,
-            totalSize: replay.totalSize,
-            documentFrame: replay.documentFrame,
-            documentResolution: replay.documentResolution,
-            selections: replay.selections,
-            activeSelectionId: replay.activeSelectionId,
-          },
+          updates: built.updates,
           timeline: { entries: replayEntries, cursor: targetIndex, branchRevision: replayBranchRevision },
         },
       });
@@ -540,6 +448,13 @@ export const useHistory = () => {
       // keeps a dispatch failure from superseding an accepted async replay,
       // while still fencing that older publication before it can resume.
       attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
+      if (attemptId === 0) {
+        // Refused: a foreground Open took the document between the entry check and here, so the dispatch changed nothing either.
+        // A refusal writes no anchor and moves no pending attempt.
+        attemptId = null;
+        replayDispatched = false;
+        return Promise.resolve();
+      }
       if (replayAnchor) {
         replayAnchor.current = {
           attempt: attemptId,
@@ -581,7 +496,7 @@ export const useHistory = () => {
               // while it composes does that. Cancelling here would leave the moved cursor unpainted and no longer
               // pending. Paint the store's own layers instead; a refused draw rolls back like any other.
               drawReplay(getCurrentState().layers, getCurrentState().documentFrame)
-            : drawReplay(replay.layers, replay.documentFrame);
+            : drawReplay(built.updates.layers, built.updates.documentFrame);
       if (!isCurrentAttempt(attemptId) || !isReplayTimelineCurrent()) {
         release(attemptId);
         return;
@@ -642,7 +557,7 @@ export const useHistory = () => {
       // matching the throw report below. HANDOFF.md §98 is why this exists at all:
       // skipping a malformed entry is correct, and doing it silently is a user
       // edit that vanished unnoticed.
-      for (const diagnostic of replay.diagnostics) {
+      for (const diagnostic of built.diagnostics) {
         console.error(`History replay skipped an entry (${diagnostic.code})`, diagnostic.error);
       }
     } catch (error) {
@@ -672,9 +587,13 @@ export const useHistory = () => {
         // the last accepted state. The anchor moves to the new attempt first: if the restore itself throws, the
         // attempt stays pending (Save and autosave keep refusing) and the next navigation can still roll back to the
         // accepted state instead of taking the unpainted one for it.
-        attemptId = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
-        replayAnchor.current = { ...reusableAnchor, attempt: attemptId };
-        restoreAccepted = true;
+        const superseding = beginHistoryReplayPresentation(replayDocumentId, replayDocumentRevision);
+        // 0 is a refusal (a foreground Open holds the document): the older navigation stays as it was.
+        if (superseding !== 0) {
+          attemptId = superseding;
+          replayAnchor.current = { ...reusableAnchor, attempt: attemptId };
+          restoreAccepted = true;
+        }
       }
       if (attemptId === null && hasPendingHistoryReplayPresentation?.(replayDocumentId, replayDocumentRevision)) {
         // A newer request failed while a previously accepted replay is still
@@ -711,10 +630,37 @@ export const useHistory = () => {
       console.error('History replay is unavailable', error);
       // A rollback that throws leaves this block above and keeps its attempt pending, and so does an unverified restore
       // below. From here a failing report or cleanup step must not leave the attempt pending for good.
-      try {
-        dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
-      } catch (statusError) {
-        console.error('History replay: reporting the unavailable presentation failed after the rollback', statusError);
+      // A switch refused for a later step's pixels published nothing, so the accepted durable document still stands.
+      const refusedUnpublished = error instanceof RasterFrameMismatchError && !replayDispatched && !restoreAccepted;
+      if (!refusedUnpublished) {
+        try {
+          dispatch({ type: 'SET_DURABLE_STATUS', payload: { status: 'unavailable', diagnostics: [diagnostic] } });
+        } catch (statusError) {
+          console.error(
+            'History replay: reporting the unavailable presentation failed after the rollback',
+            statusError
+          );
+        }
+      }
+      // The durable status is not shown to users; say why the click did nothing (PEWORK-1882).
+      if (refusedForMissingAnchor(error)) {
+        reportCommandRefusal(
+          {
+            code: 'history-anchor-missing',
+            message: 'History was not changed: a later layer would lose its place in the stack without that step.',
+          },
+          commandStatusScope(getCurrentState())
+        );
+      } else if (error instanceof RasterFrameMismatchError) {
+        reportCommandRefusal(
+          {
+            code: 'history-raster-changed',
+            message: error.unchecked
+              ? 'History was not changed: it could not be checked that a later edit would be kept.'
+              : "History was not changed: a later edit would lie outside the layer's pixels.",
+          },
+          commandStatusScope(getCurrentState())
+        );
       }
       if (attemptId !== null && !unverified) {
         let finalized: boolean | undefined;
@@ -740,6 +686,8 @@ export const useHistory = () => {
   }
 
   function toggleDisabled(historyId: string) {
+    // The same refusal as a navigation, before the Text draft is committed or the timeline recomputed (PEWORK-1629).
+    if (!foregroundAdmits() || isReleasingBackings?.()) return Promise.resolve();
     let current = getCurrentState();
     const entry = current.history.find((item) => item.id === historyId);
     if (entry && current.history[0] === entry && entry.actionName === OPEN_DOCUMENT_ACTION && !entry.disabled)
@@ -770,7 +718,17 @@ export const useHistory = () => {
     }
 
     // recalculate current state
-    return resetHistoryTo(current.historyIndex, [...timeline.entries], timeline.branchRevision);
+    return replayToRow(current.historyIndex, {
+      entries: [...timeline.entries],
+      branchRevision: timeline.branchRevision,
+    });
+  }
+
+  /** Replays the accepted timeline to a row: by its stable identity, or (compatibility) by its position in the accepted timeline now. */
+  function resetHistoryTo(
+    requestedTarget: number | { historyId: string; documentId: string; documentRevision: number }
+  ): Promise<void> {
+    return replayToRow(requestedTarget);
   }
 
   return {

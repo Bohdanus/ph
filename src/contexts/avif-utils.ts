@@ -82,11 +82,15 @@ function assertDecodedRgba(data: unknown, width: number, height: number): void {
   }
 }
 
-export async function loadAvifFile(file: Blob): Promise<HTMLImageElement> {
+export async function loadAvifFile(file: Blob, checkWanted?: () => void): Promise<HTMLImageElement> {
   // The geometry is only known once the codec has returned, so the budget cannot sit before
   // `decode()`. It still bounds everything downstream of it — the canvas, the ImageData copy
   // and the PNG data URL — rather than leaving those to the size the decoder reports.
-  const imageData = await decode(await file.arrayBuffer());
+  checkWanted?.();
+  const bytes = await file.arrayBuffer();
+  checkWanted?.();
+  const imageData = await decode(bytes);
+  checkWanted?.();
   if (!imageData) {
     throw new Error('Failed to decode AVIF image');
   }

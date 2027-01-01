@@ -1,7 +1,9 @@
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import type { PaintBlendMode, PaintSettings, PaintToolName } from './brush.ts';
 import { drawLine } from '../util/draw.ts';
-import { decodeRasterSelectionMask, isRasterSelectionPixelSelected } from '../util/selection-mask.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
+import { readRasterSelectionMask } from '../util/selection-mask.ts';
+import { regionalSelectionMask } from '../util/selection-coverage.ts';
 import type { Ctx2D, Point, PositionedRasterSelectionMask, Selection, Size } from '../contexts/general-types.ts';
 import { alphaFromSignedDistance, createSelectionAlphaMask, getSelectionProcessorSnapshot } from '../util/selection.ts';
 
@@ -141,7 +143,7 @@ export function rebasePaintSelectionSnapshot(
 
 function rasterMaskHasSelectedPixelNearRaster(
   rasterMask: PositionedRasterSelectionMask,
-  packed: Uint8Array,
+  isSelected: (x: number, y: number) => boolean,
   width: number,
   height: number,
   featherRadius: number,
@@ -156,29 +158,24 @@ function rasterMaskHasSelectedPixelNearRaster(
   if (!integerOrigin) {
     // A moved raster mask can contribute only fractional coverage at a destination pixel. A
     // selected source pixel inside a ceil(featherRadius) bounding box may still be exactly at the
-    // feather's zero-alpha limit, so use the same padded alpha raster as the commit path before
-    // deciding whether this stroke would create a visible layer.
+    // feather's zero-alpha limit, so read the same padded alpha as the commit path before deciding
+    // whether this stroke would create a visible layer. A seed in the padding feathers into the
+    // stroke, so the mask is placed on the padded raster and only what it reaches of it is built;
+    // the helper keeps the whole padded raster for a reach over the selection pixel limit.
     const padding = Math.max(antiAlias ? 1 : 0, Math.ceil(featherRadius));
-    const expandedWidth = width + padding * 2;
-    const expandedHeight = height + padding * 2;
-    const expandedSelection = {
-      points: [],
-      rasterMask: {
-        ...rasterMask,
-        x: rasterMask.x + padding,
-        y: rasterMask.y + padding,
-      },
-    };
-    const expandedAlpha = createSelectionAlphaMask(
-      expandedSelection,
-      { width: expandedWidth, height: expandedHeight },
-      { featherRadius, antiAlias }
+    const moved = { ...rasterMask, x: rasterMask.x + padding, y: rasterMask.y + padding };
+    const mask = regionalSelectionMask(
+      { points: [], rasterMask: moved, featherRadius, antiAlias },
+      { width: width + padding * 2, height: height + padding * 2 }
     );
+    if (!mask) return false;
 
-    for (let y = 0; y < height; y += 1) {
-      const rowOffset = (y + padding) * expandedWidth + padding;
-      for (let x = 0; x < width; x += 1) {
-        if (expandedAlpha[rowOffset + x] > 0) return true;
+    const { alpha, bounds } = mask;
+    const lastX = Math.min(bounds.x + bounds.width, padding + width);
+    const lastY = Math.min(bounds.y + bounds.height, padding + height);
+    for (let y = Math.max(bounds.y, padding); y < lastY; y += 1) {
+      for (let x = Math.max(bounds.x, padding); x < lastX; x += 1) {
+        if (alpha[(y - bounds.y) * bounds.width + (x - bounds.x)]! > 0) return true;
       }
     }
 
@@ -194,7 +191,7 @@ function rasterMaskHasSelectedPixelNearRaster(
 
   for (let y = firstY; y < lastY; y += 1) {
     for (let x = firstX; x < lastX; x += 1) {
-      if (!isRasterSelectionPixelSelected(rasterMask, packed, x, y)) continue;
+      if (!isSelected(x, y)) continue;
       if (!integerOrigin) return true;
 
       const pixelX = rasterMask.x + x;
@@ -224,11 +221,11 @@ export function paintSelectionOverlapsRaster(selection: PaintSelectionSnapshot, 
 
   if (selection.rasterMask) {
     const { width: maskWidth, height: maskHeight, data } = selection.rasterMask;
-    const packed = decodeRasterSelectionMask({ width: maskWidth, height: maskHeight, data });
-    if (packed) {
+    const isSelected = readRasterSelectionMask({ width: maskWidth, height: maskHeight, data });
+    if (isSelected) {
       return rasterMaskHasSelectedPixelNearRaster(
         selection.rasterMask,
-        packed,
+        isSelected,
         width,
         height,
         featherRadius,
@@ -314,94 +311,90 @@ export const setupDrawCtx = (ctx: Ctx2D, args: DrawToolArgs) => {
   else ctx.setLineDash([]);
 };
 
+/** Retire a newly allocated canvas if rendering fails before its caller can take ownership. */
+function renderPrivateCanvas(
+  width: number,
+  height: number,
+  render: (canvas: OffscreenCanvas) => void
+): OffscreenCanvas {
+  const canvas = new OffscreenCanvas(width, height);
+  try {
+    render(canvas);
+    return canvas;
+  } catch (error) {
+    releaseCanvas(canvas);
+    throw error;
+  }
+}
+
 /** Build a raster-sized alpha canvas from a stored selection snapshot. */
 export function createSelectionMaskCanvas(selection: PaintSelectionSnapshot, size: Size): OffscreenCanvas {
   const width = Math.max(0, Math.floor(size.width));
   const height = Math.max(0, Math.floor(size.height));
-  const canvas = new OffscreenCanvas(width, height);
-  if (width === 0 || height === 0) return canvas;
+  return renderPrivateCanvas(width, height, (canvas) => {
+    if (width === 0 || height === 0) return;
 
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Paint selection mask could not create a 2D canvas context');
+    const context = canvas.getContext('2d');
+    if (!context) throw new Error('Paint selection mask could not create a 2D canvas context');
 
-  // Feathering needs the selection neighborhood outside a stroke tile or cropped raster.
-  // Rasterize a padded snapshot, then crop it back so tiled preview and committed output use
-  // the same global edge coverage without introducing seams at tile/raster boundaries.
-  const featherRadius = Number.isFinite(selection.featherRadius) ? Math.max(0, selection.featherRadius) : 0;
-  const padding = Math.max(selection.antiAlias ? 1 : 0, Math.ceil(featherRadius));
-  const expandedSize = { width: width + padding * 2, height: height + padding * 2 };
-  const expandedSelection = rebasePaintSelectionSnapshot(selection, { x: -padding, y: -padding });
-  // Version 2 snapshots were canonicalized at capture time, before any tile/crop rebasing.
-  // Markerless history follows the old renderer and rounds after rebasing so saved pixels replay
-  // unchanged. Packed raster masks remain authoritative and retain their exact origins.
-  let rasterSelection = expandedSelection;
-  if (selection.maskAlgorithmVersion !== 2) {
-    rasterSelection = {
-      ...expandedSelection,
-      points: expandedSelection.points.map((contour) =>
-        contour.map(({ x, y }) => ({
-          x: Math.round(x * PAINT_MASK_SUBPIXELS_PER_PIXEL) / PAINT_MASK_SUBPIXELS_PER_PIXEL,
-          y: Math.round(y * PAINT_MASK_SUBPIXELS_PER_PIXEL) / PAINT_MASK_SUBPIXELS_PER_PIXEL,
-        }))
-      ),
-    };
-  }
-  const expandedCoverage = createSelectionAlphaMask(rasterSelection, expandedSize, rasterSelection);
-  const image = context.createImageData(width, height);
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const sourceIndex = (y + padding) * expandedSize.width + x + padding;
-      const targetIndex = (y * width + x) * 4;
-      image.data[targetIndex] = 255;
-      image.data[targetIndex + 1] = 255;
-      image.data[targetIndex + 2] = 255;
-      image.data[targetIndex + 3] = expandedCoverage[sourceIndex];
+    // Feathering needs the selection neighborhood outside a stroke tile or cropped raster.
+    // Rasterize a padded snapshot, then crop it back so tiled preview and committed output use
+    // the same global edge coverage without introducing seams at tile/raster boundaries.
+    const featherRadius = Number.isFinite(selection.featherRadius) ? Math.max(0, selection.featherRadius) : 0;
+    const padding = Math.max(selection.antiAlias ? 1 : 0, Math.ceil(featherRadius));
+    const expandedSize = { width: width + padding * 2, height: height + padding * 2 };
+    const expandedSelection = rebasePaintSelectionSnapshot(selection, { x: -padding, y: -padding });
+    // Version 2 snapshots were canonicalized at capture time, before any tile/crop rebasing.
+    // Markerless history follows the old renderer and rounds after rebasing so saved pixels replay
+    // unchanged. Packed raster masks remain authoritative and retain their exact origins.
+    let rasterSelection = expandedSelection;
+    if (selection.maskAlgorithmVersion !== 2) {
+      rasterSelection = {
+        ...expandedSelection,
+        points: expandedSelection.points.map((contour) =>
+          contour.map(({ x, y }) => ({
+            x: Math.round(x * PAINT_MASK_SUBPIXELS_PER_PIXEL) / PAINT_MASK_SUBPIXELS_PER_PIXEL,
+            y: Math.round(y * PAINT_MASK_SUBPIXELS_PER_PIXEL) / PAINT_MASK_SUBPIXELS_PER_PIXEL,
+          }))
+        ),
+      };
     }
-  }
-  context.putImageData(image, 0, 0);
-  return canvas;
+    const expandedCoverage = createSelectionAlphaMask(rasterSelection, expandedSize, rasterSelection);
+    const image = context.createImageData(width, height);
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const sourceIndex = (y + padding) * expandedSize.width + x + padding;
+        const targetIndex = (y * width + x) * 4;
+        image.data[targetIndex] = 255;
+        image.data[targetIndex + 1] = 255;
+        image.data[targetIndex + 2] = 255;
+        image.data[targetIndex + 3] = expandedCoverage[sourceIndex];
+      }
+    }
+    context.putImageData(image, 0, 0);
+  });
 }
 
 export const draw = (params: CreatorToolParams | ProcessorToolParams) => (args: DrawToolArgs) => {
   const { size, backingScale = 1 } = params;
-  const canvas = new OffscreenCanvas(size.width * backingScale, size.height * backingScale);
-  const ctx = canvas.getContext('2d')!;
-  ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
-  ctx.imageSmoothingEnabled = false;
+  return [
+    renderPrivateCanvas(size.width * backingScale, size.height * backingScale, (canvas) => {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('Paint stroke could not create a 2D canvas context');
+      ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
+      ctx.imageSmoothingEnabled = false;
 
-  if ('bitmap' in params) ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
+      if ('bitmap' in params) ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
 
-  // `setupDrawCtx` writes the composite operator for every pen type and, for the two stroked
-  // ones, stroke and alpha too — and it deliberately leaves all of it on the context, so every
-  // caller has to bracket it. The bracket cannot live INSIDE `setupDrawCtx`: `drawLine` reads
-  // exactly the values it wrote, and the overlay paints many times per one `setupDrawCtx`, so a
-  // `restore()` there would either discard the settings the next `drawLine` needs or unbalance
-  // the stack.
-  //
-  // For the two stroked pen types `globalAlpha` is written at the tool's own alpha and never
-  // forced to 1, so a fresh `OffscreenCanvas` here still commits a faded layer. `spray` returns
-  // before that write: `drawSpray` carries the tool's alpha in its gradient colour stops
-  // (its peak of `alpha * SPRAY_PEAK_ALPHA`, held over the inner quarter of the radius, then
-  // `0` at the rim) and so needs no `globalAlpha` and leaves none behind — the composite
-  // operator is the only state it writes, and this bracket covers that.
-  // The visible consequence of the overlay being bracketed: a spray preview drawn after a stroke
-  // at less than full alpha used to be DIMMER than the commit it previewed, because it
-  // multiplied its own gradient by the alpha that stroke had leaked. The bracketed overlay
-  // paints at the strength a fresh `OffscreenCanvas` gives the commit, so it is brighter in
-  // exactly that case.
-  ctx.save();
-  try {
-    setupDrawCtx(ctx, args);
-
-    drawLine({
-      args,
-      ctx,
-    });
-  } finally {
-    ctx.restore();
-  }
-
-  return [canvas];
+      // setupDrawCtx configures the stroke and leaves that state for drawLine to read.
+      // Restore it before handing over the result. A failed stroke is retired instead,
+      // so a failing restore cannot replace the original drawing error.
+      ctx.save();
+      setupDrawCtx(ctx, args);
+      drawLine({ args, ctx });
+      ctx.restore();
+    }),
+  ];
 };
 
 /** Render a paint stroke and constrain only the stroke pixels to its captured selection. */
@@ -413,31 +406,41 @@ export function drawPaintWithSelection(
   if (!selection) return [draw(params)(args)[0]];
 
   const { size, backingScale = 1 } = params;
-  const stroke = draw({ size, backingScale })(args)[0] as OffscreenCanvas;
-  const selectionMask = createSelectionMaskCanvas(selection, size);
-  const strokeContext = stroke.getContext('2d');
-  if (!strokeContext) throw new Error('Paint selection could not access the stroke canvas context');
-
-  strokeContext.save();
+  const [stroke] = draw({ size, backingScale })(args);
+  let transferStroke = false;
   try {
-    strokeContext.setTransform(backingScale, 0, 0, backingScale, 0, 0);
-    strokeContext.globalAlpha = 1;
-    strokeContext.globalCompositeOperation = 'destination-in';
-    strokeContext.drawImage(selectionMask, 0, 0, size.width, size.height);
+    const selectionMask = createSelectionMaskCanvas(selection, size);
+    try {
+      const strokeContext = stroke.getContext('2d');
+      if (!strokeContext) throw new Error('Paint selection could not access the stroke canvas context');
+      strokeContext.save();
+      strokeContext.setTransform(backingScale, 0, 0, backingScale, 0, 0);
+      strokeContext.globalAlpha = 1;
+      strokeContext.globalCompositeOperation = 'destination-in';
+      strokeContext.drawImage(selectionMask, 0, 0, size.width, size.height);
+      strokeContext.restore();
+    } finally {
+      releaseCanvas(selectionMask);
+    }
+
+    if (!('bitmap' in params)) {
+      transferStroke = true;
+      return [stroke];
+    }
+
+    // Keep the source untouched outside the selection by compositing the masked stroke over a copy.
+    const { bitmap } = params;
+    return [
+      renderPrivateCanvas(size.width * backingScale, size.height * backingScale, (canvas) => {
+        const context = canvas.getContext('2d');
+        if (!context) throw new Error('Paint selection could not create the destination canvas context');
+        context.setTransform(backingScale, 0, 0, backingScale, 0, 0);
+        context.imageSmoothingEnabled = false;
+        context.drawImage(bitmap, 0, 0, size.width, size.height);
+        context.drawImage(stroke, 0, 0, size.width, size.height);
+      }),
+    ];
   } finally {
-    strokeContext.restore();
+    if (!transferStroke) releaseCanvas(stroke);
   }
-
-  if (!('bitmap' in params)) return [stroke];
-
-  // A processor can be replayed over an existing raster. Keep that source untouched outside
-  // the selection by masking an isolated stroke first, then compositing it over the source.
-  const canvas = new OffscreenCanvas(size.width * backingScale, size.height * backingScale);
-  const context = canvas.getContext('2d');
-  if (!context) throw new Error('Paint selection could not create the destination canvas context');
-  context.setTransform(backingScale, 0, 0, backingScale, 0, 0);
-  context.imageSmoothingEnabled = false;
-  context.drawImage(params.bitmap, 0, 0, size.width, size.height);
-  context.drawImage(stroke, 0, 0, size.width, size.height);
-  return [canvas];
 }

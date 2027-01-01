@@ -1,4 +1,5 @@
 import { MAX_CREATABLE_DOCUMENT_PIXELS } from '../util/raster-limits.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 export { MAX_CREATABLE_DOCUMENT_PIXELS };
 
 export type PixelDimensions = { width: number; height: number };
@@ -18,6 +19,49 @@ export type RgbaImageData = {
   width: number;
   height: number;
 };
+
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+// The intrinsic accessors read a view's internal slots, which the object's own properties cannot override.
+const typedArrayGetter = (key: PropertyKey) => Object.getOwnPropertyDescriptor(typedArrayPrototype, key)!.get!;
+const typedArrayTag = typedArrayGetter(Symbol.toStringTag);
+const typedArrayBuffer = typedArrayGetter('buffer');
+const typedArrayByteOffset = typedArrayGetter('byteOffset');
+const typedArrayByteLength = typedArrayGetter('byteLength');
+const arrayBufferResizable = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, 'resizable')?.get;
+
+/**
+ * The same bytes as `ImageData`, without a copy. Null unless `data` is an unsigned byte view of exactly
+ * `width * height * 4` bytes over this realm's fixed-length `ArrayBuffer` and the platform wraps it.
+ */
+function viewRgbaAsImageData(data: unknown, width: number, height: number): ImageData | null {
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) return null;
+  try {
+    const tag: unknown = typedArrayTag.call(data);
+    if (tag !== 'Uint8Array' && tag !== 'Uint8ClampedArray') return null;
+    const buffer = typedArrayBuffer.call(data) as ArrayBuffer;
+    const byteLength = typedArrayByteLength.call(data) as number;
+    if (byteLength !== width * height * 4 || Object.getPrototypeOf(buffer) !== ArrayBuffer.prototype) return null;
+    if (arrayBufferResizable?.call(buffer)) return null;
+    const byteOffset = typedArrayByteOffset.call(data) as number;
+    return new ImageData(new Uint8ClampedArray(buffer, byteOffset, byteLength), width, height);
+  } catch {
+    // No `ImageData` constructor, or one that refuses the view.
+    return null;
+  }
+}
+
+/**
+ * Writes decoded RGBA at the canvas origin. `putImageData` only reads its source and is done with it on return,
+ * so the decoder's bytes are handed over as they are where possible, and copied otherwise.
+ */
+export function putRgbaPixels(context: CanvasRenderingContext2D, { data, width, height }: RgbaImageData): void {
+  let pixels = viewRgbaAsImageData(data, width, height);
+  if (!pixels) {
+    pixels = context.createImageData(width, height);
+    pixels.data.set(data);
+  }
+  context.putImageData(pixels, 0, 0);
+}
 
 export function getCanvasImageData(canvas: HTMLCanvasElement): ImageData {
   const context = canvas.getContext('2d');
@@ -41,18 +85,23 @@ export function imageDataToImage(imageData: RgbaImageData, errorMessage: string)
     return Promise.reject(new Error('Image has invalid dimensions'));
   }
 
+  // The canvas is a full-size private backing. The encode is synchronous, so give it back before the load starts.
   const canvas = document.createElement('canvas');
-  canvas.width = imageData.width;
-  canvas.height = imageData.height;
-  const context = canvas.getContext('2d');
-  if (!context) {
-    return Promise.reject(new Error('Unable to create a canvas for image decoding'));
-  }
+  let source: string;
+  try {
+    canvas.width = imageData.width;
+    canvas.height = imageData.height;
+    const context = canvas.getContext('2d');
+    if (!context) {
+      return Promise.reject(new Error('Unable to create a canvas for image decoding'));
+    }
 
-  const target = context.createImageData(imageData.width, imageData.height);
-  target.data.set(imageData.data);
-  context.putImageData(target, 0, 0);
-  return loadImageSource(canvas.toDataURL('image/png'), errorMessage);
+    putRgbaPixels(context, imageData);
+    source = canvas.toDataURL('image/png');
+  } finally {
+    releaseCanvas(canvas);
+  }
+  return loadImageSource(source, errorMessage);
 }
 
 export function canvasToPngBlob(canvas: HTMLCanvasElement): Promise<Blob> {

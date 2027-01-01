@@ -1,9 +1,11 @@
-import { act, render } from '@testing-library/react';
+import { useLayoutEffect } from 'react';
+import { act, render, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { UnsavedChangesProvider, useUnsavedChanges } from '../UnsavedChangesContext.tsx';
-import { createStoreWorkspace } from '../store-workspace.ts';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+import { pageView } from '../open-physical-scope.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { useLayers } from '../useLayer.ts';
@@ -16,10 +18,11 @@ vi.mock('../layer-renderer.ts', async (importOriginal) => {
 });
 
 /**
- * PEWORK-948: the unload guard proven against the REAL provider, reducer and createStoreWorkspace binding (the sibling
+ * PEWORK-948: the unload guard proven against the REAL mounted WorkspaceProvider, reducer and authority (the sibling
  * `UnsavedChangesContext.workspace` test mocks the store and publishes by hand). Photos A and B share a file name, layer ids
  * and size; only their document ids differ. After each step a real `beforeunload` event must be cancelled exactly when some
- * photo holds unsaved work, and a File > New confirmation must keep asking about the LIVE photo only.
+ * photo holds unsaved work, and the explicit destructive-replacement helper must ask only about the LIVE photo.
+ * This helper test does not exercise File > New/Open menu policy.
  */
 const size = { width: 800, height: 600 };
 const frame = documentFrameFromSize(size);
@@ -68,6 +71,7 @@ type Harness = {
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
   layers: ReturnType<typeof useLayers>;
+  owner: ReturnType<typeof useEditorWorkspace>;
 };
 
 function mount() {
@@ -75,19 +79,28 @@ function mount() {
   const unsaved: { current: ReturnType<typeof useUnsavedChanges> | null } = { current: null };
   const Capture = () => {
     const [store, dispatch] = useStore();
-    harness.current = { store, dispatch, layers: useLayers() };
-    unsaved.current = useUnsavedChanges();
+    const owner = useEditorWorkspace();
+    const layers = useLayers();
+    const guard = useUnsavedChanges();
+    useLayoutEffect(() => {
+      harness.current = { store, dispatch, layers, owner };
+      unsaved.current = guard;
+    });
     return null;
   };
-  const binding = createStoreWorkspace({
-    getCurrentState: () => harness.current!.store.getCurrentState(),
-    dispatch: (action) => harness.current!.dispatch(action),
-  });
-  const tree = (
-    <StoreProvider>
-      <UnsavedChangesProvider workspace={binding.workspace}>
+  const ProviderBridge = () => {
+    const owner = useEditorWorkspace();
+    return (
+      <UnsavedChangesProvider workspace={owner.workspace}>
         <Capture />
       </UnsavedChangesProvider>
+    );
+  };
+  const tree = (
+    <StoreProvider>
+      <WorkspaceProvider>
+        <ProviderBridge />
+      </WorkspaceProvider>
     </StoreProvider>
   );
   const view = render(tree);
@@ -95,7 +108,11 @@ function mount() {
   const liveState = () => h().store.getCurrentState();
 
   act(() => h().dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') }));
-  const a = binding.adoptLive('photo.jpg')!;
+  const binding = h().owner;
+  const initial = binding.workspace.getSnapshot();
+  expect(initial.sessions).toHaveLength(1);
+  const a = initial.activeId!;
+  expect(initial.sessions[0]?.data.documentId).toBe('photo-a');
   return {
     view,
     tree,
@@ -105,18 +122,43 @@ function mount() {
     a,
     confirm: (reason: 'new-document' | 'open-document') => unsaved.current!.confirmDiscard(reason),
     /** A real edit action: the layer removal commits a history entry, which sets the durable-dirty projection. */
-    edit: () => act(() => h().layers.removeLayer('target')),
+    edit: async () => {
+      const cursor = liveState().historyIndex;
+      await act(async () => {
+        h().layers.removeLayer('target');
+      });
+      expect(liveState().historyIndex).toBe(cursor + 1);
+      expect(liveState().hasUnsavedChanges).toBe(true);
+      // A committed removal can still own native background composition. Sequential topology
+      // starts only after actual physical settlement; never pretend the first operation ended.
+      await waitFor(() => {
+        expect(pageView().heavyHeld()).toBe(false);
+        expect(pageView().hasUnsettledMemory()).toBe(false);
+      });
+    },
     /** The store's own save semantics: the dirty projection is cleared for the live photo. */
     save: () => act(() => h().dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: false })),
     addB: () => {
       let id = '';
       act(() => {
         const outcome = binding.addPhoto({ label: 'photo.jpg', payload: replacePayload('photo-b', 'B') });
+        expect(outcome).toMatchObject({ ok: true });
         if (outcome.ok) id = outcome.sessionId;
       });
+      expect(id).not.toBe('');
+      expect(binding.workspace.getSnapshot().activeId).toBe(id);
+      expect(liveState().documentId).toBe('photo-b');
       return id;
     },
-    switchTo: (id: string) => act(async () => void (await binding.workspace.switchTo(id))),
+    switchTo: async (id: string) => {
+      await act(async () => {
+        expect(await binding.workspace.switchTo(id)).toEqual({ ok: true });
+      });
+      expect(binding.workspace.getSnapshot().activeId).toBe(id);
+      expect(binding.workspace.getSnapshot().sessions.find((session) => session.id === id)?.data.documentId).toBe(
+        liveState().documentId
+      );
+    },
   };
 }
 
@@ -131,17 +173,17 @@ const discard = async () => 'discard' as const;
 afterEach(() => vi.restoreAllMocks());
 
 describe('unload guard against the real workspace binding and reducer (PEWORK-948)', () => {
-  it('a real edit makes the lone photo dirty, and the live flag is what the guard reads', () => {
+  it('a real edit makes the lone photo dirty, and the live flag is what the guard reads', async () => {
     const env = mount();
     expect(beforeUnload()).toBe(false);
-    env.edit();
+    await env.edit();
     expect(env.liveState().hasUnsavedChanges).toBe(true);
     expect(beforeUnload()).toBe(true);
   });
 
   it('dirty A stays guarded as a parked photo while clean B is live, across three A<->B round trips', async () => {
     const env = mount();
-    env.edit();
+    await env.edit();
     const b = env.addB();
     expect(env.liveState().documentId).toBe('photo-b');
     expect(env.liveState().hasUnsavedChanges).toBe(false);
@@ -163,7 +205,7 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     await env.switchTo(env.a);
     await env.switchTo(b);
     expect(beforeUnload()).toBe(false);
-    env.edit();
+    await env.edit();
     expect(beforeUnload()).toBe(true);
     // B leaves dirty (captured on switch) and is then guarded as a parked photo, with A clean and live.
     await env.switchTo(env.a);
@@ -173,10 +215,37 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     expect(beforeUnload()).toBe(true);
   });
 
+  it('a held independent producer refuses topology without losing the parked dirty guard', async () => {
+    const env = mount();
+    await env.edit();
+    const b = env.addB();
+    const roster = env.binding.workspace.getSnapshot();
+    const before = env.liveState();
+    const decide = vi.fn(discard);
+    const release = pageView().holdHeavy('unsaved guard controlled independent producer');
+    expect(release).not.toBeNull();
+    try {
+      await act(async () => {
+        expect(await env.binding.workspace.switchTo(env.a)).toEqual({ ok: false, reason: 'busy' });
+        expect(await env.binding.closePhoto(env.a, decide)).toEqual({ ok: false, reason: 'busy' });
+      });
+      expect(decide).not.toHaveBeenCalled();
+      expect(env.liveState()).toEqual(before);
+      expect(env.binding.workspace.getSnapshot()).toEqual(roster);
+      expect(roster.activeId).toBe(b);
+      expect(beforeUnload()).toBe(true);
+    } finally {
+      release?.();
+    }
+    await env.switchTo(env.a);
+    expect(env.liveState().hasUnsavedChanges).toBe(true);
+    expect(beforeUnload()).toBe(true);
+  });
+
   it('saving the live photo clears the guard, and a saved photo leaves the switch clean', async () => {
     const env = mount();
     const b = env.addB();
-    env.edit();
+    await env.edit();
     expect(beforeUnload()).toBe(true);
     env.save();
     // The registry still holds the pre-save slice for the ACTIVE photo; the guard must not read it.
@@ -189,7 +258,7 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
 
   it('saving a photo whose edit was already captured in its parked slice is not undone by the stale slice', async () => {
     const env = mount();
-    env.edit();
+    await env.edit();
     const b = env.addB();
     await env.switchTo(env.a);
     expect(beforeUnload()).toBe(true); // A live and dirty
@@ -203,13 +272,15 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
 
   it('closing a dirty parked photo with discard stops the guard; the live photo is untouched', async () => {
     const env = mount();
-    env.edit();
+    await env.edit();
     const b = env.addB();
     expect(beforeUnload()).toBe(true);
+    const decide = vi.fn(discard);
     let outcome: unknown;
     await act(async () => {
-      outcome = await env.binding.closePhoto(env.a, discard);
+      outcome = await env.binding.closePhoto(env.a, decide);
     });
+    expect(decide).toHaveBeenCalledTimes(1);
     expect(outcome).toEqual({ ok: true, closedId: env.a, activeId: b });
     expect(env.liveState().documentId).toBe('photo-b');
     expect(beforeUnload()).toBe(false);
@@ -218,16 +289,20 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
   it('closing the dirty ACTIVE photo with a neighbour switches to the clean neighbour and the guard drops', async () => {
     const env = mount();
     const b = env.addB();
-    env.edit();
+    await env.edit();
     expect(beforeUnload()).toBe(true);
-    await act(async () => void (await env.binding.closePhoto(b, discard)));
+    const decide = vi.fn(discard);
+    await act(async () => {
+      expect(await env.binding.closePhoto(b, decide)).toEqual({ ok: true, closedId: b, activeId: env.a });
+    });
+    expect(decide).toHaveBeenCalledTimes(1);
     expect(env.liveState().documentId).toBe('photo-a');
     expect(beforeUnload()).toBe(false);
   });
 
   it('closing the last active photo leaves an empty, unguarded shell', async () => {
     const env = mount();
-    env.edit();
+    await env.edit();
     expect(beforeUnload()).toBe(true);
     let outcome: unknown;
     await act(async () => {
@@ -239,26 +314,32 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     expect(beforeUnload()).toBe(false);
   });
 
-  it('the real store never reaches an empty shell while a dirty photo is parked: closing the live document is refused', () => {
+  it('the real store never reaches an empty shell while a dirty photo is parked: closing the live document is refused', async () => {
     const env = mount();
-    env.edit();
+    await env.edit();
     env.addB();
+    const roster = env.binding.workspace.getSnapshot();
     // Closing the live document would strand the parked photo, so the store refuses; the guard keeps seeing A.
     act(() => env.h().dispatch({ type: 'CLOSE_LIVE_DOCUMENT' }));
     expect(env.liveState().hasImage).toBe(true);
     expect(env.liveState().documentId).toBe('photo-b');
+    expect(env.binding.workspace.getSnapshot()).toEqual(roster);
     expect(beforeUnload()).toBe(true);
   });
 
   it('closing the live photo of two photos hands over to the dirty neighbour instead of leaving a shell', async () => {
     const env = mount();
-    env.edit();
+    await env.edit();
     const b = env.addB();
-    await act(async () => void (await env.binding.closePhoto(b, discard)));
+    await act(async () => {
+      expect(await env.binding.closePhoto(b, discard)).toEqual({ ok: true, closedId: b, activeId: env.a });
+    });
     expect(env.liveState().documentId).toBe('photo-a');
     expect(env.liveState().hasImage).toBe(true);
     expect(beforeUnload()).toBe(true);
-    await act(async () => void (await env.binding.closePhoto(env.a, discard)));
+    await act(async () => {
+      expect(await env.binding.closePhoto(env.a, discard)).toEqual({ ok: true, closedId: env.a, activeId: null });
+    });
     expect(env.liveState().hasImage).toBe(false);
     expect(beforeUnload()).toBe(false);
   });
@@ -268,11 +349,11 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     const b = env.addB();
     const names = env.binding.workspace.getSnapshot().sessions.map((s) => s.label);
     expect(names).toEqual(['photo.jpg', 'photo.jpg']);
-    env.edit(); // B dirty, A clean
+    await env.edit(); // B dirty, A clean
     expect(beforeUnload()).toBe(true);
     await env.switchTo(env.a); // A live clean, B parked dirty
     expect(beforeUnload()).toBe(true);
-    env.edit(); // A dirty too
+    await env.edit(); // A dirty too
     await env.switchTo(b);
     env.save(); // B saved; A parked dirty
     expect(beforeUnload()).toBe(true);
@@ -281,10 +362,10 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     expect(beforeUnload()).toBe(false);
   });
 
-  it('File > New confirmation stays about the live photo only, in every state', async () => {
+  it('the destructive-replacement helper confirmation stays about the live photo only, in every state', async () => {
     const env = mount();
     expect(await env.confirm('new-document')).toBe(true);
-    env.edit();
+    await env.edit();
     const b = env.addB();
     // A dirty parked, B live clean: no prompt, though unload would prompt.
     expect(beforeUnload()).toBe(true);
@@ -308,7 +389,7 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
     const env = mount();
     const beforeUnloadAdds = () => add.mock.calls.filter(([type]) => type === 'beforeunload').length;
     const beforeUnloadRemoves = () => remove.mock.calls.filter(([type]) => type === 'beforeunload').length;
-    env.edit();
+    await env.edit();
     env.addB();
     await env.switchTo(env.a);
     env.view.rerender(env.tree);
@@ -326,14 +407,18 @@ describe('unload guard against the real workspace binding and reducer (PEWORK-94
 
   // PEWORK-1044 (found by PEWORK-948): addPhoto used to let REPLACE_DOCUMENT inherit the OUTGOING photo's `hasUnsavedChanges`, so a
   // clean B opened over dirty A was registered dirty and prompted a spurious discard. A new photo is now clean unless stated.
-  it('a payload that omits hasUnsavedChanges opens clean over a dirty photo, and the parked photo stays dirty', () => {
+  it('a payload that omits hasUnsavedChanges opens clean over a dirty photo, and the parked photo stays dirty', async () => {
     const env = mount();
-    env.edit();
+    await env.edit();
     expect(env.liveState().hasUnsavedChanges).toBe(true);
     const payload = replacePayload('photo-b', 'B');
     const { hasUnsavedChanges: _omitted, ...updates } = payload.updates;
     void _omitted;
-    act(() => void env.binding.addPhoto({ label: 'photo.jpg', payload: { ...payload, updates } }));
+    act(() => {
+      expect(env.binding.addPhoto({ label: 'photo.jpg', payload: { ...payload, updates } })).toMatchObject({
+        ok: true,
+      });
+    });
     expect(env.liveState().documentId).toBe('photo-b');
     expect(env.liveState().hasUnsavedChanges).toBe(false);
     const parked = env.binding.workspace.getSnapshot().sessions.find((s) => s.id === env.a)!;

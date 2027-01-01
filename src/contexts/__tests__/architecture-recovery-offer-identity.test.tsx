@@ -18,8 +18,10 @@ import type { DocumentFrame } from '../document-frame.ts';
 // replaced, because jsdom has neither IndexedDB nor canvas.
 //
 // Tests named `TRIPWIRE` use `it.fails`: they describe the required behaviour and pass today only because it is still
-// missing. When the AutoSaveContext change in the candidate patch lands they go red as `it.fails`; flip them to `it`.
-// The AutoSaveContext write itself is owned by PEWORK-95 / 302 / 66 / 262 and is not made here.
+// missing. When the AutoSaveContext change lands they go red as `it.fails`; flip them to `it`. The refusal of a copy
+// that replaced the offered one BEFORE the read (PEWORK-95) has landed, so those are plain tests now, as are the ones
+// about a copy that vanished (PEWORK-2050); the ones about a copy that replaces the offered one AFTER it was read,
+// about an open made while the question is up, and about a failed re-read after a recovery, are still tripwires.
 
 const storage = vi.hoisted(() => ({
   slot: null as { metadata: unknown; buffer: ArrayBuffer } | null,
@@ -400,24 +402,21 @@ describe('Recover recovers the offered copy and only that', () => {
     }
   );
 
-  it.fails(
-    'TRIPWIRE: a slot replaced by B before the read is refused, never decoded as A, and B is offered instead',
-    async () => {
-      const app = await reload();
-      expect(app.autoSave.autosaveMetadata).toEqual(A_METADATA);
-      storage.slot = { metadata: B_METADATA, buffer: bytes(B_BYTES) }; // another tab saved over A after A was offered
+  it('a slot replaced by B before the read is refused, never decoded as A, and B is offered instead', async () => {
+    const app = await reload();
+    expect(app.autoSave.autosaveMetadata).toEqual(A_METADATA);
+    storage.slot = { metadata: B_METADATA, buffer: bytes(B_BYTES) }; // another tab saved over A after A was offered
 
-      await act(async () => {
-        await app.autoSave.recoverFromAutosave();
-      });
+    await act(async () => {
+      await app.autoSave.recoverFromAutosave();
+    });
 
-      expect(psd.decoded).toEqual([]); // compared BEFORE the decode
-      expect(app.store.hasImage).toBe(false); // B was not opened in place of the offered A
-      expect(storedText()).toBe(B_BYTES);
-      expect(storage.clears).toBe(0);
-      expect(app.autoSave.autosaveMetadata).toEqual(B_METADATA); // the user is shown what is really stored
-    }
-  );
+    expect(psd.decoded).toEqual([]); // compared BEFORE the decode
+    expect(app.store.hasImage).toBe(false); // B was not opened in place of the offered A
+    expect(storedText()).toBe(B_BYTES);
+    expect(storage.clears).toBe(0);
+    expect(app.autoSave.autosaveMetadata).toEqual(B_METADATA); // the user is shown what is really stored
+  });
 
   it.fails(
     'TRIPWIRE: B replacing the stored A after A was read leaves B stored, offered and protected from autosave',
@@ -456,52 +455,46 @@ describe('Recover recovers the offered copy and only that', () => {
     }
   );
 
-  it.fails(
-    'TRIPWIRE: a copy that vanished before the read leaves nothing to recover: the offer is withdrawn and the hold lifted',
-    async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const app = await reload();
-      storage.slot = null; // cleared by another tab
+  it('a copy that vanished before the read leaves nothing to recover: the offer is withdrawn and the hold lifted', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const app = await reload();
+    storage.slot = null; // cleared by another tab
 
-      await act(async () => {
-        await app.autoSave.recoverFromAutosave();
-      });
-      expect(app.store.hasImage).toBe(false);
-      expect(app.autoSave.autosaveMetadata).toBeNull(); // not a dead offer that can never succeed
+    await act(async () => {
+      await app.autoSave.recoverFromAutosave();
+    });
+    expect(app.store.hasImage).toBe(false);
+    expect(app.autoSave.autosaveMetadata).toBeNull(); // not a dead offer that can never succeed
 
-      // The hold is lifted: ordinary editing autosaves again.
-      await act(async () => {
-        await app.app.setImageFromUpload(
-          { fileName: 'c.psd', document: psdDocument(['c-only']) },
-          { hasUnsavedChanges: true }
-        );
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(2_000);
-        await flush();
-      });
-      await waitFor(() => expect(storedText()).toMatch(/^replacement:1/));
-    }
-  );
+    // The hold is lifted: ordinary editing autosaves again.
+    await act(async () => {
+      await app.app.setImageFromUpload(
+        { fileName: 'c.psd', document: psdDocument(['c-only']) },
+        { hasUnsavedChanges: true }
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await flush();
+    });
+    await waitFor(() => expect(storedText()).toMatch(/^replacement:1/));
+  });
 
-  it.fails(
-    'TRIPWIRE: a copy that vanished while the document was dirty and held lifts the hold, so the unsaved work autosaves again',
-    async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const app = await reloadWithDirtyDocument('c.psd', ['c-only']);
-      const { recovery } = await recoverUntilConfirmation(app);
-      storage.slot = null; // cleared by another tab while the question was open
-      await answerConfirmation('confirm', recovery);
+  it('a copy that vanished while the document was dirty and held lifts the hold, so the unsaved work autosaves again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const app = await reloadWithDirtyDocument('c.psd', ['c-only']);
+    const { recovery } = await recoverUntilConfirmation(app);
+    storage.slot = null; // cleared by another tab while the question was open
+    await answerConfirmation('confirm', recovery);
 
-      expect(layerIds(app)).toEqual(['c-only']);
-      expect(app.autoSave.autosaveMetadata).toBeNull();
-      await act(async () => {
-        vi.advanceTimersByTime(2_000);
-        await flush();
-      });
-      await waitFor(() => expect(storedText()).toMatch(/^replacement:1/));
-    }
-  );
+    expect(layerIds(app)).toEqual(['c-only']);
+    expect(app.autoSave.autosaveMetadata).toBeNull();
+    await act(async () => {
+      vi.advanceTimersByTime(2_000);
+      await flush();
+    });
+    await waitFor(() => expect(storedText()).toMatch(/^replacement:1/));
+  });
 
   const IDENTITY_FIELDS: Array<[string, Partial<AutosaveMetadata>]> = [
     ['savedAt', { savedAt: 1_001 }],
@@ -511,24 +504,21 @@ describe('Recover recovers the offered copy and only that', () => {
     ['historyIndex', { historyIndex: 3 }],
   ];
 
-  it.fails(
-    'TRIPWIRE: each identity field alone makes a stored copy a different copy than the one offered (before the read)',
-    async () => {
-      for (const [field, change] of IDENTITY_FIELDS) {
-        storage.slot = { metadata: A_METADATA, buffer: bytes(A_BYTES) };
-        psd.decoded = [];
-        const app = await reload();
-        const other = { ...A_METADATA, ...change };
-        storage.slot = { metadata: other, buffer: bytes(B_BYTES) };
-        await act(async () => {
-          await app.autoSave.recoverFromAutosave();
-        });
-        expect(psd.decoded, field).toEqual([]);
-        expect(app.store.hasImage, field).toBe(false);
-        expect(app.autoSave.autosaveMetadata, field).toEqual(other);
-      }
+  it('each identity field alone makes a stored copy a different copy than the one offered (before the read)', async () => {
+    for (const [field, change] of IDENTITY_FIELDS) {
+      storage.slot = { metadata: A_METADATA, buffer: bytes(A_BYTES) };
+      psd.decoded = [];
+      const app = await reload();
+      const other = { ...A_METADATA, ...change };
+      storage.slot = { metadata: other, buffer: bytes(B_BYTES) };
+      await act(async () => {
+        await app.autoSave.recoverFromAutosave();
+      });
+      expect(psd.decoded, field).toEqual([]);
+      expect(app.store.hasImage, field).toBe(false);
+      expect(app.autoSave.autosaveMetadata, field).toEqual(other);
     }
-  );
+  });
 
   it.fails(
     'TRIPWIRE: each identity field alone makes the copy stored after the read a different copy (after the read)',
@@ -558,51 +548,45 @@ describe('Recover recovers the offered copy and only that', () => {
     }
   );
 
-  it.fails(
-    'TRIPWIRE: a stale offer found while the current document is dirty keeps B stored and offered, and nothing autosaves over it',
-    async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const app = await reloadWithDirtyDocument('c.psd', ['c-only']);
-      const { recovery } = await recoverUntilConfirmation(app);
-      storage.slot = { metadata: B_METADATA, buffer: bytes(B_BYTES) };
-      await answerConfirmation('confirm', recovery);
+  it('a stale offer found while the current document is dirty keeps B stored and offered, and nothing autosaves over it', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const app = await reloadWithDirtyDocument('c.psd', ['c-only']);
+    const { recovery } = await recoverUntilConfirmation(app);
+    storage.slot = { metadata: B_METADATA, buffer: bytes(B_BYTES) };
+    await answerConfirmation('confirm', recovery);
 
-      expect(layerIds(app)).toEqual(['c-only']); // the unsaved work was not replaced by anything
-      expect(app.autoSave.autosaveMetadata).toEqual(B_METADATA);
-      await act(async () => {
-        vi.advanceTimersByTime(15_000);
-        await flush();
-      });
-      expect(storedText()).toBe(B_BYTES);
-      expect(storage.clears).toBe(0);
-    }
-  );
+    expect(layerIds(app)).toEqual(['c-only']); // the unsaved work was not replaced by anything
+    expect(app.autoSave.autosaveMetadata).toEqual(B_METADATA);
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+      await flush();
+    });
+    expect(storedText()).toBe(B_BYTES);
+    expect(storage.clears).toBe(0);
+  });
 
-  it.fails(
-    'TRIPWIRE: a stale offer refreshed while NO hold was active re-establishes the hold, so the next edit cannot overwrite B unseen',
-    async () => {
-      vi.useFakeTimers({ shouldAdvanceTime: true });
-      const app = await reload(); // clean start: the hold was lifted when the offer was decided
-      storage.slot = { metadata: B_METADATA, buffer: bytes(B_BYTES) };
-      await act(async () => {
-        await app.autoSave.recoverFromAutosave();
-      });
-      expect(app.autoSave.autosaveMetadata).toEqual(B_METADATA);
+  it('a stale offer refreshed while NO hold was active re-establishes the hold, so the next edit cannot overwrite B unseen', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const app = await reload(); // clean start: the hold was lifted when the offer was decided
+    storage.slot = { metadata: B_METADATA, buffer: bytes(B_BYTES) };
+    await act(async () => {
+      await app.autoSave.recoverFromAutosave();
+    });
+    expect(app.autoSave.autosaveMetadata).toEqual(B_METADATA);
 
-      await act(async () => {
-        await app.app.setImageFromUpload(
-          { fileName: 'c.psd', document: psdDocument(['c-only']) },
-          { hasUnsavedChanges: true }
-        );
-      });
-      await act(async () => {
-        vi.advanceTimersByTime(15_000);
-        await flush();
-      });
-      expect(storedText()).toBe(B_BYTES);
-      expect(app.autoSave.autosaveMetadata).toEqual(B_METADATA);
-    }
-  );
+    await act(async () => {
+      await app.app.setImageFromUpload(
+        { fileName: 'c.psd', document: psdDocument(['c-only']) },
+        { hasUnsavedChanges: true }
+      );
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(15_000);
+      await flush();
+    });
+    expect(storedText()).toBe(B_BYTES);
+    expect(app.autoSave.autosaveMetadata).toEqual(B_METADATA);
+  });
 
   it.fails(
     'TRIPWIRE: when the re-read after a successful recovery fails, the hold stays: a copy that may be there is never autosaved over',

@@ -34,7 +34,7 @@ vi.mock('../history-timeline.ts', async (importOriginal) => {
 import { loadDocumentFile } from '../image-load-save-utils.ts';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
-import { useSelectionClipboard } from '../useSelectionClipboard.ts';
+import { resetStalledClipboardRetirementsForTests, useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { createLayerSource } from '../layer-utils.ts';
@@ -231,6 +231,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  resetStalledClipboardRetirementsForTests();
   for (const drain of drains.splice(0)) drain();
   setExportMemoryPolicy(null);
   vi.unstubAllGlobals();
@@ -326,8 +327,12 @@ describe('internal Paste: the ledger answers before anything is allocated (PEWOR
       expect(harness.result.current.status?.refusal ?? null).toBeNull();
       expect(layerCount(harness)).toBe(2);
       expect([...readPixelSource(pastedLayer(harness).bitmap)!.data]).toEqual(clipPixels);
-      // The probe, then the append's own admission: nothing else touched the ledger between them.
-      expect(reserve).toHaveBeenCalledTimes(2);
+      // A bytes-only probe, then the exact clone, then the immutable result beside its held source.
+      expect(reserve.mock.calls).toEqual([
+        [rgba8(width, height), rgba8(width, height)],
+        [rgba8(width, height), 0],
+        [rgba8(width, height), 0],
+      ]);
       // The charge is the layer's raster alone, and the paste's temporary surface was retired exactly once.
       expect(used(ledger)).toEqual({
         live: rgba8(width, height) + (held === 'photo' ? other : 0),
@@ -418,7 +423,7 @@ describe('internal Paste: the ledger answers before anything is allocated (PEWOR
       await vi.waitFor(() => expect(finish).toBeDefined());
     });
     // Admitted and held while the append copies.
-    expect(used(ledger)).toEqual({ live: 0, unmaterialized: rgba8(2, 2), headroom: rgba8(2, 2) });
+    expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: rgba8(2, 2), headroom: 0 });
     replaceDocument(harness);
     await act(async () => {
       finish();
@@ -596,7 +601,7 @@ describe('system PNG: the header is measured and the ledger answers before the d
       expect(used(ledger)).toEqual(nothingHeld);
     });
 
-    it('tries the next encoding when the PNG header cannot be measured, and turns none away that was not refused for memory', async () => {
+    it('reports a malformed PNG without decoding an unqualified JPEG', async () => {
       const harness = setup();
       systemClipboard({
         'image/png': new Blob(['not a png'], { type: 'image/png' }),
@@ -605,18 +610,21 @@ describe('system PNG: the header is measured and the ledger answers before the d
       const ledger = installLedger(2 * rgba8(2, 2));
       decodesTo(2, 2);
 
-      expect(await pasteSystem(harness)).toBe(true);
-      expect(harness.result.current.status?.refusal ?? null).toBeNull();
+      expect(await pasteSystem(harness)).toBe(false);
+      expect(loadDocumentFile).not.toHaveBeenCalled();
+      expect(harness.result.current.status?.refusal.code).toBe('invalid-clipboard-image');
       expect(used(ledger)).toEqual(nothingHeld);
     });
 
-    it('lets the same JPEG bytes through when they are labelled as a JPEG (a stated limit: only PNG is gated)', async () => {
+    it('refuses a correctly labelled JPEG before decoding under the shared policy', async () => {
       const harness = setup();
       systemClipboard({ 'image/jpeg': new Blob([new Uint8Array([0xff, 0xd8, 0xff, 0xe0])], { type: 'image/jpeg' }) });
       const ledger = installLedger(0);
       decodesTo(2, 2);
 
-      expect(await pasteSystem(harness)).toBe(true);
+      expect(await pasteSystem(harness)).toBe(false);
+      expect(loadDocumentFile).not.toHaveBeenCalled();
+      expect(harness.result.current.status?.refusal.code).toBe('unsupported-clipboard-format');
       expect(used(ledger)).toEqual(nothingHeld);
     });
   });
@@ -764,9 +772,7 @@ describe('system PNG: the header is measured and the ledger answers before the d
       await act(async () => {
         requests.push(harness.result.current.clipboard.pasteSystemClipboardImage());
         requests.push(harness.result.current.clipboard.pasteSystemClipboardImage());
-        await vi.waitFor(() =>
-          expect(releases.length + (harness.result.current.status?.refusal ? 1 : 0)).toBeGreaterThan(0)
-        );
+        await vi.waitFor(() => expect(releases.length).toBe(1));
       });
       return { harness, ledger, releases, requests };
     }
@@ -784,15 +790,18 @@ describe('system PNG: the header is measured and the ledger answers before the d
       expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: 0, headroom: 0 });
     });
 
-    it('admits both when the ledger holds two, and charges each its own raster', async () => {
+    it('admits only one even when the ledger holds two; after settlement a new paste is admitted', async () => {
       const { harness, ledger, releases, requests } = await raced(4 * rgba8(2, 2));
-      expect(used(ledger)).toEqual({ live: 0, unmaterialized: 2 * rgba8(2, 2), headroom: 2 * rgba8(2, 2) });
+      expect(used(ledger)).toEqual({ live: 0, unmaterialized: rgba8(2, 2), headroom: rgba8(2, 2) });
       let results: boolean[] = [];
       await act(async () => {
         for (const release of releases) release();
         results = await Promise.all(requests);
       });
-      expect(results).toEqual([true, true]);
+      expect(results).toEqual([true, false]);
+      expect(layerCount(harness)).toBe(2);
+      decode.mockImplementation(copyPixels);
+      expect(await pasteSystem(harness)).toBe(true);
       expect(layerCount(harness)).toBe(3);
       expect(used(ledger)).toEqual({ live: 2 * rgba8(2, 2), unmaterialized: 0, headroom: 0 });
       replaceDocument(harness);
@@ -802,21 +811,20 @@ describe('system PNG: the header is measured and the ledger answers before the d
   });
 
   describe('the decoded size and the label', () => {
-    it('takes a decode that turned the picture on its side, and refuses one of another area', async () => {
+    it('refuses both swapped dimensions and a different area under the shared policy', async () => {
       const harness = setup();
       systemClipboard({ 'image/png': pngBlob(pngHeader(4, 1)) });
       const ledger = installLedger(2 * rgba8(4, 1));
       decodesTo(1, 4);
 
-      expect(await pasteSystem(harness)).toBe(true);
-      expect(used(ledger)).toEqual({ live: rgba8(4, 1), unmaterialized: 0, headroom: 0 });
-      replaceDocument(harness);
+      expect(await pasteSystem(harness)).toBe(false);
       expect(used(ledger)).toEqual(nothingHeld);
+      expect(decode).not.toHaveBeenCalled();
 
       decodesTo(3, 1);
       expect(await pasteSystem(harness)).toBe(false);
       expect(used(ledger)).toEqual(nothingHeld);
-      expect(bitmaps.at(-1)!.close).toHaveBeenCalledTimes(1);
+      expect(decode).not.toHaveBeenCalled();
     });
 
     it.each(['image/PNG', 'image/png;x=y', ' image/png '])('gates a PNG labelled %j like any other', async (label) => {
@@ -847,6 +855,45 @@ describe('system PNG: the header is measured and the ledger answers before the d
       expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
       expect(used(ledger)).toEqual(nothingHeld);
       expect(layerCount(harness)).toBe(1);
+    });
+
+    // PEMSG-7185: a refused bitmap whose close throws may still hold its backing store: nothing is credited for it, the
+    // refusal says why, and no other paste starts until its own cleanup is confirmed.
+    it('keeps the charge, says why, and starts no other paste while the refused bitmap cannot be closed', async () => {
+      const harness = setup();
+      systemClipboard({ 'image/png': pngBlob(pngHeader(2, 2)) });
+      const ledger = installLedger(2 * rgba8(2, 2));
+      decodesTo(2, 2);
+      decode.mockImplementationOnce(async (source) => {
+        const bitmap = await copyPixels(source);
+        bitmap.close.mockImplementation(() => {
+          throw new Error('close failed');
+        });
+        return bitmap;
+      });
+      expect(claimDocumentGesture('paint-stroke', 1)).toBe(true);
+      try {
+        expect(await pasteSystem(harness)).toBe(false);
+      } finally {
+        releaseDocumentGesture('paint-stroke', 1);
+      }
+      expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
+      expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: 0, headroom: 0 });
+      expect(harness.result.current.status?.refusal.message).toMatch(/could not be released/);
+      const decodes = vi.mocked(loadDocumentFile).mock.calls.length;
+
+      // The next paste retries that exact bitmap, is refused while it still throws, and decodes nothing.
+      expect(await pasteSystem(harness)).toBe(false);
+      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(loadDocumentFile).mock.calls.length).toBe(decodes);
+      expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: 0, headroom: 0 });
+
+      // Once the close is confirmed the bytes are credited and a fresh paste is served.
+      bitmaps[0]!.close.mockImplementation(() => undefined);
+      expect(await pasteSystem(harness)).toBe(true);
+      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(3);
+      expect(layerCount(harness)).toBe(2);
+      expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: 0, headroom: 0 });
     });
 
     it('does not close a bitmap the document already owns when the hand-over faults after the layer is published', async () => {

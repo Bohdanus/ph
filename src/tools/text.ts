@@ -1,6 +1,6 @@
 import { TEXT_PADDING } from '../util/constants.ts';
 import { resetOverlayAlpha } from '../util/canvas.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
+import { keepForCache, releaseCanvas } from '../util/release-canvas.ts';
 import { graphemes } from '../util/string.ts';
 import type { CreatorToolParams } from './toolProcessors.ts';
 import type { Ctx2D, RectXYSorted } from '../contexts/general-types.ts';
@@ -1424,6 +1424,14 @@ function textCacheKey(size: { width: number; height: number }, args: TextToolArg
   });
 }
 
+/** The browser gave a text raster no 2D context: an expected refusal under memory pressure, not a defect. */
+export class TextRasterInitError extends Error {
+  constructor() {
+    super('Unable to initialize text raster canvas');
+    this.name = 'TextRasterInitError';
+  }
+}
+
 export const text =
   ({ size, backingScale = 1 }: CreatorToolParams) =>
   (args: TextToolArgs) => {
@@ -1440,7 +1448,10 @@ export const text =
     const canvas = new OffscreenCanvas(Math.ceil(size.width * backingScale), Math.ceil(size.height * backingScale));
     try {
       const ctx = canvas.getContext('2d');
-      if (!ctx) return [canvas];
+      if (!ctx) {
+        if (!args.text) return [canvas]; // An empty edit intentionally produces a transparent source.
+        throw new TextRasterInitError();
+      }
       ctx.setTransform(backingScale, 0, 0, backingScale, 0, 0);
 
       renderText(ctx, args);
@@ -1451,7 +1462,8 @@ export const text =
           textRasterCache.delete(oldestKey);
         }
       }
-      textRasterCache.set(key, canvas);
+      // The cache hands this same canvas to every later caller, including replay, which gives back what it owns.
+      textRasterCache.set(key, keepForCache(canvas));
     } catch (error) {
       releaseCanvas(canvas);
       throw error;

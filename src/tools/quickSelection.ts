@@ -21,6 +21,7 @@ import {
   type ContiguousFloodFillWorkspace,
 } from '../util/flood-fill.ts';
 import { forEachPixelInRect } from '../util/pixels.ts';
+import { wholePixelRectangle } from '../util/selection-coverage.ts';
 import { getSelectionAbsoluteContours, isPointInContours, selectionPointPathsToContours } from '../util/selection.ts';
 import {
   decodeRasterSelectionMask,
@@ -256,17 +257,39 @@ export function quickSelectionPreviewSize(
   return { scale: previewScale, width: Math.ceil(width / previewScale), height: Math.ceil(height / previewScale) };
 }
 
+/** An accumulator that starts from a copy of `baseMask`, which the caller keeps. */
 export function createQuickSelectionAccumulator(
   size: Size,
   baseMask: Uint8Array | null = null,
   previewPixelBudget = MAX_QUICK_SELECTION_PREVIEW_PIXELS
+): QuickSelectionAccumulator {
+  return buildQuickSelectionAccumulator(size, baseMask, previewPixelBudget, false);
+}
+
+/**
+ * `createQuickSelectionAccumulator` for a base mask that was made for this stroke and that nothing else holds, such as
+ * the result of `rasterizeSelectionState`. A mask of the raster's size becomes the accumulator's own and is written to.
+ */
+export function createQuickSelectionAccumulatorFromOwnedMask(
+  size: Size,
+  baseMask: Uint8Array | null,
+  previewPixelBudget = MAX_QUICK_SELECTION_PREVIEW_PIXELS
+): QuickSelectionAccumulator {
+  return buildQuickSelectionAccumulator(size, baseMask, previewPixelBudget, true);
+}
+
+function buildQuickSelectionAccumulator(
+  size: Size,
+  baseMask: Uint8Array | null,
+  previewPixelBudget: number,
+  ownsBaseMask: boolean
 ): QuickSelectionAccumulator {
   const width = toPixelExtent(size.width);
   const height = toPixelExtent(size.height);
   if (!isRasterSelectionSizeWithinBudget(width, height)) {
     throw new RangeError(`Quick Selection is limited to ${MAX_RASTER_SELECTION_PIXELS.toLocaleString()} pixels`);
   }
-  const mask = new Uint8Array(width * height);
+  const mask = ownsBaseMask && baseMask?.length === width * height ? baseMask : new Uint8Array(width * height);
   const {
     scale: previewScale,
     width: previewWidth,
@@ -484,6 +507,21 @@ export function rasterizeSelectionMask(points: SelectionPointPaths, size: Size):
   const mask = new Uint8Array(width * height);
   const contours = selectionPointPathsToContours(points);
   if (!contours.some((contour) => contour.length >= 3) || width === 0 || height === 0) return mask;
+
+  // A rectangle on whole pixels holds exactly the pixel centres between its sides, so its rows are filled without
+  // testing each pixel against its edges (PEWORK-2129).
+  const rectangle = wholePixelRectangle(points);
+  if (rectangle) {
+    const { left, top, right, bottom } = pointsBounds(rectangle);
+    const from = Math.max(0, left);
+    const to = Math.min(width, right);
+    if (from < to) {
+      for (let y = Math.max(0, top); y < Math.min(height, bottom); y += 1) {
+        mask.fill(1, y * width + from, y * width + to);
+      }
+    }
+    return mask;
+  }
 
   forEachPixelInRect({ width, height }, pointsBounds(contours.flat()), (x, y, offset) => {
     // `forEachPixelInRect` hands a byte offset, the mask is one byte per pixel.

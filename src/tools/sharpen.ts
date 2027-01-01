@@ -1,9 +1,10 @@
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { gaussianWeights } from '../filters/gaussian.ts';
 import { UNSHARP_MIN_AMOUNT, unsharpMask } from '../filters/unsharp-mask.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import {
   FOCUS_SPACING,
-  blendThroughCoverage,
+  blendThroughCoverageInPlace,
   focusStrokeCoverage,
   paddedCoverageBounds,
 } from '../util/focus-stroke.ts';
@@ -360,11 +361,12 @@ const sharpenStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, arg
     params.radius,
     0
   ).data;
-  const blended = blendThroughCoverage(source, filtered, regionCoverage, args.strength);
+  // `source` is this call's private copy and the mask has finished with it, so it takes the blend itself.
+  blendThroughCoverageInPlace(source, filtered, regionCoverage, args.strength);
 
   for (let row = 0; row < region.height; row++) {
     const frameIndex = (region.top + row) * extent.width + region.left;
-    data.set(blended.subarray(row * rowBytes, (row + 1) * rowBytes), frameIndex * 4);
+    data.set(source.subarray(row * rowBytes, (row + 1) * rowBytes), frameIndex * 4);
   }
   ctx.putImageData(frame, 0, 0);
 };
@@ -402,61 +404,67 @@ export const sharpen =
   (args: SharpenToolArgs): ToolResult => {
     const { amount, radius } = args;
     const canvas = new OffscreenCanvas(size.width, size.height);
-    const ctx = canvas.getContext('2d')!;
+    try {
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('A 2D canvas context is required for Sharpen');
 
-    ctx.drawImage(bitmap, 0, 0);
+      ctx.drawImage(bitmap, 0, 0);
 
-    const { width, height } = rasterSize(size);
-    if (width < 1 || height < 1) return [canvas];
+      const { width, height } = rasterSize(size);
+      if (width < 1 || height < 1) return [canvas];
 
-    // The reduced-canvas guard the raster processors already use
-    // (`src/tools/gradient.ts:126`): with no read-back there is no buffer to convolve, and
-    // the source already drawn above is the honest answer rather than a throw.
-    if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
+      // The reduced-canvas guard the raster processors already use
+      // (`src/tools/gradient.ts:126`): with no read-back there is no buffer to convolve, and
+      // the source already drawn above is the honest answer rather than a throw.
+      if (typeof ctx.getImageData !== 'function' || typeof ctx.putImageData !== 'function') return [canvas];
 
-    if (isSharpenStrokeArgs(args)) {
-      sharpenStroke(ctx, { width, height }, args);
+      if (isSharpenStrokeArgs(args)) {
+        sharpenStroke(ctx, { width, height }, args);
+        return [canvas];
+      }
+
+      const factor = clampSetting(amount, SHARPEN_AMOUNT_MIN, SHARPEN_AMOUNT_MAX) / SHARPEN_AMOUNT_SCALE;
+      // A fractional box radius has no meaning — the kernel is `2 * radius + 1` WHOLE texels
+      // wide — so Photoshop's fractional steps round here rather than silently becoming a box
+      // one texel narrower than the slider reads. It also means a `radius` below 0.5 rounds
+      // to 0, which is the identity filter, and that is the same contract `brushDabCenters`
+      // has for a non-positive size.
+      const span = Math.round(clampSetting(radius, SHARPEN_RADIUS_MIN, SHARPEN_RADIUS_MAX));
+      if (factor === 0 || span === 0) return [canvas];
+
+      const source = ctx.getImageData(0, 0, width, height);
+      const data = source.data;
+      const taps = span * 2 + 1;
+
+      const horizontal = new Float32Array(width * height * 4);
+      horizontalBoxPass(data, horizontal, width, height, span);
+
+      const target: RasterRowTarget = ctx;
+      const strip = target.createImageData(width, 1);
+      const sums = new Float32Array(width * 4);
+
+      // The window for row 0 is rows `[-span, span]` with the edge row REPLICATED: `span + 1`
+      // reads of row 0, then rows `1..span` clamped to the last row. Identical in form to the
+      // horizontal pass's own seeding, because the two passes are the same box filter on two
+      // axes.
+      for (let repeat = 0; repeat <= span; repeat++) accumulateRow(horizontal, sums, 0, width, 1);
+      for (let y = 1; y <= span; y++) accumulateRow(horizontal, sums, Math.min(y, height - 1), width, 1);
+
+      for (let row = 0; row < height; row++) {
+        sharpenRow(data, sums, row, width, taps, factor, strip);
+        target.putImageData(strip, 0, row);
+        if (row + 1 >= height) break;
+
+        // Slide the window one row down: `row - span` leaves it, `row + span + 1` joins.
+        // Replicating rather than renormalising is what keeps the divisor a constant `taps`
+        // and the accumulator O(1) per row.
+        accumulateRow(horizontal, sums, Math.max(0, row - span), width, -1);
+        accumulateRow(horizontal, sums, Math.min(height - 1, row + span + 1), width, 1);
+      }
+
       return [canvas];
+    } catch (error) {
+      releaseCanvas(canvas);
+      throw error;
     }
-
-    const factor = clampSetting(amount, SHARPEN_AMOUNT_MIN, SHARPEN_AMOUNT_MAX) / SHARPEN_AMOUNT_SCALE;
-    // A fractional box radius has no meaning — the kernel is `2 * radius + 1` WHOLE texels
-    // wide — so Photoshop's fractional steps round here rather than silently becoming a box
-    // one texel narrower than the slider reads. It also means a `radius` below 0.5 rounds
-    // to 0, which is the identity filter, and that is the same contract `brushDabCenters`
-    // has for a non-positive size.
-    const span = Math.round(clampSetting(radius, SHARPEN_RADIUS_MIN, SHARPEN_RADIUS_MAX));
-    if (factor === 0 || span === 0) return [canvas];
-
-    const source = ctx.getImageData(0, 0, width, height);
-    const data = source.data;
-    const taps = span * 2 + 1;
-
-    const horizontal = new Float32Array(width * height * 4);
-    horizontalBoxPass(data, horizontal, width, height, span);
-
-    const target: RasterRowTarget = ctx;
-    const strip = target.createImageData(width, 1);
-    const sums = new Float32Array(width * 4);
-
-    // The window for row 0 is rows `[-span, span]` with the edge row REPLICATED: `span + 1`
-    // reads of row 0, then rows `1..span` clamped to the last row. Identical in form to the
-    // horizontal pass's own seeding, because the two passes are the same box filter on two
-    // axes.
-    for (let repeat = 0; repeat <= span; repeat++) accumulateRow(horizontal, sums, 0, width, 1);
-    for (let y = 1; y <= span; y++) accumulateRow(horizontal, sums, Math.min(y, height - 1), width, 1);
-
-    for (let row = 0; row < height; row++) {
-      sharpenRow(data, sums, row, width, taps, factor, strip);
-      target.putImageData(strip, 0, row);
-      if (row + 1 >= height) break;
-
-      // Slide the window one row down: `row - span` leaves it, `row + span + 1` joins.
-      // Replicating rather than renormalising is what keeps the divisor a constant `taps`
-      // and the accumulator O(1) per row.
-      accumulateRow(horizontal, sums, Math.max(0, row - span), width, -1);
-      accumulateRow(horizontal, sums, Math.min(height - 1, row + span + 1), width, 1);
-    }
-
-    return [canvas];
   };

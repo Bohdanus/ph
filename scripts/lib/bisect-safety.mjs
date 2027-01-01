@@ -1,4 +1,6 @@
 import { execFileSync } from 'node:child_process';
+import { lstatSync } from 'node:fs';
+import { join } from 'node:path';
 
 import { isEntryPoint } from './entrypoint.mjs';
 
@@ -8,11 +10,56 @@ const git = (root, args, input) =>
 const paths = (output) => output.split('\0').filter(Boolean);
 
 /**
+ * Refused before anything moves: under these settings git flags entries by itself as it checks commits out, so the start
+ * of a bisect looks clean and a later step does not. Never applied to restoring the original checkout.
+ */
+function assertNoFlaggingSettings(root) {
+  const setting = (name) => git(root, ['config', '--default', 'false', '--bool', name]).trim() === 'true';
+  if (setting('core.sparseCheckout')) {
+    throw new Error(
+      'core.sparseCheckout is true (a sparse checkout): tests would run on a partial tree, and git marks the files it ' +
+        'leaves out skip-worktree as it checks commits out; refusing to move the checkout. Bisect in a separate full clone.'
+    );
+  }
+  if (setting('core.ignorestat')) {
+    throw new Error(
+      'core.ignorestat is true, so git marks the files it checks out assume-unchanged and git status cannot see changes ' +
+        'to them; refusing to move the checkout. Bisect in a separate clean clone without that setting.'
+    );
+  }
+}
+
+/**
+ * `git status` does not look at an index entry marked assume-unchanged or skip-worktree, so a modified file behind either
+ * flag passes every cleanliness check, stays in place from checkout to checkout and can get an innocent commit blamed.
+ * The flags are the user's, so nothing here clears one. When `restoring`, a skip-worktree entry with no file on disk is
+ * let through: there are no hidden bytes to lose, and refusing would only leave the checkout stranded.
+ */
+export function assertNoHiddenIndexEntries(root, { restoring = false } = {}) {
+  // `ls-files -v` tags an assume-unchanged entry with a lower-case letter and a skip-worktree one with `S` (`s`: both).
+  const hidden = paths(git(root, ['ls-files', '-v', '-z'])).filter((entry) => {
+    if (entry[0] !== entry[0].toUpperCase()) return true;
+    if (entry[0] !== 'S') return false;
+    return !restoring || lstatSync(join(root, entry.slice(2)), { throwIfNoEntry: false }) !== undefined;
+  });
+  if (!hidden.length) return;
+  const flag = hidden[0][0] === 'S' ? 'skip-worktree' : 'assume-unchanged';
+  const others = hidden.length > 1 ? ` (${hidden.length - 1} more entries are flagged)` : '';
+  throw new Error(
+    `Index entry ${JSON.stringify(hidden[0].slice(2))} is marked ${flag}${others}, so git status cannot see changes to ` +
+      'it; refusing to move the checkout. Bisect in a separate clean clone. This runner never clears index flags.'
+  );
+}
+
+/**
  * Git may overwrite ignored files during bisect checkout. Conservatively check every path
  * present in the starting trees or changed anywhere in the range before allowing a move.
  * Recheck after each test, since the test itself may have created an untracked file.
+ * Pass `restoring` when the move only puts the original checkout back.
  */
-export function assertBisectCheckoutSafe(root, { good, bad, originalCommit }) {
+export function assertBisectCheckoutSafe(root, { good, bad, originalCommit }, { restoring = false } = {}) {
+  if (!restoring) assertNoFlaggingSettings(root);
+  assertNoHiddenIndexEntries(root, { restoring });
   if (git(root, ['status', '--porcelain', '--untracked-files=no']).trim()) {
     throw new Error('Tracked files changed; refusing to move the checkout');
   }

@@ -287,6 +287,77 @@ describe('PROMOTE_LAYER_PRESENTATIONS', () => {
     expect(first.close).not.toHaveBeenCalled();
   });
 
+  describe('a native call that throws before it can return a promise (PEWORK-1666)', () => {
+    // The platform normally turns every failure into a rejection, so this is a controlled fault: it pins that a batch cannot be
+    // left half started, with the bitmap of a request that did start owned by nobody.
+    function startsThenThrows(started: BitmapSource, bitmap: ImageBitmap, hold?: Promise<void>) {
+      return vi.fn((source: unknown) => {
+        if (source !== started) throw new Error('synchronous native fault');
+        return hold ? hold.then(() => bitmap) : Promise.resolve(bitmap);
+      });
+    }
+
+    it('keeps the request that did start, leaves the one that could not, and does not throw into the commit', async () => {
+      const first = createMockImageBitmap(100, 80);
+      const stagedA = canvas();
+      const stagedB = canvas(60, 40);
+      vi.stubGlobal('createImageBitmap', startsThenThrows(stagedA, first));
+      const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const { store, dispatch } = renderWithProbe();
+      replaceDocument(dispatch(), {
+        [layerId]: layerWithCanvas(layerId, stagedA),
+        'layer-2': layerWithCanvas('layer-2', stagedB),
+      });
+
+      await promote(store(), [
+        { layerId, canvas: stagedA },
+        { layerId: 'layer-2', canvas: stagedB },
+      ]);
+
+      expect(store().layers[layerId].bitmap).toBe(first);
+      expect(store().layers[layerId].tmpCanvas).toBeNull();
+      // The one that could not start keeps its source canvas, so it stays renderable.
+      expect(store().layers['layer-2'].bitmap).toBeNull();
+      expect(store().layers['layer-2'].tmpCanvas).toBe(stagedB);
+      expect(first.close).not.toHaveBeenCalled();
+      expect(consoleError).toHaveBeenCalled();
+    });
+
+    it('closes the bitmap of the request that did start when the provider goes away before it arrives', async () => {
+      const first = createMockImageBitmap(100, 80);
+      const stagedA = canvas();
+      const stagedB = canvas(60, 40);
+      let arrive!: () => void;
+      const hold = new Promise<void>((resolve) => {
+        arrive = resolve;
+      });
+      vi.stubGlobal('createImageBitmap', startsThenThrows(stagedA, first, hold));
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const { store, dispatch, unmount } = renderWithProbe();
+      replaceDocument(dispatch(), {
+        [layerId]: layerWithCanvas(layerId, stagedA),
+        'layer-2': layerWithCanvas('layer-2', stagedB),
+      });
+
+      act(() => {
+        store().promoteLayerPresentation([
+          { layerId, canvas: stagedA },
+          { layerId: 'layer-2', canvas: stagedB },
+        ]);
+      });
+      unmount();
+      await act(async () => {
+        arrive();
+        await hold;
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Neither published nor left open: closed once, by the scope that was torn down.
+      expect(first.close).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it('retires the cache it replaces and leaves a borrowed raster alone', async () => {
     const owned = createMockImageBitmap(100, 80);
     const borrowed = createMockImageBitmap(10, 10);
@@ -1937,6 +2008,7 @@ describe('renderSelector contract', () => {
     });
     expect(store().renderSelector.source).toBe('legacy');
 
+    const before = store().layers;
     let outcome: DurableNavigationPresentationOutcome | undefined;
     await act(async () => {
       outcome = await store().publishDurableNavigationPresentation();
@@ -1944,6 +2016,7 @@ describe('renderSelector contract', () => {
     });
 
     expect(outcome?.status).toBe('stale');
+    expect(store().layers).toBe(before);
     expect(store().renderSelector.source).toBe('legacy');
     expect(store().durablePresentation.status).toBe('unpublished');
     expect(store().durableRenderProjection).toBeNull();

@@ -559,3 +559,70 @@ test('feathered selection edges keep matching preview and committed paint covera
   ).toBeLessThanOrEqual(1);
   expect(await sampleScreenshot(committed, centerScreenshotX, centerScreenshotY)).toEqual(previewInside);
 });
+
+// PEWORK-2119: a packed selection dragged at a fractional scale lands between pixels, and the check that decides whether
+// a stroke reaches it then reads only the region it can reach. A stroke that misses must still record nothing, and one
+// that reaches it must still paint.
+test('a stroke under a packed selection moved between pixels adds a layer only where it reaches', async ({ page }) => {
+  await page.goto('/');
+  const canvas = getWorkspaceCanvas(page);
+  await expect(canvas).toBeVisible();
+
+  // A comb: a black band with 1px teeth. Its boundary is far past what the wand traces as an outline, so the selection
+  // of it is kept as a packed mask.
+  const size = { width: 400, height: 300 };
+  const png = await page.evaluate(({ width, height }) => {
+    const surface = document.createElement('canvas');
+    surface.width = width;
+    surface.height = height;
+    const context = surface.getContext('2d')!;
+    context.fillStyle = '#ffffff';
+    context.fillRect(0, 0, width, height);
+    context.fillStyle = '#000000';
+    context.fillRect(0, 0, width, 40);
+    for (let x = 0; x < width; x += 2) context.fillRect(x, 0, 1, height);
+    return surface.toDataURL('image/png').split(',')[1]!;
+  }, size);
+  const chooser = page.waitForEvent('filechooser');
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId('header-file-open-button').click();
+  await (await chooser).setFiles({ name: 'comb.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+  await expect.poll(() => readWorkspaceDocumentSize(page, 'comb open')).toEqual(size);
+  const rows = page.getByTestId('layer-row');
+  await expect(rows).toHaveCount(1);
+  const box = await canvas.boundingBox();
+  if (!box) throw new Error('The workspace canvas has no visible bounds');
+  const at = (x: number, y: number) => documentToCanvasOffset(box, x, y, size);
+  const drag = async (from: number, to: number) => {
+    await page.mouse.move(box.x + at(from, 20).x, box.y + at(from, 20).y);
+    await page.mouse.down();
+    await page.mouse.move(box.x + at(to, 20).x, box.y + at(to, 20).y, { steps: 8 });
+    await page.mouse.up();
+  };
+  const pixel = (x: number) => readWorkspacePixel(canvas, at(x, 20).x / box.width, at(x, 20).y / box.height);
+
+  await clickToolButton(page, 'magic-wand');
+  await page.mouse.click(box.x + at(200, 20).x, box.y + at(200, 20).y);
+  await waitForCommittedAnts(page, 'the packed selection');
+  // The elliptical marquee drags any selection it is pressed inside, here about 200 document pixels to the right.
+  await openToolFlyout(page, 'rectangular-selection');
+  await selectFromFlyout(page, { toolName: 'elliptical-selection', label: 'Elliptical Marquee Tool' });
+  await drag(100, 300.5);
+  await waitForCommittedAnts(page, 'the moved selection');
+
+  await selectBrushOrPencil(page, 'brush');
+  await setForegroundColor(page, '#cc0000');
+  const clear = await pixel(100);
+  await drag(30, 120);
+  await expect(page.getByTestId('selection-ants-canvas')).toBeVisible();
+  await drag(150, 350);
+  // A third row would be the layer of the stroke that missed.
+  await expect(rows).toHaveCount(2);
+  await expect.poll(async () => (await pixel(300)).red).toBeGreaterThan(150);
+  await expect.poll(() => pixel(100)).toEqual(clear);
+
+  await page.getByTestId('undo-button').click();
+  await expect(rows).toHaveCount(1);
+  await page.getByTestId('redo-button').click();
+  await expect(rows).toHaveCount(2);
+});

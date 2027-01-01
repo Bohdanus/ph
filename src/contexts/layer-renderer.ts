@@ -10,7 +10,7 @@ import type { ToolArgs } from './tool-types.ts';
 import { findToolProcessor, type CreatorToolParams } from '../tools/toolProcessors.ts';
 import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
-import { forgetPaintedDocument } from './painted-document.ts';
+import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import { retireCanvas } from './retire-canvas.ts';
 import {
@@ -153,6 +153,20 @@ function hasUsableRaster(bitmap: BitmapSource | null): bitmap is BitmapSource {
   return Boolean(
     bitmap && Number.isFinite(bitmap.width) && Number.isFinite(bitmap.height) && bitmap.width > 0 && bitmap.height > 0
   );
+}
+
+/**
+ * A visible layer with a positive extent that drew nothing although pixels belong to it. An imported image always
+ * has pixels. A raster edit clears the source, so there the raster object the record holds is the only sign: one
+ * with no usable size was retired. A record that holds none is empty, and a text or vector source redraws itself.
+ */
+function hasLostRaster(layer: Layer): boolean {
+  if (!(layer.pos.width > 0 && layer.pos.height > 0)) return false;
+  const source = layer.source;
+  if (source?.kind === 'image') return true;
+  if (source?.kind === 'tool' && isToolSourceRematerializedAtBounds(source.args.toolName)) return false;
+  if (hasUsableRaster(layer.tmpCanvas) || hasUsableRaster(layer.bitmap)) return false;
+  return Boolean(layer.tmpCanvas || layer.bitmap);
 }
 
 function hasDrawRasterAtBackingScale(bitmap: BitmapSource | null, position: Pos, backingScale: number): boolean {
@@ -638,6 +652,7 @@ function drawLayersToCanvasAttempt(
   previewLayerIds: ReadonlySet<string> | undefined,
   backingScale: number,
   requireVisibleLayerBitmaps: boolean,
+  purpose: 'display' | 'export',
   telemetry: MutableLayerRenderTelemetry | null
 ): boolean {
   const size = documentFrameSize(documentFrame);
@@ -666,7 +681,8 @@ function drawLayersToCanvasAttempt(
           if (isPreview && layer.tmpCanvas) rasterPreviewCanvases.add(layer.tmpCanvas as object);
           const hasRasterPreview = layer.tmpCanvas !== null && rasterPreviewCanvases.has(layer.tmpCanvas as object);
           if (!drawLayer(stagingContext, layer, documentFrame, isPreview || hasRasterPreview, backingScale)) {
-            if (requireVisibleLayerBitmaps) {
+            // A file must not be written without pixels the document holds. The display keeps what it can.
+            if (requireVisibleLayerBitmaps || (purpose === 'export' && hasLostRaster(layer))) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;
                 telemetry.outcome = 'required-layer-bitmap-missing';
@@ -679,6 +695,12 @@ function drawLayersToCanvasAttempt(
             }
           }
         } catch (error) {
+          // The display can show the remaining layers. A raster file cannot
+          // recover an omitted layer, so propagate the cause to the Save dialog.
+          if (purpose === 'export') {
+            if (telemetry) telemetry.failedLayerId = layer.id;
+            throw error;
+          }
           if (error instanceof FilterArgumentUnrenderableError) {
             if (telemetry) telemetry.skippedLayerCount += 1;
             console.error('skipped layer whose filter arguments cannot be rendered', layer.id, error);
@@ -694,10 +716,17 @@ function drawLayersToCanvasAttempt(
       }
     } catch (error) {
       if (telemetry) telemetry.outcome = 'composition-failed';
+      if (
+        purpose === 'export' &&
+        (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError)
+      ) {
+        throw error;
+      }
       console.error('Unable to compose runtime layer presentation', error);
       return false;
     }
 
+    const previousPaint = paintedDocument(canvas);
     const previousSize = { width: canvas.width, height: canvas.height };
     const previousBackingScale = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
     // Publish resizes and clears the target before blitting. Keep the old pixels aside in every
@@ -726,6 +755,7 @@ function drawLayersToCanvasAttempt(
       if (!context) {
         // Resizing reset the old pixels, so attempt to restore them even though publish cannot proceed.
         const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
+        if (restored) restorePaintedDocument(canvas, previousPaint);
         if (telemetry) telemetry.outcome = restored ? 'target-context-missing-restored' : 'restore-failed';
         return false;
       }
@@ -741,6 +771,7 @@ function drawLayersToCanvasAttempt(
     } catch (error) {
       if (needsRestore) {
         const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
+        if (restored) restorePaintedDocument(canvas, previousPaint);
         if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
       } else if (telemetry) {
         telemetry.outcome = targetPhase === 'snapshot' ? 'snapshot-failed' : 'target-context-missing';
@@ -765,7 +796,8 @@ export function drawLayersToCanvas(
   documentFrame: DocumentFrame,
   previewLayerIds?: ReadonlySet<string>,
   backingScale = 1,
-  requireVisibleLayerBitmaps = false
+  requireVisibleLayerBitmaps = false,
+  purpose: 'display' | 'export' = 'display'
 ): boolean {
   // Server-side rendering has no canvas attempt to measure; preserve the existing no-op result.
   if (typeof document === 'undefined') return true;
@@ -797,10 +829,11 @@ export function drawLayersToCanvas(
       previewLayerIds,
       backingScale,
       requireVisibleLayerBitmaps,
+      purpose,
       telemetry
     );
   } catch (error) {
-    if (telemetry) telemetry.outcome = 'uncaught-error';
+    if (telemetry && telemetry.outcome !== 'composition-failed') telemetry.outcome = 'uncaught-error';
     throw error;
   } finally {
     if (telemetry) {

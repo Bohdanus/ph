@@ -11,7 +11,7 @@ import {
   TOOL_ACTION,
 } from '../util/constants.ts';
 import { isValidDocumentFrame, type DocumentFrame } from './document-frame.ts';
-import { getAssetRegistry, type AssetRegistry } from './asset-registry.ts';
+import { getAssetRegistry, type RuntimeAssetRegistry } from './asset-registry.ts';
 import {
   asLegacyLayerSource,
   deriveRemoveLayerEntry,
@@ -53,6 +53,7 @@ import {
   validateAffineTransform,
   type AffineTransform,
 } from './affine-transform.ts';
+import { withRecordedName } from './layer-utils.ts';
 import type { HistoryTimeline } from './history-timeline.ts';
 import type { DocumentFrameHistoryArgs, HistoryItem, NewHistoryItem } from './history-types.ts';
 import { isResampleMethod } from './image-size.ts';
@@ -303,6 +304,7 @@ function durableEntryShapeProblem(value: unknown): string | null {
       break;
     case 'apply-raster-processor':
       requiredOperationKeys = ['kind', 'layerId', 'processorId', 'version', 'args'];
+      optionalOperationKeys = ['rasterFrame'];
       operationShapeReason = 'the durable apply-raster-processor operation does not have the canonical shape';
       break;
     case 'set-document-frame':
@@ -916,7 +918,7 @@ export function deriveReorderLayersEntry(
  */
 export type SourceBackedEntryContext = Readonly<{
   documentId: string;
-  registry: AssetRegistry;
+  registry: RuntimeAssetRegistry;
   preLayers: ReadonlyMap<LayerId, DurableLayerSnapshot>;
   /** Legacy runtime witness for authored name/order and merge membership. */
   liveLayers?: Readonly<Record<LayerId, Layer>>;
@@ -925,11 +927,14 @@ export type SourceBackedEntryContext = Readonly<{
 function durableLayerForSource(item: HistoryItem, context: SourceBackedEntryContext): DurableLayerSnapshot | null {
   const source = sourceFromEntry(item);
   if (!source) return null;
-  const runtimeLayer = sourceToRuntimeLayer(
-    item.layerId,
-    source,
-    context.liveLayers ?? new Map(context.preLayers),
-    item.insertAfterLayerId
+  const runtimeLayer = withRecordedName(
+    sourceToRuntimeLayer(
+      item.layerId,
+      source,
+      context.liveLayers ?? new Map(context.preLayers),
+      item.insertAfterLayerId
+    ),
+    item
   );
   const layer = convertLayer(runtimeLayer, context.documentId, context.registry);
   if (layer.source.kind === 'legacy-tool') {
@@ -1334,7 +1339,7 @@ function sameLayerSequence(left: readonly LayerId[], right: readonly LayerId[]):
 /**
  * Whether the registry can still resolve `assetId`.
  *
- * `AssetRegistry.getRecord` returns `undefined` for an id it never issued AND for
+ * `RuntimeAssetRegistry.getRecord` returns `undefined` for an id it never issued AND for
  * one whose entry has been disposed (`asset-registry.ts:243-246`), so absent here
  * means exactly "the registry will throw if anything resolves this" — which
  * covers both an unregistered id and a retired one. That is the liveness half of
@@ -1351,7 +1356,7 @@ export function registryResolvesAsset(registry: AssetRegistryProbe | null | unde
 }
 
 /** The registry capabilities needed to verify a planned raster source. */
-export type AssetRegistryProbe = Pick<AssetRegistry, 'getRecord' | 'matchesRegisteredSource'>;
+export type AssetRegistryProbe = Pick<RuntimeAssetRegistry, 'getRecord' | 'matchesRegisteredSource'>;
 
 type RetainedToolOperationKind =
   'apply-filter' | 'apply-affine-transform' | 'apply-raster-processor' | 'reposition-layer';
@@ -1587,7 +1592,8 @@ function retainedToolOperationProblem(
   }
 
   if (operation.kind === 'apply-raster-processor') {
-    if (!hasCanonicalKeys(operation, ['kind', 'layerId', 'processorId', 'version', 'args'])) {
+    const keys = ['kind', 'layerId', 'processorId', 'version', 'args', ...(entry.rasterFrame ? ['rasterFrame'] : [])];
+    if (!hasCanonicalKeys(operation, keys)) {
       return 'the durable apply-raster-processor operation does not have the canonical shape';
     }
     if (operation.processorId !== legacyArgs.toolName) {
@@ -1600,6 +1606,9 @@ function retainedToolOperationProblem(
     if (typeof expected === 'string') return expected;
     if (operation.version !== expected) {
       return 'the durable processor version does not match the version the legacy entry recorded';
+    }
+    if (entry.rasterFrame && !sameJsonValue(operation.rasterFrame, entry.rasterFrame)) {
+      return 'the durable recorded raster does not match the legacy entry';
     }
     return sameJsonValue(operation.args, legacyArgs)
       ? null
@@ -2030,7 +2039,10 @@ function validatePlannedDurableEntryUnchecked(
     // The adapter's source-to-runtime rule determines the canonical layer metadata.
     let runtime: Layer;
     try {
-      runtime = sourceToRuntimeLayer(entry.layerId, source, liveLayers ?? new Map(preLayers), entry.insertAfterLayerId);
+      runtime = withRecordedName(
+        sourceToRuntimeLayer(entry.layerId, source, liveLayers ?? new Map(preLayers), entry.insertAfterLayerId),
+        entry
+      );
     } catch (error) {
       return error instanceof Error ? error.message : String(error);
     }

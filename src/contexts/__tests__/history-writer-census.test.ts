@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import ts from 'typescript';
 
 const repositoryRoot = resolve(import.meta.dirname, '../../..');
 const sourceRoot = join(repositoryRoot, 'src');
@@ -162,21 +163,21 @@ const EXPECTED_WRITERS: readonly WriterSite[] = [
   },
   {
     file: 'src/contexts/useHistory.ts',
-    symbol: 'resetHistoryTo',
+    symbol: 'replayToRow',
     action: 'APPLY_HISTORY_REPLAY',
     writerClass: 'reconverts entirely',
     reason: 'navigation rebuilds the durable shadow from the replayed timeline',
   },
   {
     file: 'src/contexts/useHistory.ts',
-    symbol: 'resetHistoryTo',
+    symbol: 'replayToRow',
     action: 'APPLY_HISTORY_REPLAY',
     writerClass: 'reconverts entirely',
     reason: 'failed presentation compensates navigation by restoring the prior timeline',
   },
   {
     file: 'src/contexts/useHistory.ts',
-    symbol: 'resetHistoryTo',
+    symbol: 'replayToRow',
     action: 'APPLY_HISTORY_REPLAY',
     writerClass: 'reconverts entirely',
     reason: 'renderer exceptions compensate navigation after replay dispatch',
@@ -305,11 +306,78 @@ function symbolAt(source: string, offset: number): string {
   return symbol;
 }
 
+/**
+ * A named action is still a writer when the exact object is handed to dispatch.
+ * Resolve the closest block/function binding, never a lookalike elsewhere in
+ * the file. The older inline/frozen-action census remains unchanged.
+ */
+function namedActionType(call: ts.CallExpression): HistoryWritingAction | undefined {
+  const name = call.arguments[0];
+  if (!name || !ts.isIdentifier(name) || call.arguments.length !== 1) return;
+  const callee = call.expression;
+  if (
+    !(ts.isIdentifier(callee)
+      ? callee.text === 'dispatch'
+      : ts.isPropertyAccessExpression(callee) && callee.name.text === 'dispatch')
+  )
+    return;
+
+  for (let parent = call.parent; parent; parent = parent.parent) {
+    if (
+      ts.isFunctionLike(parent) &&
+      parent.parameters.some((parameter) => ts.isIdentifier(parameter.name) && parameter.name.text === name.text)
+    )
+      return;
+    if (!ts.isBlock(parent) && !ts.isSourceFile(parent)) continue;
+    for (const statement of parent.statements) {
+      if (!ts.isVariableStatement(statement)) continue;
+      for (const declaration of statement.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name) || declaration.name.text !== name.text) continue;
+        // A nearer binding shadows an outer binding even when not a supported
+        // static const. Do not silently attribute the outer action to its dispatch.
+        if (!(statement.declarationList.flags & ts.NodeFlags.Const) || declaration.getStart() >= call.getStart())
+          return;
+        let expression = declaration.initializer;
+        while (
+          expression &&
+          (ts.isAsExpression(expression) ||
+            ts.isTypeAssertionExpression(expression) ||
+            ts.isParenthesizedExpression(expression) ||
+            ts.isSatisfiesExpression(expression))
+        )
+          expression = expression.expression;
+        if (!expression || !ts.isObjectLiteralExpression(expression)) return;
+        const type = expression.properties.find(
+          (member) =>
+            ts.isPropertyAssignment(member) &&
+            (ts.isIdentifier(member.name) || ts.isStringLiteral(member.name)) &&
+            member.name.text === 'type'
+        );
+        if (!type || !ts.isPropertyAssignment(type)) return;
+        const literal = type.initializer;
+        if (ts.isStringLiteral(literal) && isHistoryWritingAction(literal.text)) return literal.text;
+        if (
+          ts.isAsExpression(literal) &&
+          ts.isStringLiteral(literal.expression) &&
+          isHistoryWritingAction(literal.expression.text)
+        )
+          return literal.expression.text;
+        return;
+      }
+    }
+  }
+}
+
 function discoverWriters(file: string, source: string): DiscoveredWriter[] {
   const masked = maskCommentsAndLiteralInteriors(source);
   const relativeFile = relative(repositoryRoot, file).replaceAll('\\', '/');
-  const pattern =
-    /\bdispatch\s*\(\s*\{\s*type\s*:\s*(['"])(COMMIT_DOCUMENT_EDIT|REPLACE_DOCUMENT|APPLY_HISTORY_REPLAY|REORDER_LAYERS)\1/g;
+  // A frozen action object built for an exact delegation is a writer as much as an inline dispatch, but only where the Workspace
+  // builds one (store-workspace): any other file that freezes a history action is not silently counted as classified.
+  const builder = relativeFile === 'src/contexts/store-workspace.ts' ? 'dispatch|Object\\.freeze' : 'dispatch';
+  const pattern = new RegExp(
+    `\\b(?:${builder})\\s*\\(\\s*\\{\\s*type\\s*:\\s*(['"])(COMMIT_DOCUMENT_EDIT|REPLACE_DOCUMENT|APPLY_HISTORY_REPLAY|REORDER_LAYERS)\\1`,
+    'g'
+  );
   const writers: DiscoveredWriter[] = [];
   for (const match of masked.matchAll(pattern)) {
     const action = match[2];
@@ -324,6 +392,26 @@ function discoverWriters(file: string, source: string): DiscoveredWriter[] {
       line,
     });
   }
+  const sf = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true);
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const action = namedActionType(node);
+      if (action) {
+        const offset = node.getStart(sf);
+        const line = sf.getLineAndCharacterOfPosition(offset).line + 1;
+        writers.push({
+          file: relativeFile,
+          symbol: symbolAt(source, offset),
+          action,
+          writerClass: 'conversion-only',
+          reason: `discovered at ${relativeFile}:${line}`,
+          line,
+        });
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
   return writers;
 }
 
@@ -393,6 +481,21 @@ describe('history writer census', () => {
     const discovered = discoverWriters('src/contexts/synthetic.ts', synthetic);
     expect(discovered).toHaveLength(1);
     expect(discovered[0]?.action).toBe('COMMIT_DOCUMENT_EDIT');
+    expect(() => classify(discovered)).toThrow(/Unclassified history writer/);
+  });
+  it('counts exact named prepared actions without treating inert or shadowed objects as writers', () => {
+    const source = `
+      const unused = { type: 'REPLACE_DOCUMENT' };
+      const action = { type: 'COMMIT_DOCUMENT_EDIT' as const };
+      const nested = () => {
+        const action = { type: 'SWITCH_DOCUMENT' };
+        dispatch(action);
+      };
+      dispatch(action);
+      dispatch(action);
+    `;
+    const discovered = discoverWriters('src/contexts/synthetic.ts', source);
+    expect(discovered.map((site) => site.action)).toEqual(['COMMIT_DOCUMENT_EDIT', 'COMMIT_DOCUMENT_EDIT']);
     expect(() => classify(discovered)).toThrow(/Unclassified history writer/);
   });
 });

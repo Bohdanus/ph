@@ -1,4 +1,5 @@
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { pageView } from '../../contexts/open-physical-scope.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
@@ -21,14 +22,15 @@ import { TrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { useMoveSelectionGesture, useMoveSelectionNudge } from '../useMoveSelectionGesture.ts';
 
 /**
- * Open defects, not fixed, of the Move of selected pixels through its real hook, store and history. The cut, the
- * read-back surface and the copies the look for pixels stages are all given back; two other kinds of surface are not:
+ * Open defect, not fixed, of the Move of selected pixels through its real hook, store and history. The cut, the
+ * read-back surface, the copies the look for pixels stages and the copy of a layer that the history replay stages for a
+ * Move that ran successfully (a layer carrying a retained operation, or a raster denser than its frame) are all given
+ * back; one kind of surface is not:
  *   - the canvas each live preview draws its result into is published in the preview record and is dropped, whole,
  *     when the next pointer move replaces the record or the drag ends: nothing reaches it any more and nothing sets
- *     its sides to zero;
- *   - the copy of a layer that the history replay stages for a Move that ran successfully (a layer carrying a retained
- *     operation, or a raster denser than its frame) is dropped, whole, once the step has produced its result; only the
- *     step that fails gives the staged copy back.
+ *     its sides to zero.
+ * The replay's staged copy was the second open defect; the replay step now gives it back once its result is known, and
+ * its case below is an ordinary test.
  */
 
 const DOC = { width: 40, height: 30 };
@@ -111,6 +113,9 @@ function mount(id: string, staged: boolean) {
   return { hook, made, setup: new Set<TrackedCanvas>([...made]) };
 }
 
+/** The store composes the setup's edit in the background and holds the page while it does. */
+const settled = () => waitFor(() => expect(pageView().heavyHeld()).toBe(false));
+
 const fakeEvent = () =>
   ({ pointerId: 1, button: 0, currentTarget: document.createElement('div') }) as unknown as Parameters<
     ReturnType<typeof useMoveSelectionGesture>['start']
@@ -150,8 +155,9 @@ afterEach(() => {
 });
 
 describe('the canvas a live preview of the Move draws its result into', () => {
-  it('is held by the preview record while the preview is shown', () => {
+  it('is held by the preview record while the preview is shown', async () => {
     const { hook, made, setup } = mount('left-preview-held', false);
+    await settled();
     try {
       act(() => void hook.result.current.gesture.start(fakeEvent(), { x: 8.5, y: 6.5 }));
       act(() => hook.result.current.gesture.move(fakeEvent(), { x: 10.5, y: 6.5 }));
@@ -163,8 +169,9 @@ describe('the canvas a live preview of the Move draws its result into', () => {
     }
   });
 
-  it.fails('is given back once per side when the next pointer move replaces it and the drag is cancelled', () => {
+  it.fails('is given back once per side when the next pointer move replaces it and the drag is cancelled', async () => {
     const { hook, made, setup } = mount('left-preview', false);
+    await settled();
     try {
       act(() => void hook.result.current.gesture.start(fakeEvent(), { x: 8.5, y: 6.5 }));
       act(() => hook.result.current.gesture.move(fakeEvent(), { x: 10.5, y: 6.5 }));
@@ -182,6 +189,7 @@ describe('the canvas a live preview of the Move draws its result into', () => {
 describe('the copy of a layer that the history replay stages for a Move that ran successfully', () => {
   it('is not made when the layer needs no staging', async () => {
     const { hook, made, setup } = mount('left-replay-plain', false);
+    await settled();
     try {
       await act(async () => hook.result.current.nudge({ x: 1, y: 0 }));
       await act(async () => hook.result.current.history.undo());
@@ -193,20 +201,18 @@ describe('the copy of a layer that the history replay stages for a Move that ran
     }
   });
 
-  it.fails(
-    'is given back once per side when the step has produced its result, on a layer that needs staging',
-    async () => {
-      const { hook, made, setup } = mount('left-replay-staged', true);
-      try {
-        await act(async () => hook.result.current.nudge({ x: 1, y: 0 }));
-        expect(hook.result.current.store.history.length).toBeGreaterThan(2);
-        await act(async () => hook.result.current.history.undo());
-        await act(async () => hook.result.current.history.redo());
-        expect(leftWhole(made, setup, hook, ['stageProcessorInput', 'renderRasterBacking'])).toEqual([]);
-      } finally {
-        hook.unmount();
-        getAssetRegistry().disposeDocument('left-replay-staged');
-      }
+  it('is given back once per side when the step has produced its result, on a layer that needs staging', async () => {
+    const { hook, made, setup } = mount('left-replay-staged', true);
+    await settled();
+    try {
+      await act(async () => hook.result.current.nudge({ x: 1, y: 0 }));
+      expect(hook.result.current.store.history.length).toBeGreaterThan(2);
+      await act(async () => hook.result.current.history.undo());
+      await act(async () => hook.result.current.history.redo());
+      expect(leftWhole(made, setup, hook, ['stageProcessorInput', 'renderRasterBacking'])).toEqual([]);
+    } finally {
+      hook.unmount();
+      getAssetRegistry().disposeDocument('left-replay-staged');
     }
-  );
+  });
 });

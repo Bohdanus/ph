@@ -1,4 +1,4 @@
-import { type DragEvent, type PointerEvent, type RefObject, useEffect, useRef } from 'react';
+import { type DragEvent, type PointerEvent, type RefObject, useCallback, useEffect, useRef } from 'react';
 import {
   capturePaintSelectionSnapshot,
   createSelectionMaskCanvas,
@@ -20,7 +20,9 @@ import type { Point } from '../../contexts/general-types.ts';
 import type { FullArgs } from '../../contexts/tool-types.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { clearCanvasBackingStore } from '../../util/canvas.ts';
+import { releaseCanvas } from '../../util/release-canvas.ts';
 import { getActiveSelection } from '../../util/selection.ts';
+import { isTileOutsideSupport, paintSelectionSupport, type SelectionSupport } from './selection-tile-support.ts';
 
 /**
  * What the footer says when a finished stroke is refused (a stale document, another document gesture, an
@@ -33,6 +35,143 @@ const STROKE_REFUSED: RasterCommandRefusal = Object.freeze({
 
 const SELECTION_MASK_TILE_SIZE = 256;
 const PREVIEW_ALPHA_READBACK_TILE_SIZE = 256;
+/** Small enough that an antialiased clip's coverage of the next device pixel rounds to nothing. */
+const TILE_CLIP_SLACK = 1 / 1024;
+
+function retireSelectionMaskTiles(cache: Map<string, OffscreenCanvas>) {
+  if (cache.size === 0) return;
+  const tiles = new Set(cache.values());
+  cache.clear();
+  for (const tile of tiles) releaseCanvas(tile);
+}
+
+/**
+ * One run of device pixels of a mask tile along one axis. A `null` texel means the scaled tile covers each
+ * pixel whole; otherwise the run is one pixel on a tile edge, which takes that texel at full coverage.
+ */
+type TileSpan = Readonly<{ start: number; length: number; texel: number | null }>;
+
+/**
+ * Split one axis of a tile into whole device pixels. A pixel belongs to the tile that holds its center, so
+ * neighboring tiles never share one: two antialiased clips of a shared pixel leave part of the stroke behind
+ * even where the selection is empty (PEWORK-2064).
+ *
+ * `backingEnd` is the canvas width or height, given for a tile that reaches the document edge. The canvas was
+ * sized with the ratio as a double and the transform reports it in single precision, so the tile's own edge can
+ * round to one pixel short of the canvas.
+ */
+function tileDeviceSpans(
+  origin: number,
+  size: number,
+  scale: number,
+  offset: number,
+  backingEnd: number | null
+): TileSpan[] {
+  const low = origin * scale + offset;
+  const high = (origin + size) * scale + offset;
+  const start = Math.round(low);
+  const end = backingEnd === null ? Math.round(high) : Math.min(backingEnd, Math.round(high) + 1);
+  const wholeStart = Math.min(Math.max(Math.ceil(low), start), end);
+  const wholeEnd = Math.max(Math.min(Math.floor(high), end), wholeStart);
+  const edgePixel = (pixel: number): TileSpan => {
+    const texel = Math.floor((pixel + 0.5 - offset) / scale) - origin;
+    return { start: pixel, length: 1, texel: Math.min(Math.max(texel, 0), size - 1) };
+  };
+
+  const spans: TileSpan[] = [];
+  for (let pixel = start; pixel < wholeStart; pixel += 1) spans.push(edgePixel(pixel));
+  if (wholeEnd > wholeStart) spans.push({ start: wholeStart, length: wholeEnd - wholeStart, texel: null });
+  for (let pixel = wholeEnd; pixel < end; pixel += 1) spans.push(edgePixel(pixel));
+  return spans;
+}
+
+function reportPreviewCleanupFailure(error: unknown) {
+  try {
+    console.error('Unable to clean up the Draw preview', error);
+  } catch {
+    // Cleanup diagnostics cannot change the drawing or commit outcome.
+  }
+}
+
+function clearFinishedPreview(ctx: CanvasRenderingContext2D) {
+  try {
+    clearCanvasBackingStore(ctx);
+  } catch (error) {
+    reportPreviewCleanupFailure(error);
+  }
+}
+
+function paintInSavedContext(ctx: CanvasRenderingContext2D, paint: () => void) {
+  ctx.save();
+  try {
+    paint();
+  } catch (error) {
+    try {
+      ctx.restore();
+    } catch (restoreError) {
+      reportPreviewCleanupFailure(restoreError);
+    }
+    throw error;
+  }
+  ctx.restore();
+}
+
+/**
+ * The logical range of the tiles that own a backing pixel which `from`..`to` touches. Below a scale of 1 a
+ * pixel reaching into the range can belong to the tile next to it, so the logical bounds alone miss it.
+ */
+function tileRange(from: number, to: number, scale: number, offset: number, limit: number) {
+  const firstTouched = (Math.floor(from * scale + offset) - offset) / scale;
+  return {
+    first: Math.floor(firstTouched / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE,
+    end: Math.min(limit, (Math.ceil(to * scale + offset) - offset) / scale),
+  };
+}
+
+/** Keep the preview pixels of one device run of a tile only as far as the tile's mask covers them. */
+function clipPreviewRun(
+  ctx: CanvasRenderingContext2D,
+  tile: OffscreenCanvas,
+  origin: Point,
+  column: TileSpan,
+  row: TileSpan,
+  scale: DOMMatrix,
+  slack: number
+) {
+  paintInSavedContext(ctx, () => {
+    // Porter-Duff destination-in is unbounded: without this clip each draw would clear destination
+    // pixels outside its own rectangle and erase prior tiles. It is set in whole device pixels.
+    // Where the tile's own edges fall between pixels, the slack keeps the clip antialiased as before:
+    // a hard clip makes Chrome pick other mask texels where a pixel center lands between two of them.
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.beginPath();
+    ctx.rect(column.start - slack, row.start - slack, column.length + slack * 2, row.length + slack * 2);
+    ctx.clip();
+    const wholeX = column.texel === null;
+    const wholeY = row.texel === null;
+    // A whole run keeps the preview's own scale on its axis; an edge pixel is addressed directly.
+    ctx.setTransform(wholeX ? scale.a : 1, 0, 0, wholeY ? scale.d : 1, wholeX ? scale.e : 0, wholeY ? scale.f : 0);
+    ctx.globalCompositeOperation = 'destination-in';
+    ctx.globalAlpha = 1;
+    if (wholeX && wholeY) {
+      ctx.drawImage(tile, origin.x, origin.y);
+      return;
+    }
+    const sourceWidth = wholeX ? tile.width : 1;
+    const sourceHeight = wholeY ? tile.height : 1;
+    ctx.drawImage(
+      tile,
+      column.texel ?? 0,
+      row.texel ?? 0,
+      sourceWidth,
+      sourceHeight,
+      wholeX ? origin.x : column.start,
+      wholeY ? origin.y : row.start,
+      sourceWidth,
+      sourceHeight
+    );
+  });
+}
 
 /**
  * Read the already-clipped live preview to decide whether this stroke can create visible paint.
@@ -112,8 +251,10 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   const currentPointRef = useRef<Point | null>(null);
   const sprayStartedAtRef = useRef<number | null>(null);
   const sprayStrokeActiveRef = useRef(false);
-  const frameRequested = useRef<number | null>(null);
+  const frameRequested = useRef<{ id: number } | null>(null);
   const strokeSelectionRef = useRef<PaintSelectionSnapshot | null>(null);
+  /** Document-space bounds of the captured selection's coverage; `null` builds a mask for every tile. */
+  const strokeSupportRef = useRef<SelectionSupport | null>(null);
   const selectionMaskTilesRef = useRef<Map<string, OffscreenCanvas>>(new Map());
   /**
    * The pointer id this component's own claim was taken with. The cancel handler and the unmount
@@ -129,6 +270,39 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       // The stroke ends here as well when the pointerup never reaches this element (see `finishLostStroke`).
       onPointerLost: (outcome) => finishLostStroke(outcome),
     });
+
+  const cancelDrawingFrame = useCallback(() => {
+    const pending = frameRequested.current;
+    frameRequested.current = null;
+    if (pending) cancelAnimationFrame(pending.id);
+  }, []);
+
+  const resetStroke = useCallback(() => {
+    cancelDrawingFrame();
+    sprayStrokeActiveRef.current = false;
+    pointsRef.current = [];
+    pointTimesRef.current = [];
+    currentPointRef.current = null;
+    sprayStartedAtRef.current = null;
+    strokeSelectionRef.current = null;
+    strokeSupportRef.current = null;
+    retireSelectionMaskTiles(selectionMaskTilesRef.current);
+  }, [cancelDrawingFrame]);
+
+  function scheduleDrawingFrame() {
+    const request: { id: number } = {
+      id: requestAnimationFrame((time) => {
+        if (frameRequested.current !== request) return;
+        frameRequested.current = null;
+        try {
+          flushDrawingFrame(time);
+        } catch (error) {
+          abortFailedPreview(error);
+        }
+      }),
+    };
+    frameRequested.current = request;
+  }
 
   const appendSpraySample = (point: Point, time: number) => {
     const startedAt = sprayStartedAtRef.current;
@@ -150,15 +324,17 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     }
   };
 
+  const selectionMaskTileSize = (tileX: number, tileY: number) => ({
+    width: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.width - tileX),
+    height: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.height - tileY),
+  });
+
   const getSelectionMaskTile = (selection: PaintSelectionSnapshot, tileX: number, tileY: number): OffscreenCanvas => {
     const key = `${tileX}:${tileY}`;
     const cached = selectionMaskTilesRef.current.get(key);
     if (cached) return cached;
 
-    const tileSize = {
-      width: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.width - tileX),
-      height: Math.min(SELECTION_MASK_TILE_SIZE, totalSize.height - tileY),
-    };
+    const tileSize = selectionMaskTileSize(tileX, tileY);
     const documentOrigin = canvasToDocumentPoint({ x: tileX, y: tileY }, documentFrame);
     const snapshot = rebasePaintSelectionSnapshot(selection, documentOrigin);
     const canvas = createSelectionMaskCanvas(snapshot, tileSize);
@@ -180,23 +356,38 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       return;
     }
 
-    const firstTileX = Math.floor(left / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE;
-    const firstTileY = Math.floor(top / SELECTION_MASK_TILE_SIZE) * SELECTION_MASK_TILE_SIZE;
-    for (let tileY = firstTileY; tileY < bottom; tileY += SELECTION_MASK_TILE_SIZE) {
-      for (let tileX = firstTileX; tileX < right; tileX += SELECTION_MASK_TILE_SIZE) {
+    const support = strokeSupportRef.current;
+    const scale = ctx.getTransform();
+    const across = tileRange(left, right, scale.a, scale.e, totalSize.width);
+    const down = tileRange(top, bottom, scale.d, scale.f, totalSize.height);
+    for (let tileY = down.first; tileY < down.end; tileY += SELECTION_MASK_TILE_SIZE) {
+      for (let tileX = across.first; tileX < across.end; tileX += SELECTION_MASK_TILE_SIZE) {
+        const size = selectionMaskTileSize(tileX, tileY);
+        const lastColumn = tileX + size.width === totalSize.width ? ctx.canvas.width : null;
+        const lastRow = tileY + size.height === totalSize.height ? ctx.canvas.height : null;
+        const columns = tileDeviceSpans(tileX, size.width, scale.a, scale.e, lastColumn);
+        const rows = tileDeviceSpans(tileY, size.height, scale.d, scale.f, lastRow);
+        const origin = canvasToDocumentPoint({ x: tileX, y: tileY }, documentFrame);
+        if (support && isTileOutsideSupport(support, origin, size)) {
+          // No coverage can reach this tile, so its stroke pixels are erased without building a mask.
+          paintInSavedContext(ctx, () => {
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            for (const column of columns) {
+              for (const row of rows) ctx.clearRect(column.start, row.start, column.length, row.length);
+            }
+          });
+          continue;
+        }
         const tile = getSelectionMaskTile(selection, tileX, tileY);
-        ctx.save();
-        try {
-          // Porter-Duff destination-in is unbounded: without this clip each tile draw would
-          // clear destination pixels outside its own rectangle and erase prior tiles.
-          ctx.beginPath();
-          ctx.rect(tileX, tileY, tile.width, tile.height);
-          ctx.clip();
-          ctx.globalCompositeOperation = 'destination-in';
-          ctx.globalAlpha = 1;
-          ctx.drawImage(tile, tileX, tileY);
-        } finally {
-          ctx.restore();
+        const wholePixelEdges = [
+          tileX * scale.a + scale.e,
+          (tileX + size.width) * scale.a + scale.e,
+          tileY * scale.d + scale.f,
+          (tileY + size.height) * scale.d + scale.f,
+        ].every(Number.isInteger);
+        const slack = wholePixelEdges ? 0 : TILE_CLIP_SLACK;
+        for (const column of columns) {
+          for (const row of rows) clipPreviewRun(ctx, tile, { x: tileX, y: tileY }, column, row, scale, slack);
         }
       }
     }
@@ -216,8 +407,6 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   // once per frame against one context. Bracketing per paint also means no save level can outlive
   // the gesture, whatever happens to the pointer.
   const flushDrawingFrame = (frameTime?: number) => {
-    frameRequested.current = null;
-
     if (frameTime !== undefined && sprayStrokeActiveRef.current && currentPointRef.current) {
       appendSpraySample(currentPointRef.current, frameTime);
     }
@@ -241,8 +430,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       })),
       ...(args.penType === 'spray' ? { pointTimes: pointTimesRef.current } : {}),
     };
-    ctx.save();
-    try {
+    paintInSavedContext(ctx, () => {
       // Draw the preview from the same crop-local path coordinates that commit rasterizes, then
       // place that cropped path at its document origin. Canvas can change endpoint antialiasing when
       // a path is rasterized at full-canvas coordinates versus translated crop-local coordinates.
@@ -252,14 +440,12 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
         args: previewArgs,
         ctx,
       });
-    } finally {
-      ctx.restore();
-    }
+    });
 
     clipPreviewToSelection(ctx);
 
     if (sprayStrokeActiveRef.current) {
-      frameRequested.current = requestAnimationFrame(flushDrawingFrame);
+      scheduleDrawingFrame();
     }
   };
 
@@ -284,42 +470,57 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     }
     claimedPointerIdRef.current = event.pointerId;
 
-    const activeSelection = isPaintTool ? getActiveSelection(selections ?? [], activeSelectionId ?? null) : null;
-    strokeSelectionRef.current = activeSelection ? capturePaintSelectionSnapshot(activeSelection) : null;
-    selectionMaskTilesRef.current.clear();
+    try {
+      resetStroke();
+      const activeSelection = isPaintTool ? getActiveSelection(selections ?? [], activeSelectionId ?? null) : null;
+      strokeSelectionRef.current = activeSelection ? capturePaintSelectionSnapshot(activeSelection) : null;
+      strokeSupportRef.current = strokeSelectionRef.current ? paintSelectionSupport(strokeSelectionRef.current) : null;
 
-    const point = getLocalCoords(event);
-    pointsRef.current = [point];
-    currentPointRef.current = point;
-    pointTimesRef.current = args.penType === 'spray' ? [0] : [];
-    sprayStartedAtRef.current = args.penType === 'spray' ? performance.now() : null;
-    sprayStrokeActiveRef.current = args.penType === 'spray';
+      const point = getLocalCoords(event);
+      pointsRef.current = [point];
+      currentPointRef.current = point;
+      pointTimesRef.current = args.penType === 'spray' ? [0] : [];
+      sprayStartedAtRef.current = args.penType === 'spray' ? performance.now() : null;
+      sprayStrokeActiveRef.current = args.penType === 'spray';
 
-    // Synchronous, deliberately: this is the only paint a single-point stroke gets, and waiting
-    // for a frame would leave a click with no visible mark until the pointer moved again.
-    flushDrawingFrame();
-    if (sprayStrokeActiveRef.current && frameRequested.current === null) {
-      frameRequested.current = requestAnimationFrame(flushDrawingFrame);
+      // Synchronous, deliberately: this is the only paint a single-point stroke gets, and waiting
+      // for a frame would leave a click with no visible mark until the pointer moved again.
+      flushDrawingFrame();
+      if (sprayStrokeActiveRef.current && frameRequested.current === null) {
+        scheduleDrawingFrame();
+      }
+    } catch (error) {
+      abortFailedPreview(error);
     }
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
 
-    const point = getLocalCoords(event);
-    currentPointRef.current = point;
-    if (sprayStrokeActiveRef.current) appendSpraySample(point, performance.now());
-    else pointsRef.current.push(point);
+    try {
+      const point = getLocalCoords(event);
+      currentPointRef.current = point;
+      if (sprayStrokeActiveRef.current) appendSpraySample(point, performance.now());
+      else pointsRef.current.push(point);
 
-    if (frameRequested.current !== null) return;
+      if (frameRequested.current !== null) return;
 
-    frameRequested.current = requestAnimationFrame(flushDrawingFrame);
+      scheduleDrawingFrame();
+    } catch (error) {
+      abortFailedPreview(error);
+    }
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
 
-    commitStroke(getLocalCoords(event));
+    let point: Point;
+    try {
+      point = getLocalCoords(event);
+    } catch (error) {
+      abortFailedPreview(error);
+    }
+    commitStroke(point);
   };
 
   /**
@@ -334,96 +535,70 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     const wasSpray = sprayStrokeActiveRef.current;
     sprayStrokeActiveRef.current = false;
 
-    // Cancel AND null, as `useRect` does. Nulling alone would leave `frameRequested`
-    // permanently non-null and every later drag's preview silently dropped; cancelling alone would
-    // drop the last preview, because the frame that would have painted the final point is the one
-    // being cancelled.
-    if (frameRequested.current !== null) {
-      cancelAnimationFrame(frameRequested.current);
-      frameRequested.current = null;
+    // The final flush below consumes the live tiles before the stroke gives them back.
+    cancelDrawingFrame();
+    try {
+      currentPointRef.current = coords;
+      const lastPoint = pointsRef.current[pointsRef.current.length - 1];
+      if (wasSpray) {
+        appendSpraySample(coords, performance.now());
+      } else if (!lastPoint || lastPoint.x !== coords.x || lastPoint.y !== coords.y) {
+        pointsRef.current.push(coords);
+      }
+
+      // Always flush the final pointer-up coordinate before commit so ordinary strokes do not lose
+      // their tail. A selected stroke also needs that final clipped preview before checking whether
+      // any visible pixels were painted; its rectangular bounds alone can overlap a distant selection.
+      flushDrawingFrame();
+      retireSelectionMaskTiles(selectionMaskTilesRef.current);
+
+      const oldPoints = pointsRef.current.map((point) => canvasToDocumentPoint(point, documentFrame));
+      const pos = pointsBoundingPosOutward({ points: oldPoints, lineWidth: args.lineWidth });
+      const newPoints = oldPoints.map((point) => ({ x: point.x - pos.x, y: point.y - pos.y }));
+      const capturedSelection = isPaintTool ? strokeSelectionRef.current : null;
+      const selection = capturedSelection ? rebasePaintSelectionSnapshot(capturedSelection, pos) : undefined;
+
+      if (selection && !paintSelectionOverlapsRaster(selection, { width: pos.width, height: pos.height })) return;
+
+      const overlayContext = overlayCtxRef.current;
+      if (
+        selection &&
+        overlayContext &&
+        hasVisibleSelectionPreview(overlayContext, pointsRef.current, args.lineWidth) === false
+      )
+        return;
+
+      const finalArgs = {
+        ...toolArgs,
+        points: newPoints,
+        ...(wasSpray ? { pointTimes: [...pointTimesRef.current] } : {}),
+        ...(selection ? { selection } : {}),
+      } as FullArgs['args'];
+      const fullArgs: FullArgs = {
+        args: finalArgs,
+        pos,
+      };
+
+      // `null` is a refusal (a stale document, another document gesture, an unpublished render). The stroke is
+      // abandoned, not retried: replaying it later could land it in a document it was not drawn on. The reset below
+      // therefore runs for both answers, so a refused stroke keeps no claim, no samples and no overlay, and the next
+      // press starts clean. The user is told in the footer, scoped to the state this render saw (as Invert does):
+      // the footer commits that same scope, so the reason shows while the document, its history position and the
+      // active layer are still the ones the stroke ran against. If any of them has moved on, the footer retires the
+      // reason, which is right: it described a state the user has left.
+      if (createLayerFromTool(fullArgs) === null) {
+        reportCommandRefusal(
+          STROKE_REFUSED,
+          commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+        );
+      } else {
+        // As Invert does on success: an older refusal must not come back when undo returns to the state it was reported in.
+        clearCommandStatus();
+      }
+    } finally {
+      resetStroke();
+      if (overlayCtxRef.current) clearFinishedPreview(overlayCtxRef.current);
     }
-
-    currentPointRef.current = coords;
-    const lastPoint = pointsRef.current[pointsRef.current.length - 1];
-    if (wasSpray) {
-      appendSpraySample(coords, performance.now());
-    } else if (!lastPoint || lastPoint.x !== coords.x || lastPoint.y !== coords.y) {
-      pointsRef.current.push(coords);
-    }
-
-    // Always flush the final pointer-up coordinate before commit so ordinary strokes do not lose
-    // their tail. A selected stroke also needs that final clipped preview before checking whether
-    // any visible pixels were painted; its rectangular bounds alone can overlap a distant selection.
-    flushDrawingFrame();
-
-    const oldPoints = pointsRef.current.map((point) => canvasToDocumentPoint(point, documentFrame));
-    const pos = pointsBoundingPosOutward({ points: oldPoints, lineWidth: args.lineWidth });
-    const newPoints = oldPoints.map((point) => ({ x: point.x - pos.x, y: point.y - pos.y }));
-    const capturedSelection = isPaintTool ? strokeSelectionRef.current : null;
-    const selection = capturedSelection ? rebasePaintSelectionSnapshot(capturedSelection, pos) : undefined;
-
-    if (selection && !paintSelectionOverlapsRaster(selection, { width: pos.width, height: pos.height })) {
-      pointsRef.current = [];
-      pointTimesRef.current = [];
-      currentPointRef.current = null;
-      sprayStartedAtRef.current = null;
-      strokeSelectionRef.current = null;
-      selectionMaskTilesRef.current.clear();
-      if (overlayCtxRef.current) clearCanvasBackingStore(overlayCtxRef.current);
-      return;
-    }
-
-    const overlayContext = overlayCtxRef.current;
-    if (
-      selection &&
-      overlayContext &&
-      hasVisibleSelectionPreview(overlayContext, pointsRef.current, args.lineWidth) === false
-    ) {
-      pointsRef.current = [];
-      pointTimesRef.current = [];
-      currentPointRef.current = null;
-      sprayStartedAtRef.current = null;
-      strokeSelectionRef.current = null;
-      selectionMaskTilesRef.current.clear();
-      clearCanvasBackingStore(overlayContext);
-      return;
-    }
-
-    const finalArgs = {
-      ...toolArgs,
-      points: newPoints,
-      ...(wasSpray ? { pointTimes: [...pointTimesRef.current] } : {}),
-      ...(selection ? { selection } : {}),
-    } as FullArgs['args'];
-    const fullArgs: FullArgs = {
-      args: finalArgs,
-      pos,
-    };
-
-    // `null` is a refusal (a stale document, another document gesture, an unpublished render). The stroke is
-    // abandoned, not retried: replaying it later could land it in a document it was not drawn on. The reset below
-    // therefore runs for both answers, so a refused stroke keeps no claim, no samples and no overlay, and the next
-    // press starts clean. The user is told in the footer, scoped to the state this render saw (as Invert does):
-    // the footer commits that same scope, so the reason shows while the document, its history position and the
-    // active layer are still the ones the stroke ran against. If any of them has moved on, the footer retires the
-    // reason, which is right: it described a state the user has left.
-    if (createLayerFromTool(fullArgs) === null) {
-      reportCommandRefusal(
-        STROKE_REFUSED,
-        commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
-      );
-    } else {
-      // As Invert does on success: an older refusal must not come back when undo returns to the state it was reported in.
-      clearCommandStatus();
-    }
-
-    pointsRef.current = [];
-    pointTimesRef.current = [];
-    currentPointRef.current = null;
-    sprayStartedAtRef.current = null;
-    strokeSelectionRef.current = null;
-    selectionMaskTilesRef.current.clear();
-    if (overlayCtxRef.current) clearCanvasBackingStore(overlayCtxRef.current);
   }
 
   const handleDragStart = (event: DragEvent<HTMLDivElement>) => {
@@ -442,18 +617,17 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   function abortStroke() {
     releasePointer();
     releaseDocumentClaim();
-    sprayStrokeActiveRef.current = false;
-    if (frameRequested.current !== null) {
-      cancelAnimationFrame(frameRequested.current);
-      frameRequested.current = null;
+    resetStroke();
+    if (overlayCtxRef.current) clearFinishedPreview(overlayCtxRef.current);
+  }
+
+  function abortFailedPreview(error: unknown): never {
+    try {
+      abortStroke();
+    } catch (cleanupError) {
+      reportPreviewCleanupFailure(cleanupError);
     }
-    pointsRef.current = [];
-    pointTimesRef.current = [];
-    currentPointRef.current = null;
-    sprayStartedAtRef.current = null;
-    strokeSelectionRef.current = null;
-    selectionMaskTilesRef.current.clear();
-    if (overlayCtxRef.current) clearCanvasBackingStore(overlayCtxRef.current);
+    throw error;
   }
 
   /**
@@ -483,23 +657,12 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     // before passive destroys run, so `overlayCtxRef.current` is already null by the time this
     // returns.
     const ctx = overlayCtxRef.current;
-    const selectionMaskTiles = selectionMaskTilesRef.current;
 
     return () => {
-      // Cancel FIRST, then clear the captured stroke state: a frame still queued for
-      // `flushDrawingFrame` would otherwise repaint the stroke AFTER the clear and resurrect it.
-      // Cancel AND null, as the pointer-up route does, so nothing is left believing a frame is pending.
-      if (frameRequested.current !== null) {
-        cancelAnimationFrame(frameRequested.current);
-        frameRequested.current = null;
-      }
-
-      // An unmount between claim and commit is an abort like any other. Paired with the provider-level
-      // `resetDocumentGestures`, this is what bounds a leaked claim to the mount that leaked it.
+      // Invalidate queued paints before retiring the preview that belongs to this mount.
+      resetStroke();
+      // An unmount between claim and commit is an abort like any other.
       releaseDocumentClaim();
-      sprayStrokeActiveRef.current = false;
-      strokeSelectionRef.current = null;
-      selectionMaskTiles.clear();
 
       // The overlay canvas is shared, long-lived and only ever `display`-toggled
       // (`Main.tsx:239-284`), which never touches a backing store, and the pointer-up clear at :146
@@ -510,11 +673,9 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       // an outgoing area's cleanup cannot wipe the incoming area's mount paint. The size is read off
       // `ctx.canvas` at call time rather than off `totalSize` for the same reason as in `useRect`:
       // a render-scope size frozen into this cleanup under-clears after a document resize.
-      if (ctx) {
-        clearCanvasBackingStore(ctx);
-      }
+      if (ctx) clearFinishedPreview(ctx);
     };
-  }, [overlayCtxRef]);
+  }, [overlayCtxRef, resetStroke]);
 
   return (
     <div

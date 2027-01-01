@@ -187,10 +187,16 @@ describe('guard against stale main registration', () => {
       it('classifies each checkout by its own path', () => {
         withFleet(({ root, primary, main, task, mainGitDir, git, guard }) => {
           git(primary, 'config', 'ph.mainWorktreePath', registered(root, main));
-          expect(inspectWorktree(main).top).toBe(main);
-          expect(inspectWorktree(task).top).toBe(task);
-          expect(inspectWorktree(main).designatedMain).toBe(true);
-          expect(inspectWorktree(task).designatedMain).toBe(false);
+          const mainLayout = inspectWorktree(main);
+          const taskLayout = inspectWorktree(task);
+          // Git and the temporary directory can use different Windows names for the same path.
+          const mainTop = realpathSync.native(mainLayout.top);
+          const taskTop = realpathSync.native(taskLayout.top);
+          expect(mainTop).toBe(realpathSync.native(main));
+          expect(taskTop).toBe(realpathSync.native(task));
+          expect(mainTop).not.toBe(taskTop);
+          expect(mainLayout.designatedMain).toBe(true);
+          expect(taskLayout.designatedMain).toBe(false);
           expect(() => guard(main)).toThrow(/must run in a task worktree/);
           expect(guard(task)).toBe(true);
           expect(git(main, 'rev-parse', '--absolute-git-dir')).toBe(mainGitDir);

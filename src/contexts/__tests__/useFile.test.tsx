@@ -93,7 +93,7 @@ describe('FileProvider PSD integration', () => {
     const file = new File([], 'drawing.psd');
     fireEvent.change(input, { target: { files: [file] } });
     await waitFor(() => expect(resolved).toHaveBeenCalledWith(imported));
-    expect(loadDocumentFile).toHaveBeenCalledWith(file);
+    expect(loadDocumentFile).toHaveBeenCalledWith(file, { isWanted: expect.any(Function) });
   });
 
   it('resolves PSD encoding failure with null, no download, and a logged error', async () => {
@@ -203,7 +203,7 @@ describe('FileProvider PSD integration', () => {
     const file = new File([], 'drawing.psd');
     fireEvent.change(input, { target: { files: [file] } });
     await waitFor(() => expect(resolved).toHaveBeenCalledWith(null));
-    expect(loadDocumentFile).toHaveBeenCalledWith(file);
+    expect(loadDocumentFile).toHaveBeenCalledWith(file, { isWanted: expect.any(Function) });
     expect(console.error).toHaveBeenCalledWith('Failed to load image:', new Error('PSD load error'));
   });
 
@@ -1108,7 +1108,7 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     expect(third).toHaveBeenCalledTimes(1);
   });
 
-  it('lets a cancelled second picker settle only the second request while the first still decodes', async () => {
+  it('refuses a second Open made while the first decodes, and an empty choice on the picker does not touch the first', async () => {
     const pending = deferredDecodes();
     const { input } = mount();
     const fileA = new File(['a'], 'a.png');
@@ -1127,25 +1127,36 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     expect(second).toHaveBeenCalledTimes(1);
   });
 
-  it('settles an abandoned picker request with null when a new Open supersedes it, and serves the new one', async () => {
+  // PEWORK-1642: the first picker wins. A later request never cancels, replaces or answers it; once it is cancelled the next is served.
+  it('refuses a new Open while a picker waits, leaves the waiting one alone, and serves the next once it is cancelled', async () => {
     const pending = deferredDecodes();
     const { input } = mount();
+    const fileA = new File(['a'], 'a.png');
     const fileB = new File(['b'], 'b.png');
+    const importedA = importedFor('a.png');
     const importedB = importedFor('b.png');
 
-    const abandoned = open();
-    const second = open();
-    await waitFor(() => expect(abandoned).toHaveBeenCalledWith(null));
-    expect(second).not.toHaveBeenCalled();
+    const waiting = open();
+    const waitingInput = input();
+    const refused = open();
+    await waitFor(() => expect(refused).toHaveBeenCalledExactlyOnceWith(null));
+    expect(waiting).not.toHaveBeenCalled();
+    expect(input()).toBe(waitingInput);
 
+    fireEvent.change(waitingInput, { target: { files: [fileA] } });
+    pending.get(fileA)!.resolve(importedA);
+    await waitFor(() => expect(waiting).toHaveBeenCalledExactlyOnceWith(importedA));
+
+    const second = open();
+    fireEvent(input(), new Event('cancel'));
+    await waitFor(() => expect(second).toHaveBeenCalledExactlyOnceWith(null));
+    const third = open();
     fireEvent.change(input(), { target: { files: [fileB] } });
     pending.get(fileB)!.resolve(importedB);
-    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
-    expect(abandoned).toHaveBeenCalledTimes(1);
-    expect(second).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(third).toHaveBeenCalledExactlyOnceWith(importedB));
   });
 
-  it.each(['change', 'cancel'] as const)('ignores a delayed %s from a superseded native picker', async (event) => {
+  it.each(['change', 'cancel'] as const)('ignores a delayed %s from a cancelled native picker', async (event) => {
     const pending = deferredDecodes();
     const { input } = mount();
     const fileA = new File(['a'], 'same.png');
@@ -1154,9 +1165,10 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
 
     const first = open();
     const firstInput = input();
+    fireEvent(firstInput, new Event('cancel'));
+    await waitFor(() => expect(first).toHaveBeenCalledExactlyOnceWith(null));
     const second = open();
     const secondInput = input();
-    await waitFor(() => expect(first).toHaveBeenCalledExactlyOnceWith(null));
 
     if (event === 'change') fireEvent.change(firstInput, { target: { files: [fileA] } });
     else fireEvent(firstInput, new Event('cancel'));
@@ -1172,7 +1184,7 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
 
     fireEvent.change(firstInput, { target: { files: [fileA] } });
     fireEvent.change(secondInput, { target: { files: [fileB] } });
-    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(fileB);
+    expect(loadDocumentFile).toHaveBeenCalledExactlyOnceWith(fileB, { isWanted: expect.any(Function) });
   });
 
   it('settles a throwing picker and lets the next Open choose the file', async () => {
@@ -1265,32 +1277,28 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     await waitFor(() => expect(settled).toHaveBeenCalledTimes(1));
   });
 
-  it('does not hand the first file to a second Open that is still waiting for its picker when the first decode finishes', async () => {
+  it('does not hand the first file to a second Open that is made while the first decodes, which is refused at once', async () => {
     // The original defect: the resolver was read AFTER the decode, so a request that started while the decode was
-    // running (its picker still open, no change event yet) received the earlier file. The other tests choose the second
-    // file before the first decode finishes, so the ref was already empty by then and they cannot see it.
+    // running (its picker still open, no change event yet) received the earlier file. The second request is now refused
+    // when it starts, so the file can only be settled on the request that chose it.
     const pending = deferredDecodes();
     const { input } = mount();
+    const click = vi.spyOn(HTMLInputElement.prototype, 'click').mockImplementation(() => undefined);
     const fileA = new File(['a'], 'a.png');
-    const fileB = new File(['b'], 'b.png');
     const importedA = importedFor('a.png');
-    const importedB = importedFor('b.png');
 
     const first = open();
     fireEvent.change(input(), { target: { files: [fileA] } });
-    const second = open(); // picker open, nothing chosen yet
+    const clicks = click.mock.calls.length;
+    const second = open();
+    await waitFor(() => expect(second).toHaveBeenCalledExactlyOnceWith(null));
+    expect(click).toHaveBeenCalledTimes(clicks);
     pending.get(fileA)!.resolve(importedA);
-    await waitFor(() => expect(first).toHaveBeenCalledWith(importedA));
-    expect(second).not.toHaveBeenCalled();
-
-    fireEvent.change(input(), { target: { files: [fileB] } });
-    pending.get(fileB)!.resolve(importedB);
-    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
-    expect(first).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(first).toHaveBeenCalledExactlyOnceWith(importedA));
     expect(second).toHaveBeenCalledTimes(1);
   });
 
-  it('does not settle a second Open that is still waiting for its picker when the first decode fails', async () => {
+  it('settles a second Open that is made while the first decodes once, and the failing first once, each on its own request', async () => {
     const pending = deferredDecodes();
     const { input } = mount();
     const fileA = new File(['a'], 'a.png');
@@ -1300,14 +1308,14 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
     const first = open();
     fireEvent.change(input(), { target: { files: [fileA] } });
     const second = open();
+    await waitFor(() => expect(second).toHaveBeenCalledExactlyOnceWith(null));
     pending.get(fileA)!.reject(new Error('unsupported'));
-    await waitFor(() => expect(first).toHaveBeenCalledWith(null));
-    expect(second).not.toHaveBeenCalled();
+    await waitFor(() => expect(first).toHaveBeenCalledExactlyOnceWith(null));
 
+    const third = open();
     fireEvent.change(input(), { target: { files: [fileB] } });
     pending.get(fileB)!.resolve(importedB);
-    await waitFor(() => expect(second).toHaveBeenCalledWith(importedB));
-    expect(first).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(third).toHaveBeenCalledExactlyOnceWith(importedB));
     expect(second).toHaveBeenCalledTimes(1);
   });
 
@@ -1332,7 +1340,10 @@ describe('FileProvider overlapping Open requests (PEWORK-571)', () => {
 
     open();
     expect(click).toHaveBeenCalledTimes(1);
-    open(); // supersedes the first request and opens the picker for itself
+    open(); // the first picker is waiting: this one is refused and opens nothing
+    expect(click).toHaveBeenCalledTimes(1);
+    fireEvent(document.querySelector('input[type=file]')!, new Event('cancel'));
+    open();
     expect(click).toHaveBeenCalledTimes(2);
 
     unmount();
@@ -1468,7 +1479,10 @@ describe('FileProvider document frame and non-Error failures', () => {
     // cropped document exports at the correct size with its content shoved to the
     // top-left. So the frame is given a non-zero origin AND an extent that disagrees with
     // `size`, and both must survive to the encoded surface.
-    vi.mocked(saveImageToDisk).mockResolvedValue(undefined);
+    let encodedSize: { width: number; height: number } | undefined;
+    vi.mocked(saveImageToDisk).mockImplementationOnce(async (canvas) => {
+      encodedSize = { width: canvas.width, height: canvas.height };
+    });
     render(
       <FileProvider>
         <Consumer />
@@ -1490,11 +1504,12 @@ describe('FileProvider document frame and non-Error failures', () => {
     await waitFor(() => expect(resolved).toHaveBeenCalledWith({ fileName: 'cropped (copy)', format: 'image/png' }));
     // 640x480, not the 10x10 that `size` implies and not the 300x150 canvas default.
     expect(saveImageToDisk).toHaveBeenCalledWith(
-      expect.objectContaining({ width: 640, height: 480 }),
+      expect.any(HTMLCanvasElement),
       'cropped (copy)',
       'image/png',
       undefined
     );
+    expect(encodedSize).toEqual({ width: 640, height: 480 });
   });
 
   it('proposes a bare copy name when the requested file name is empty', async () => {

@@ -11,6 +11,8 @@ import { useResizeObserverRAF } from '../../hooks/useResizeObserver.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
+import { refuseWhilePageOperationHeld } from '../../contexts/foreground-authority.ts';
+import { refuseWhileDocumentGestureOpen } from '../../hooks/document-gesture.ts';
 import { isTextToolArgs } from '../../util/typeGuards.ts';
 import {
   insertPlainTextAtCaret,
@@ -32,6 +34,19 @@ type CaretPositionDocument = Document & {
   caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
   caretRangeFromPoint?: (x: number, y: number) => Range | null;
 };
+
+/**
+ * The browser's own undo and redo of what was typed in the element. They rewrite the element behind the draft's back, with no History
+ * row: while a gesture holds the document (a Text drag, for one), or a foreground command holds the page, the page's Undo and Redo are
+ * refused, so a key that falls through to the browser would undo the typing here instead. They are refused here too, by the same
+ * question the page's own controls ask; every other input is asked only whether a command holds the page.
+ */
+const isNativeHistoryInput = (inputType: string | undefined) =>
+  inputType === 'historyUndo' || inputType === 'historyRedo';
+
+/** Whether the page refuses this input to the element: the question differs for the browser's own undo and redo only. */
+const pageRefusesNativeInput = (inputType: string | undefined) =>
+  isNativeHistoryInput(inputType) ? refuseWhileDocumentGestureOpen() : refuseWhilePageOperationHeld();
 
 /** Place the contenteditable caret at a viewport point, falling back to its end if the browser misses. */
 function placeCaretAtClientPoint(host: HTMLElement, clientX: number, clientY: number): void {
@@ -168,6 +183,11 @@ export const TextEditOverlay = () => {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const caretOffsetRef = useRef<number | null>(null);
+  /**
+   * A composition one of whose updates was refused while a command held the page. What it finally spells is not an edit the user was
+   * allowed to make, so it is not adopted when it ends, even when the page is free by then.
+   */
+  const refusedCompositionRef = useRef(false);
   const handledFocusRequestIdRef = useRef(0);
 
   /**
@@ -412,23 +432,79 @@ export const TextEditOverlay = () => {
   }, [editing, readCaretOffset]);
 
   /**
+   * The text the draft holds, put back in the element.
+   *
+   * A command that holds the page has frozen the draft at the text it had when it was asked for (PEWORK-1672, PEMSG-11342). The browser
+   * cancels what it lets a page cancel (the `beforeinput` below); an IME composition it does not, so the candidate it has already
+   * written stays in the element until the composition ends. Then the element is made to show the draft again, and nothing is queued
+   * to be replayed into it: what was typed meanwhile is not kept.
+   */
+  const showAccepted = useCallback(
+    (host: HTMLElement) => {
+      const accepted = args?.text ?? '';
+      if (host.textContent === accepted) return;
+      const caret = caretOffsetRef.current;
+      host.textContent = accepted;
+      restoreCaretOffset(host, Math.min(caret ?? accepted.length, accepted.length));
+    },
+    [args?.text, restoreCaretOffset]
+  );
+
+  /**
+   * While a command holds the page the element takes no input: it is refused before the browser changes the element, which is
+   * before anything is measured or published, and the user is told once (the page's own notice). A composition's updates cannot be
+   * cancelled, so those are left to `showAccepted` when the composition ends, and the composition is remembered as refused: one
+   * that finishes after the command is over must not bring its refused candidate back.
+   */
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!editing || !host) return;
+    const refuse = (event: Event) => {
+      const { inputType, isComposing } = event as InputEvent;
+      if (!pageRefusesNativeInput(inputType)) return;
+      // The composition's own updates are what is remembered; a browser undo is not one of them.
+      if (!isNativeHistoryInput(inputType) && (isComposing || inputType === 'insertCompositionText')) {
+        refusedCompositionRef.current = true;
+      }
+      if (event.cancelable) event.preventDefault();
+    };
+    host.addEventListener('beforeinput', refuse);
+    return () => host.removeEventListener('beforeinput', refuse);
+  }, [editing]);
+
+  /** The element's text with its markup discarded, and the caret where it was. */
+  const flattenMarkup = useCallback(
+    (host: HTMLElement) => {
+      const caret = readCaretOffset(host);
+      host.textContent = host.textContent ?? '';
+      // Rewriting `textContent` throws the caret to the end of the string, so reading it AFTER the
+      // write would cache the position the user did not ask for and every later keystroke would
+      // land there. MEASURED consequence: a styled drop into the middle of a draft moved the caret
+      // to the end for the rest of the session.
+      if (caret !== null) restoreCaretOffset(host, caret);
+      caretOffsetRef.current = readCaretOffset(host);
+    },
+    [readCaretOffset, restoreCaretOffset]
+  );
+
+  /**
    * Adopt whatever the browser put in the element, flattened.
    *
-   * The element is `contenteditable="true"` and this handler is the only thing standing between the
+   * The element is `contenteditable="true"` and this is the only thing standing between the
    * user and a second source of truth, so it does two jobs: it publishes the text, and it DISCARDS
    * markup. An IME is the ordinary reason a text node becomes a `<span>`; rewriting `textContent`
    * throws the markup away and costs the caret, which is the right trade for a rare event against the
    * wrong one for a common one.
+   *
+   * `input` is the event that brought the browser's edit, when one did: a plain character is checked against the
+   * element, which is how a character that the browser put in the wrong place is repaired. The end of a
+   * composition brings none.
    */
-  const handleInput = useCallback(
-    (event: FormEvent<HTMLDivElement>) => {
-      if ((event.nativeEvent as InputEvent).isComposing) return;
-      const host = hostRef.current;
-      if (!host) return;
-      const input = event.nativeEvent as InputEvent;
+  const adoptContent = useCallback(
+    (host: HTMLElement, input?: InputEvent) => {
       const previous = args?.text ?? '';
       const expectedOffset = caretOffsetRef.current;
-      if (input.inputType === 'insertText' && input.data && expectedOffset !== null) {
+      if (input?.inputType === 'insertText' && input.data && expectedOffset !== null) {
         const expected = `${previous.slice(0, expectedOffset)}${input.data}${previous.slice(expectedOffset)}`;
         if (expected !== host.textContent) {
           host.textContent = expected;
@@ -439,22 +515,68 @@ export const TextEditOverlay = () => {
         }
       }
       if (host.children.length > 0) {
-        const caret = readCaretOffset(host);
         const flat = host.textContent ?? '';
-        host.textContent = flat;
+        flattenMarkup(host);
         publish(flat);
-        // Rewriting `textContent` throws the caret to the end of the string, so reading it AFTER the
-        // write would cache the position the user did not ask for and every later keystroke would
-        // land there. MEASURED consequence: a styled drop into the middle of a draft moved the caret
-        // to the end for the rest of the session.
-        if (caret !== null) restoreCaretOffset(host, caret);
-        caretOffsetRef.current = readCaretOffset(host);
         return;
       }
       publish(host.textContent ?? '');
       caretOffsetRef.current = readCaretOffset(host);
     },
-    [args?.text, publish, readCaretOffset, restoreCaretOffset]
+    [args?.text, flattenMarkup, publish, readCaretOffset, restoreCaretOffset]
+  );
+
+  const handleInput = useCallback(
+    (event: FormEvent<HTMLDivElement>) => {
+      if ((event.nativeEvent as InputEvent).isComposing) {
+        if (refuseWhilePageOperationHeld()) refusedCompositionRef.current = true;
+        return;
+      }
+      const host = hostRef.current;
+      if (!host) return;
+      // A command holds the page: the draft is frozen at the text it had, and what the browser has put in the element since is not kept.
+      // A native undo or redo the browser did not let the page cancel is put back the same way while a gesture holds the document.
+      if (pageRefusesNativeInput((event.nativeEvent as InputEvent).inputType)) {
+        showAccepted(host);
+        return;
+      }
+      adoptContent(host, event.nativeEvent as InputEvent);
+    },
+    [adoptContent, showAccepted]
+  );
+
+  /** A new composition starts clean: only its own updates decide whether it was refused. */
+  const handleCompositionStart = useCallback(() => {
+    refusedCompositionRef.current = false;
+  }, []);
+
+  /**
+   * The end of an IME composition.
+   *
+   * Chrome sends the last `input` of a composition with `isComposing` still true, and only then `compositionend`, so `handleInput`
+   * has ignored every update of it: the text that was composed is in the element and in no draft. It is adopted here, as an input
+   * would have adopted it, unless the composition changed nothing (one that was cancelled is not an edit, and must not
+   * turn an untouched placeholder into text the user typed, with or without markup left behind). While a command holds the page, and
+   * after it when an update of the composition was refused meanwhile, the element is made to show the draft instead.
+   */
+  const handleCompositionEnd = useCallback(
+    (event: React.CompositionEvent<HTMLDivElement>) => {
+      const host = event.currentTarget;
+      const refused = refusedCompositionRef.current;
+      refusedCompositionRef.current = false;
+      if (refused || refuseWhilePageOperationHeld()) {
+        showAccepted(host);
+        return;
+      }
+      if ((host.textContent ?? '') === (args?.text ?? '')) {
+        // Nothing was composed. Markup the IME left is still discarded, but without a publication: that would take an untouched
+        // placeholder for text the user typed.
+        if (host.children.length > 0) flattenMarkup(host);
+        return;
+      }
+      adoptContent(host);
+    },
+    [adoptContent, args?.text, flattenMarkup, showAccepted]
   );
 
   /**
@@ -468,6 +590,7 @@ export const TextEditOverlay = () => {
   const handlePaste = useCallback(
     (event: React.ClipboardEvent<HTMLDivElement>) => {
       event.preventDefault();
+      if (refuseWhilePageOperationHeld()) return;
       const plain = event.clipboardData.getData('text/plain');
       if (!plain) return;
       publish(insertPlainTextAtCaret(event.currentTarget, plain));
@@ -542,6 +665,11 @@ export const TextEditOverlay = () => {
         if (nextFocus !== null && setTextSelectionOffsets(host, anchorOffset, nextFocus)) {
           caretOffsetRef.current = null;
         }
+        return;
+      }
+      // The keys that break the line or commit are refused before they do either; the other keys are text, and `beforeinput` refuses that.
+      if ((event.key === 'Enter' || event.key === 'Escape') && !event.altKey && refuseWhilePageOperationHeld()) {
+        event.preventDefault();
         return;
       }
       if (event.key === 'Enter' && !event.metaKey && !event.ctrlKey && !event.altKey) {
@@ -660,6 +788,8 @@ export const TextEditOverlay = () => {
       spellCheck={false}
       className={lift < 0 ? "before:block before:content-[''] before:mb-[var(--text-lift)]" : undefined}
       onInput={handleInput}
+      onCompositionStart={handleCompositionStart}
+      onCompositionEnd={handleCompositionEnd}
       onPaste={handlePaste}
       onKeyDown={handleKeyDown}
       onKeyUp={handleKeyUp}

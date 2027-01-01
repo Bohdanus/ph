@@ -11,6 +11,9 @@ type CopyRectToClipboardParams = {
 
 type ReadImageFromClipboardParams = {
   clipboard?: Pick<Clipboard, 'read'> | null;
+  /** Check before fetching a representation, including after a failed attempt on a previous one. */
+  acceptsType?: (mimeType: string) => boolean;
+  isWanted?: () => boolean;
   decodeImage: (blob: Blob, mimeType: string) => Promise<ImageBitmap>;
 };
 
@@ -72,6 +75,8 @@ export class ClipboardImageTurnedAway extends Error {
 
 export async function readImageFromClipboard({
   clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : null,
+  acceptsType = (type) => type.startsWith('image/'),
+  isWanted,
   decodeImage,
 }: ReadImageFromClipboardParams): Promise<{ bitmap: ImageBitmap; mimeType: string } | null> {
   if (!clipboard?.read) return null;
@@ -79,9 +84,12 @@ export async function readImageFromClipboard({
   try {
     const items = await clipboard.read();
     for (const item of items) {
-      for (const mimeType of item.types.filter((type) => type.startsWith('image/'))) {
+      for (const mimeType of item.types) {
+        if (isWanted && !isWanted()) return null;
+        if (!acceptsType(mimeType)) continue;
         try {
           const blob = await item.getType(mimeType);
+          if (isWanted && !isWanted()) return null;
           const bitmap = await decodeImage(blob, mimeType);
           return { bitmap, mimeType };
         } catch (error) {

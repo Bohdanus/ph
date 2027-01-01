@@ -133,6 +133,9 @@ type Model = {
   px: number[];
   outline: { x: number; y: number } | null;
   partial?: boolean;
+  /** How far growth has moved the first raster's origin inside this one. */
+  ix?: number;
+  iy?: number;
 };
 type Entry =
   | { kind: 'pos'; x: number; y: number }
@@ -142,18 +145,23 @@ type Entry =
       dx: number;
       dy: number;
       outline: { x: number; y: number };
+      /** How far growth had moved the origin of the raster the rect was recorded in. */
+      recorded: { ix: number; iy: number };
     };
 
 function modelApply(m: Model, e: Entry, selectionExists: boolean): Model {
   if (e.kind === 'pos') return { ...m, x: e.x, y: e.y };
-  // selected pixels: opaque pixels inside the recorded local rect, intersected with the layer
+  // selected pixels: opaque pixels inside the recorded rect, which growth switched off or on since carries along
+  // (PEWORK-2027), intersected with the layer
+  const left = e.rect.x + (m.ix ?? 0) - e.recorded.ix;
+  const top = e.rect.y + (m.iy ?? 0) - e.recorded.iy;
   const moved: { x: number; y: number }[] = [];
   let partial = !!m.partial;
   for (let y = 0; y < m.h; y++)
     for (let x = 0; x < m.w; x++) {
       if (m.px[(y * m.w + x) * 4 + 3] === 0) continue;
-      const overlapX = Math.min(x + 1, e.rect.x + e.rect.w) - Math.max(x, e.rect.x);
-      const overlapY = Math.min(y + 1, e.rect.y + e.rect.h) - Math.max(y, e.rect.y);
+      const overlapX = Math.min(x + 1, left + e.rect.w) - Math.max(x, left);
+      const overlapY = Math.min(y + 1, top + e.rect.h) - Math.max(y, top);
       if (overlapX <= 0 || overlapY <= 0) continue;
       if (overlapX < 1 || overlapY < 1) partial = true;
       moved.push({ x, y });
@@ -182,7 +190,17 @@ function modelApply(m: Model, e: Entry, selectionExists: boolean): Model {
   for (const p of moved)
     for (let c = 0; c < 4; c++)
       out[((p.y + e.dy + gt) * nw + p.x + e.dx + gl) * 4 + c] = m.px[(p.y * m.w + p.x) * 4 + c];
-  return { x: m.x - gl, y: m.y - gt, w: nw, h: nh, px: out, outline, partial };
+  return {
+    x: m.x - gl,
+    y: m.y - gt,
+    w: nw,
+    h: nh,
+    px: out,
+    outline,
+    partial,
+    ix: (m.ix ?? 0) + gl,
+    iy: (m.iy ?? 0) + gt,
+  };
 }
 
 // ---------------------------------------------------------------- store harness
@@ -421,6 +439,7 @@ async function runSeed(seed: number, frac: boolean, results: Result[], stats: Re
           dx,
           dy,
           outline,
+          recorded: { ix: model.ix ?? 0, iy: model.iy ?? 0 },
         });
       }
       ids.push(hook.result.current.store.history.at(-1)!.id);

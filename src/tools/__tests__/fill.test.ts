@@ -9,6 +9,7 @@ import {
   type FillToolName,
 } from '../fill.ts';
 import { toolProcessors } from '../toolProcessors.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { defaultSettings } from '../settings.ts';
 import { createPixelCanvasContext } from '../../test/setup.ts';
 
@@ -451,9 +452,11 @@ describe('magicEraser opacity boundary', () => {
   });
 
   describe('with a selection', () => {
+    // The fifth vertex keeps this outline on the whole-raster mask, which these cases stand in for (PEWORK-2110).
     const selection = {
       points: [
         { x: 0, y: 0 },
+        { x: 0.5, y: 0 },
         { x: 1, y: 0 },
         { x: 1, y: 4 },
         { x: 0, y: 4 },
@@ -486,6 +489,28 @@ describe('magicEraser opacity boundary', () => {
       expect(alphaAt(pixels, 0, 1)).toBe(0);
       expect(alphaAt(pixels, 1, 0)).toBe(100);
       expect(alphaAt(pixels, 3, 3)).toBe(100);
+    });
+
+    it('erases only what a packed selection covers, through the regional mask (PEWORK-2079)', () => {
+      const bits = new Uint8Array(SIZE.width * SIZE.height);
+      // Two of the matched pixels, (1, 0) and (0, 1), and not their neighbour at (0, 0).
+      bits[1] = 1;
+      bits[SIZE.width] = 1;
+      const rasterMask = {
+        ...encodeRasterSelectionMask(bits, SIZE.width, SIZE.height, { x: 0, y: 0, ...SIZE })!,
+        x: 0,
+        y: 0,
+      };
+      const everywhere = erase(1);
+      const pixels = erase(1, { selection: { ...selection, rasterMask } });
+
+      const source = partiallyTransparent();
+      for (let index = 0; index < bits.length; index++) {
+        const at = index * 4 + 3;
+        expect(pixels[at], `pixel ${index}`).toBe(bits[index] ? everywhere[at] : source[at]);
+      }
+      // Both covered pixels were there to erase, so the case is not satisfied by doing nothing.
+      expect([alphaAt(pixels, 1, 0), alphaAt(pixels, 0, 1), alphaAt(pixels, 0, 0)]).toEqual([0, 0, 100]);
     });
 
     it('scales the erase by partial selection coverage', () => {
@@ -658,6 +683,24 @@ describe('magicEraser matching boundary (PEWORK-1364, current behaviour)', () =>
     expect(alphaAt(erase(data, { contiguous: false }), 3, 3)).toBe(erased ? 0 : 255);
     expect(alphaAt(erase(data, { contiguous: true }), 3, 3)).toBe(255);
   });
+
+  it.each([
+    // [channel under test, neighbour colour at the limit, neighbour colour one unit beyond it]
+    ['green', [250, 124, 60, 255], [250, 125, 60, 255]],
+    ['blue', [250, 60, 124, 255], [250, 60, 125, 255]],
+    ['alpha', [250, 60, 60, 191], [250, 60, 60, 190]],
+  ] as const)(
+    'without contiguity the %s channel counts toward the same inclusive limit at tolerance 32',
+    (_channel, atLimit, beyond) => {
+      // All four channels are summed into one distance, so each is pinned separately: dropping green, blue or alpha
+      // from that sum would otherwise leave every other test in this file green.
+      const seed = [0, 0, 250, 60, 60, 255] as const;
+      const scan = (colour: readonly [number, number, number, number]) =>
+        alphaAt(erase(bitmapOf([seed, [3, 3, ...colour]]), { contiguous: false }), 3, 3);
+      expect(scan(atLimit)).toBe(0);
+      expect(scan(beyond)).toBe(beyond[3]);
+    }
+  );
 
   it('keeps diagonal and disconnected islands out of a contiguous erase, and reaches them when not contiguous', () => {
     const data = bitmapOf([

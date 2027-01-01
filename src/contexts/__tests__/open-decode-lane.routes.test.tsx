@@ -5,6 +5,12 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { StrictMode, useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
+import { withFixtureTopology } from '../../__tests__/fixtures/editorAuthorityProbe.ts';
+vi.mock('../editor-authority.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../editor-authority.ts')>();
+  const { observeEditorAuthorityFactory } = await import('../../__tests__/fixtures/editorAuthorityProbe.ts');
+  return observeEditorAuthorityFactory(actual);
+});
 import Main from '../../components/Main/Main.tsx';
 import DesktopHeader from '../../components/DesktopHeader/DesktopHeader.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -13,11 +19,12 @@ import { FileProvider, useFile } from '../useFile.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { PanelLayoutProvider } from '../PanelLayout.tsx';
 import { RightPanelVisibilityProvider } from '../RightPanelVisibility.tsx';
-import { useApp } from '../../hooks/useApp.ts';
+import { documentImportRevision, useApp } from '../../hooks/useApp.ts';
 import { documentRequestCount } from '../../hooks/document-requests.ts';
 import { useLayers } from '../useLayer.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { OPEN_STUCK_AFTER_MS } from '../open-decode-lane.ts';
+import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
 
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
@@ -38,7 +45,8 @@ type Probe = {
 };
 const probe = {} as Probe;
 function Probe() {
-  const [store, dispatch] = useStore();
+  const [store, rawDispatch] = useStore();
+  const dispatch = withFixtureTopology(store.getCurrentState, rawDispatch);
   const app = useApp();
   const files = useFile();
   const layers = useLayers();
@@ -150,11 +158,15 @@ const newBlank = (clean = true) =>
       clean ? { hasUnsavedChanges: false } : {}
     );
   });
+// While a decode holds the page the Store refuses an edit from anyone but the decoding command (PEWORK-1749), so an edit this
+// suite makes during one is that command's own admitted write: the scenarios pin what the import does if a change lands anyway.
 const editDocument = () =>
   act(() => {
-    probe.layers.createBlankLayer(
-      { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
-      false
+    asDecodingOwner(() =>
+      probe.layers.createBlankLayer(
+        { color: '#00ff00', opacity: 1, pos: { x: 0, y: 0, width: 10, height: 10 }, isBedrock: false },
+        false
+      )
     );
   });
 
@@ -196,7 +208,7 @@ const notice = () => screen.queryByTestId('file-open-notice')?.textContent ?? ''
 /** What a refused command is told while a named file is being opened; `An image` while a command is still asking. */
 const busyAbout = (holder: string) => `${holder === '' ? 'An image' : `"${holder}"`} is still being opened`;
 const stillOpening = (name: string) =>
-  `"${name}" is still opening. Save your work and reload the page to open another file.`;
+  `"${name}" is still opening, so saving and opening may be blocked. If you have to reload the page, unsaved changes may be lost.`;
 const chooserCount = () => pickerClicks.mock.calls.length;
 const started = () => decodes.map((decode) => decode.name);
 const materialised = () => bitmaps.flatMap((bitmap) => (bitmap.tag ? [bitmap.tag] : []));
@@ -212,6 +224,97 @@ function expectOpened(name: string) {
   expect(layers[0].bitmap).toBe(own);
   expect(own.close).not.toHaveBeenCalled();
 }
+
+describe('PEWORK-1748: startup preset and the shared Open lane', () => {
+  const square = () => fireEvent.click(screen.getByTestId('main-preset-square-button'));
+  const directNew = () =>
+    act(() => {
+      probe.app.setBlankImage({ color: '#ffffff', opacity: 1, size: { width: 5, height: 4 }, isBedrock: true });
+    });
+
+  async function expectHeldDropToWin(create: () => void) {
+    render(tree);
+    await flush();
+    expect(live().hasImage).toBe(false);
+    await drop('first.png');
+    expect(started()).toEqual(['first.png']);
+    const accepted = live();
+    const capturedImportRevision = documentImportRevision();
+    const createElement = vi.spyOn(document, 'createElement');
+    const width = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set');
+    const height = vi.spyOn(HTMLCanvasElement.prototype, 'height', 'set');
+    const copiesBefore = vi.mocked(createImageBitmap).mock.calls.length;
+    let observed: unknown;
+    try {
+      create();
+      await flush();
+      const during = live();
+      observed = {
+        accepted: during === accepted,
+        importRevision: documentImportRevision(),
+        canvasAllocations: createElement.mock.calls.filter(([tag]) => tag === 'canvas').length,
+        canvasSizeWrites: width.mock.calls.length + height.mock.calls.length,
+        bitmapStarts: vi.mocked(createImageBitmap).mock.calls.length - copiesBefore,
+      };
+    } finally {
+      createElement.mockRestore();
+      width.mockRestore();
+      height.mockRestore();
+    }
+
+    expect(started()).toEqual(['first.png']);
+    await decodes[0]!.finish();
+    expect({
+      during: observed,
+      survivingFile: live().fileName,
+      materialized: materialised(),
+    }).toEqual({
+      during: {
+        accepted: true,
+        importRevision: capturedImportRevision,
+        canvasAllocations: 0,
+        canvasSizeWrites: 0,
+        bitmapStarts: 0,
+      },
+      survivingFile: 'first.png',
+      materialized: ['first.png'],
+    });
+    expectOpened('first.png');
+  }
+
+  it('does not let the startup preset overtake a held drop on the empty editor', async () => {
+    await expectHeldDropToWin(square);
+  });
+
+  // PEWORK-1650 / PEWORK-1672: a chooser guard cannot protect the direct command entry point.
+  it('does not let direct blank creation overtake a held drop on the empty editor', async () => {
+    await expectHeldDropToWin(directNew);
+  });
+
+  it('creates a fresh preset exactly once after a failed drop has settled', async () => {
+    render(tree);
+    await flush();
+    const before = live();
+    await drop('first.png');
+    expect(started()).toEqual(['first.png']);
+    await decodes[0]!.fail();
+    expect(live()).toBe(before);
+    const importRevision = documentImportRevision();
+
+    square();
+    await flush();
+    expect(live()).toMatchObject({
+      hasImage: true,
+      documentRevision: before.documentRevision + 1,
+      totalSize: { width: 1080, height: 1080 },
+    });
+    expect(documentImportRevision()).toBe(importRevision + 1);
+    expect(live().history).toHaveLength(1);
+    expect(Object.values(live().layers)).toHaveLength(1);
+    expect(started()).toEqual(['first.png']);
+    expect(materialised()).toEqual([]);
+  });
+});
 
 describe('one decode at a time across File > Open and drop: the first command to take the custody wins', () => {
   it.each([
@@ -479,14 +582,17 @@ describe('one decode at a time across File > Open and drop: the first command to
     expect(started()).toEqual(['a.png', 'c.png']); // the declined one released the lane
   });
 
-  it('spends no decode on a file chosen after a new document was made first', async () => {
+  it('refuses a new document made while a file decodes, and the file still opens', async () => {
     await mountWithDocument();
     await drop('a.png');
+    const before = live().documentId;
+    // PEWORK-1749: the Store refuses a New from anyone but the decoding command, so it neither replaces the document nor overtakes the file.
     newBlank();
-    const made = live().documentId;
+    expect(live().documentId).toBe(before);
     await decodes[0].finish();
     expect(started()).toEqual(['a.png']);
-    expect(live().documentId).toBe(made);
+    expect(live().documentId).not.toBe(before);
+    expect(live().fileName).toBe('a.png');
 
     await drop('c.png');
     expect(started()).toEqual(['a.png', 'c.png']);
@@ -588,6 +694,27 @@ describe('what a refused command may not do to the one that holds the custody', 
     await answer('confirm');
     expect(started()).toEqual(['a.png', 'b.png']);
   });
+
+  it.each([
+    ['picker', pick],
+    ['drop', drop],
+  ])('a %s file that is refused when it asks again is freed, and the same file opened is not', async (_, open) => {
+    await mountWithDocument();
+    const release = holdMaterialising();
+    await open('a.png');
+    await decodes[0].finish();
+    editDocument();
+    await release();
+    await answer('cancel');
+    // Nothing opened from it: no document holds the decoded file, so it is freed (and not before it was refused).
+    expect(decodes[0].image.removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+
+    await drop('b.png');
+    await answer('confirm');
+    await decodes[1].finish();
+    expectOpened('b.png');
+    expect(decodes[1].image.removeAttribute).not.toHaveBeenCalled();
+  });
 });
 
 describe('a load that never settles', () => {
@@ -688,7 +815,7 @@ describe('the custody is handed back however a route ends', () => {
   it('after a decode that finishes once the photo has been parked, which publishes nothing', async () => {
     await mountWithDocument();
     await drop('a.png');
-    act(() => probe.dispatch({ type: 'PARK_LIVE_DOCUMENT' }));
+    act(() => asDecodingOwner(() => probe.dispatch({ type: 'PARK_LIVE_DOCUMENT' })));
     expect(probe.store.isWorkspaceShell()).toBe(true);
     await decodes[0].finish();
     expect(started()).toEqual(['a.png']);

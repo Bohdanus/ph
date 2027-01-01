@@ -7,17 +7,36 @@
  * a switch or a resize at an unchanged ratio is not charged here, and so is never deducted.
  */
 import { useSyncExternalStore, type RefObject } from 'react';
-import { checkedAdd, checkedMul, LedgerError } from '../engine/memory/architecture-workspace-memory-ledger.ts';
-import { acquireHolder, type HolderLease } from '../engine/memory/workspace-holder-lease.ts';
+import {
+  checkedAdd,
+  checkedMul,
+  LedgerError,
+  type WorkspaceMemoryLedger,
+  workspaceMemoryHasAllocation,
+} from '../engine/memory/architecture-workspace-memory-ledger.ts';
+import {
+  acquireHolder,
+  reserveForHolder,
+  type HolderLease,
+  type PendingHolder,
+} from '../engine/memory/workspace-holder-lease.ts';
 import { isDocumentGestureOpen, subscribeDocumentGesture } from '../hooks/document-gesture.ts';
 import { resizeCanvas } from '../util/canvas.ts';
+import { releaseCanvas } from '../util/release-canvas.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
+import { pageView } from './open-physical-scope.ts';
 
 type Surface = RefObject<HTMLCanvasElement | null>;
 type Backing = Readonly<{ width: number; height: number }>;
-type Charge = { canvas: HTMLCanvasElement; lease: HolderLease };
+type Charge = { canvas: HTMLCanvasElement; lease: HolderLease; identity: object; ledger: WorkspaceMemoryLedger };
+type Overlay = { surface: Surface; canvas: HTMLCanvasElement; kept: number; before: Backing };
+type Growth = Overlay & { pending: PendingHolder };
+type FailedGrowth = Overlay & { pending?: PendingHolder; retire?: boolean };
 
 const charges = new Map<Surface, Charge>();
+const failedGrowth = new Map<Surface, FailedGrowth>();
+// A retired lease from an in-place replacement must never reset the still-live canvas.
+const retiredCharges = new Map<Charge, boolean>();
 const listeners = new Set<() => void>();
 let revision = 0;
 /** The smallest scale a refused growth left an overlay at; null when nothing is refused. */
@@ -80,17 +99,40 @@ function setKeptScale(scale: number | null) {
   }
 }
 
-/** Frees the canvas, then returns its charge. A canvas that will not free keeps it. */
-function discard(surface: Surface, { canvas, lease }: Charge) {
+function retireCharge(held: Charge, resetBacking: boolean): void {
+  if (!retiredCharges.has(held)) retiredCharges.set(held, resetBacking);
+  pageView().retire(held, () => {
+    const { canvas, lease, identity, ledger } = held;
+    if (retiredCharges.get(held)) {
+      try {
+        releaseCanvas(canvas);
+        if (canvas.width !== 0 || canvas.height !== 0) throw new Error('The backing is still live');
+        retiredCharges.set(held, false);
+      } catch (error) {
+        console.error('An overlay canvas could not be freed; its memory stays charged', error);
+        return false;
+      }
+    }
+    // Read back this exclusively owned numeric identity if its release had an unknown effect.
+    // Retry never sends the same capability a second time.
+    if (lease.state === 'uncertain') {
+      if (workspaceMemoryHasAllocation(ledger, identity)) return false;
+    } else {
+      try {
+        lease.release();
+      } catch (error) {
+        console.error('An overlay charge release could not be confirmed', error);
+        return false;
+      }
+    }
+    retiredCharges.delete(held);
+    return true;
+  });
+}
+
+function discard(surface: Surface, held: Charge) {
   charges.delete(surface);
-  try {
-    canvas.width = 0;
-    canvas.height = 0;
-    if (canvas.width === 0 && canvas.height === 0) lease.release();
-    else console.error('An overlay canvas could not be freed; its memory stays charged');
-  } catch (error) {
-    console.error('An overlay canvas could not be freed; its memory stays charged', error);
-  }
+  retireCharge(held, true);
 }
 
 /** Charges `bytes` for a surface in place of what it was charged. */
@@ -99,15 +141,46 @@ function charge(surface: Surface, canvas: HTMLCanvasElement, bytes: number) {
   charges.delete(surface);
   const ledger = getWorkspaceLedger();
   if (!ledger || !bytes) return;
-  const held = acquireHolder(ledger, {}, bytes);
-  if (held.ok) charges.set(surface, { canvas, lease: held.lease });
+  const identity = {};
+  const held = acquireHolder(ledger, identity, bytes);
+  if (held.ok) charges.set(surface, { canvas, lease: held.lease, identity, ledger });
   else console.error('An overlay backing could not be charged', held.message);
+}
+
+/** Keeps a failed growth reserved until this exact canvas is restored or retired. */
+function settleFailedGrowth(growth: FailedGrowth, retire: boolean): boolean {
+  const { surface, canvas, before, kept, pending } = growth;
+  growth.retire ||= retire;
+  failedGrowth.set(surface, growth);
+  let physicalSettled = false;
+  return pageView().retire(growth, () => {
+    if (!physicalSettled) {
+      if (growth.retire || surface.current !== canvas) {
+        releaseCanvas(canvas);
+        if (canvas.width !== 0 || canvas.height !== 0) return false;
+      } else {
+        resizeCanvas(canvas, before.width / kept, before.height / kept, kept);
+        if (canvas.width !== before.width || canvas.height !== before.height || scaleOf(canvas) !== kept) return false;
+      }
+      physicalSettled = true;
+    }
+    try {
+      if (pending && pending.state !== 'failed') pending.fail();
+    } catch (error) {
+      // The exact reservation can distinguish a post-effect diagnostic from unresolved settlement.
+      if (pending?.state !== 'failed') throw error;
+      console.error('Overlay reservation drained with a diagnostic', error);
+    }
+    if (failedGrowth.get(surface) === growth) failedGrowth.delete(surface);
+    return true;
+  });
 }
 
 /** Lowers each charge to a backing that has since shrunk. */
 function settleCharges() {
   // A copy: recharging moves an entry to the end of the map.
   for (const [surface, { canvas, lease }] of [...charges]) {
+    if (failedGrowth.has(surface)) continue;
     const bytes = bytesOf(canvas);
     if (bytes < lease.bytes) charge(surface, canvas, bytes);
   }
@@ -115,13 +188,34 @@ function settleCharges() {
 
 /** Sizes the overlays for a `width` x `height` document at `ratio`, or keeps their scale when growing does not fit. */
 export function applyDisplayBacking(surfaces: readonly Surface[], width: number, height: number, ratio: number): void {
+  if (pageView().retryUnsettledMemory()) return;
+  const target = { width: Math.round(width * ratio), height: Math.round(height * ratio) };
+  const growing = surfaces.flatMap(({ current }) =>
+    current && resizePeakBytes(current, target) > bytesOf(current) ? [current] : []
+  );
+  const release = growing.length ? pageView().holdHeavy('display backing growth') : null;
+  if (growing.length && !release) {
+    setKeptScale(Math.min(...growing.map(scaleOf)));
+    return;
+  }
+  try {
+    applyDisplayBackingInside(surfaces, width, height, ratio);
+  } finally {
+    release?.();
+  }
+}
+
+function applyDisplayBackingInside(surfaces: readonly Surface[], width: number, height: number, ratio: number): void {
   for (const [surface, held] of charges) {
     if (surface.current !== held.canvas) discard(surface, held);
   }
+  if (pageView().hasUnsettledMemory()) return;
   const next = { width: Math.round(width * ratio), height: Math.round(height * ratio) };
-  const entries = surfaces.flatMap((surface) => {
+  const entries: Overlay[] = surfaces.flatMap((surface) => {
     const canvas = surface.current;
-    return canvas ? [{ surface, canvas, kept: scaleOf(canvas) }] : [];
+    return canvas
+      ? [{ surface, canvas, kept: scaleOf(canvas), before: { width: canvas.width, height: canvas.height } }]
+      : [];
   });
   const resize = (canvas: HTMLCanvasElement, scale: number) => resizeCanvas(canvas, width, height, scale);
   const settle = (scale: number | null) => {
@@ -133,57 +227,101 @@ export function applyDisplayBacking(surfaces: readonly Surface[], width: number,
     ? entries.filter(({ canvas, kept }) => ratio > kept && resizePeakBytes(canvas, next) > bytesOf(canvas))
     : [];
   if (!ledger || !growing.length) {
-    for (const { canvas } of entries) resize(canvas, ratio);
+    const started: Overlay[] = [];
+    try {
+      for (const entry of entries) {
+        started.push(entry);
+        resize(entry.canvas, ratio);
+        if (
+          entry.surface.current !== entry.canvas ||
+          entry.canvas.width !== next.width ||
+          entry.canvas.height !== next.height ||
+          scaleOf(entry.canvas) !== ratio
+        ) {
+          throw new Error('The requested overlay backing or scale was not applied');
+        }
+      }
+    } catch (error) {
+      console.error('The overlays could not be resized', error);
+      for (const entry of started) settleFailedGrowth(entry, false);
+      settle(started.length ? Math.min(...started.map(({ kept }) => kept)) : null);
+      return;
+    }
     settle(null);
     return;
   }
 
-  // The old backing may live until the new one is there. What is charged for it already is not asked for again.
-  let needed: number | null = null;
-  try {
-    needed = growing.reduce((sum, { surface, canvas }) => {
-      const uncharged = Math.max(0, bytesOf(canvas) - (charges.get(surface)?.lease.bytes ?? 0));
-      return checkedAdd(sum, checkedAdd(resizePeakBytes(canvas, next), uncharged));
-    }, 0);
-  } catch (error) {
-    if (!(error instanceof LedgerError)) throw error;
-  }
-  const granted = needed === null ? null : ledger.tryReserve(0, needed);
+  const grants: Growth[] = [];
   const smallestKept = Math.min(...growing.map(({ kept }) => kept));
-  if (!granted?.ok) {
+  // Each reservation includes the metadata its retained holder will need. Get every grant before touching a canvas.
+  const finalBytes = bytesOf(next);
+  try {
+    for (const entry of growing) {
+      const { before, surface } = entry;
+      const uncharged = Math.max(0, bytesOf(before) - (charges.get(surface)?.lease.bytes ?? 0));
+      // Restoration also writes width first. Charge for its mixed-axis backing if it can be larger.
+      const peak = Math.max(resizePeakBytes(before, next), bytesOf({ width: before.width, height: next.height }));
+      const granted = reserveForHolder(ledger, finalBytes, checkedAdd(peak - finalBytes, uncharged));
+      if (!granted.ok) break;
+      grants.push({ ...entry, pending: granted.pending });
+    }
+  } catch (error) {
+    if (!(error instanceof LedgerError)) {
+      for (const { pending } of grants) pending.fail();
+      throw error;
+    }
+  }
+  if (grants.length !== growing.length) {
+    for (const { pending } of grants) pending.fail();
     for (const { canvas, kept } of growing) resize(canvas, kept);
     for (const entry of entries) if (!growing.includes(entry)) resize(entry.canvas, ratio);
     settle(smallestKept);
     return;
   }
 
+  const started = new Set<HTMLCanvasElement>();
   try {
-    for (const { canvas } of entries) resize(canvas, ratio);
-  } catch (error) {
-    console.error('The overlays could not be resized; they keep their scale', error);
-    // Each is attempted whatever the others do.
-    const restored = growing.map(({ canvas, kept }) => {
-      try {
-        resize(canvas, kept);
-        return true;
-      } catch (restoreError) {
-        console.error('An overlay could not be restored; the memory reserved for it stays charged', restoreError);
-        return false;
+    for (const { canvas } of entries) {
+      started.add(canvas);
+      resize(canvas, ratio);
+    }
+    for (const { canvas } of grants) {
+      if (canvas.width !== next.width || canvas.height !== next.height || scaleOf(canvas) !== ratio) {
+        throw new Error('The requested overlay backing or scale was not applied');
       }
-    });
-    // A backing that may still have the new size keeps the reservation.
-    if (restored.every(Boolean)) granted.reservation.fail();
+    }
+  } catch (error) {
+    console.error('The overlays could not be resized', error);
+    for (const growth of grants) {
+      if (started.has(growth.canvas)) settleFailedGrowth(growth, false);
+      else growth.pending.fail();
+    }
     settle(smallestKept);
     return;
   }
-  // Nothing below yields, so the room just returned is still there for what stays.
-  granted.reservation.fail();
-  for (const { surface, canvas } of growing) charge(surface, canvas, bytesOf(canvas));
-  settle(null);
+
+  let admitted = true;
+  for (const growth of grants) {
+    const { surface, canvas, pending } = growth;
+    const identity = {};
+    const held = pending.acquire(identity);
+    if (!held.ok) {
+      admitted = false;
+      console.error('An overlay backing could not be charged', held.message);
+      settleFailedGrowth(growth, false);
+      continue;
+    }
+    const previous = charges.get(surface);
+    charges.set(surface, { canvas, lease: held.lease, identity, ledger });
+    if (previous) retireCharge(previous, false);
+  }
+  settle(admitted ? null : smallestKept);
 }
 
 /** For the editor going away: frees what was charged and stops waiting. */
 export function disposeDisplayBacking(): void {
-  for (const [surface, held] of charges) discard(surface, held);
+  for (const [held, reset] of retiredCharges) retireCharge(held, reset);
+  for (const growth of failedGrowth.values()) settleFailedGrowth(growth, true);
+  for (const [surface, held] of charges) if (!failedGrowth.has(surface)) discard(surface, held);
   setKeptScale(null);
 }

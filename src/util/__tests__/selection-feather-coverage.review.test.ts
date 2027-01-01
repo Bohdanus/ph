@@ -345,3 +345,20 @@ describe('a feathered copy of a high-density source', () => {
     expect(red).toEqual(Array.from({ length: width }, (_, x) => (2 * (4 + x) + 1) * 8));
   });
 });
+
+describe('a source scale that is not a positive finite number', () => {
+  it.each([
+    ['zero across', { x: 0, y: 1 }],
+    ['zero down', { x: 1, y: 0 }],
+    ['negative across', { x: -1, y: 1 }],
+    ['negative down', { x: 1, y: -1 }],
+    ['NaN across', { x: Number.NaN, y: 1 }],
+    ['NaN down', { x: 1, y: Number.NaN }],
+    ['infinite across', { x: Number.POSITIVE_INFINITY, y: 1 }],
+    ['infinite down', { x: 1, y: Number.POSITIVE_INFINITY }],
+  ])('copies nothing for a scale that is %s, hard or feathered', (_name, scale) => {
+    for (const selection of [rectangle(BOX), rectangle(BOX, 2)]) {
+      expect(copySelectionToCanvas(solid(), selection, DOCUMENT, scale)).toBeNull();
+    }
+  });
+});

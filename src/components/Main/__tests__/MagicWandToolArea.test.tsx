@@ -6,6 +6,7 @@ import { SELECTION_ACTION } from '../../../util/constants.ts';
 import { SELECTION_ANCHOR_RADIUS } from '../../../util/selection.ts';
 import * as magicWandUtil from '../../../util/magicWand.ts';
 import { MagicWandToolArea } from '../MagicWandToolArea.tsx';
+import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
 const sourceCanvas = vi.hoisted(() => document.createElement('canvas'));
@@ -39,6 +40,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
       canvasRef: { current: sourceCanvas },
+      documentId: 'doc-A',
       containerRef: { current: document.createElement('div') },
       selections: storeState.selections,
       activeSelectionId: null,
@@ -298,6 +300,34 @@ describe('MagicWandToolArea', () => {
     });
   });
 
+  it.each([
+    { contiguous: true, tolerance: 25, count: 4, contours: 1 },
+    { contiguous: false, tolerance: 25, count: 8, contours: 2 },
+    { contiguous: true, tolerance: 26, count: 9, contours: 1 },
+  ])(
+    'qualifies an alpha-only bridge with contiguous=$contiguous and tolerance=$tolerance',
+    ({ contiguous, tolerance, count, contours }) => {
+      const sample = createImageData(6, 6);
+      // Edge-connects the diagonal red islands when a 128-alpha difference is admitted.
+      sample.data.set([255, 0, 0, 127], (6 + 2) * 4);
+      const originalSamples = sample.data.slice();
+      const getImageData = vi.fn(() => sample);
+      vi.mocked(sourceCanvas.getContext).mockReturnValue({ getImageData } as unknown as CanvasRenderingContext2D);
+      toolState.toolArgs = { contiguous, smoothing: 1, tolerance, toolName: 'magic-wand' };
+      const { container } = render(
+        <MagicWandToolArea overlayCtxRef={{ current: createMockContext() }} className="test-magic-wand-area" />
+      );
+
+      fireEvent.pointerDown(container.firstElementChild!, { button: 0, clientX: 2, clientY: 2 });
+
+      const selection = singleSelectionEdit().payload.updates.selections[0] as Selection;
+      expect(getImageData).toHaveBeenCalledTimes(1);
+      expect(selection.metadata?.magicWand?.selectedPixelCount).toBe(count);
+      expect(selection.points).toHaveLength(contours);
+      expect(sample.data).toEqual(originalSamples);
+    }
+  );
+
   it('ignores clicks outside image bounds', () => {
     const mockCtx = createMockContext();
     const { container } = render(
@@ -330,6 +360,19 @@ describe('MagicWandToolArea', () => {
     const toolArea = container.firstElementChild as HTMLDivElement;
 
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 2, clientY: 2 });
+
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(getContextSpy).not.toHaveBeenCalled();
+  });
+
+  it('does not select from a canvas still painted with another document', () => {
+    markPaintedDocument(sourceCanvas, 'doc-B');
+    const { container } = render(
+      <MagicWandToolArea overlayCtxRef={{ current: createMockContext() }} className="test-magic-wand-area" />
+    );
+
+    fireEvent.pointerDown(container.firstElementChild as HTMLDivElement, { button: 0, clientX: 2, clientY: 2 });
+    forgetPaintedDocument(sourceCanvas);
 
     expect(dispatchMock).not.toHaveBeenCalled();
     expect(getContextSpy).not.toHaveBeenCalled();

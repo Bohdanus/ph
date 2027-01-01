@@ -1,3 +1,5 @@
+import { createOpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 import { documentRequestCount } from '../../../hooks/document-requests.ts';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -24,6 +26,7 @@ const storeState = vi.hoisted(() => ({
   previewLayers: { current: {} as Record<string, unknown> },
   isWorkspaceShell: () => false,
   fileName: 'test.png',
+  history: [] as unknown[],
   hasUnsavedChanges: false,
   totalSize: { width: 800, height: 600 },
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
@@ -65,16 +68,26 @@ const app = vi.hoisted(() => ({
 const importRevision = vi.hoisted(() => ({ current: 0 }));
 
 // The one open custody (PEWORK-1642): a test makes it `busy`, and counts the holds a command gave back.
-const custody = vi.hoisted(() => ({ busy: false, released: 0 }));
+const custody = vi.hoisted(() => ({
+  busy: false,
+  released: 0,
+  retired: false,
+  /** When a test sets a real lane, the hold is that lane's own (teardown, remount and replacement are then the real ones). */
+  lane: null as null | { reserve: () => unknown },
+}));
 const reserveOpen = vi.hoisted(
   () => () =>
-    custody.busy
-      ? null
-      : {
-          release: () => {
-            custody.released += 1;
-          },
-        }
+    custody.lane
+      ? (custody.lane.reserve() as { isLive: () => boolean; release: () => void } | null)
+      : custody.busy
+        ? null
+        : {
+            // A test retires the hold (its lane was torn down and another command may hold the custody) by setting `retired`.
+            isLive: () => !custody.retired,
+            release: () => {
+              custody.released += 1;
+            },
+          }
 );
 
 const file = vi.hoisted(() => ({
@@ -205,6 +218,7 @@ function renderHeader(
     busy: false,
     unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
     openPicker: vi.fn(),
+    newPhoto: vi.fn(),
   }
 ) {
   return render(
@@ -233,6 +247,7 @@ describe('Add Photo', () => {
         busy,
         unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
         openPicker: vi.fn(),
+        newPhoto: vi.fn(),
       });
       openMenu('File');
       expect(screen.getByTestId('header-file-add-photo-button')).toBeDisabled();
@@ -255,12 +270,113 @@ describe('Add Photo', () => {
       busy: false,
       unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
       openPicker: vi.fn(),
+      newPhoto: vi.fn(),
     });
     openMenu('File');
 
     const addPhoto = screen.getByTestId('header-file-add-photo-button');
     expect(addPhoto).toBeDisabled();
     expect(addPhoto).toHaveAttribute('title', SECOND_PHOTO_UNAVAILABLE_REASON);
+  });
+});
+
+describe('File > New and Open in the multi-photo editor (PEWORK-1774)', () => {
+  const multiPhoto = () => ({
+    enabled: true,
+    available: true,
+    busy: false,
+    unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+    openPicker: vi.fn(),
+    newPhoto: vi.fn(),
+  });
+
+  it.each([
+    ['New', 'header-file-new-button', 'newPhoto', NEW_CONFIRM_MESSAGE],
+    ['Open', 'header-file-open-button', 'openPicker', OPEN_CONFIRM_MESSAGE],
+  ] as const)('%s adds a tab beside an unsaved photo, asking nothing', async (_name, testId, command, question) => {
+    storeState.hasUnsavedChanges = true;
+    const secondPhoto = multiPhoto();
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(testId));
+    });
+
+    expect(secondPhoto[command]).toHaveBeenCalledOnce();
+    expect(screen.queryByText(question)).not.toBeInTheDocument();
+    expect(file.openNewImageDialog).not.toHaveBeenCalled();
+    expect(file.openLoadImageDialog).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['New', 'header-file-new-button'],
+    ['Open', 'header-file-open-button'],
+  ] as const)('%s leaves no empty tab behind an untitled canvas nothing was done to', async (_name, testId) => {
+    const { fileName } = storeState;
+    storeState.fileName = '';
+    storeState.hasUnsavedChanges = false;
+    try {
+      const secondPhoto = multiPhoto();
+      renderHeader(secondPhoto);
+      openMenu('File');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId(testId));
+      });
+
+      expect(secondPhoto.newPhoto).not.toHaveBeenCalled();
+      expect(secondPhoto.openPicker).not.toHaveBeenCalled();
+    } finally {
+      storeState.fileName = fileName;
+    }
+  });
+
+  it('New keeps a named photo that has no unsaved change', async () => {
+    storeState.hasUnsavedChanges = false;
+    const secondPhoto = multiPhoto();
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('header-file-new-button'));
+    });
+
+    expect(secondPhoto.newPhoto).toHaveBeenCalledTimes(1);
+  });
+
+  it('New keeps an untitled, saved canvas that has an edit not yet committed', async () => {
+    const { fileName } = storeState;
+    storeState.fileName = '';
+    storeState.hasUnsavedChanges = false;
+    storeState.previewLayers.current = { preview: {} };
+    try {
+      const secondPhoto = multiPhoto();
+      renderHeader(secondPhoto);
+      openMenu('File');
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('header-file-new-button'));
+      });
+
+      expect(secondPhoto.newPhoto).toHaveBeenCalledTimes(1);
+    } finally {
+      storeState.fileName = fileName;
+      storeState.previewLayers.current = {};
+    }
+  });
+
+  it.each([
+    ['New', 'header-file-new-button', NEW_CONFIRM_MESSAGE],
+    ['Open', 'header-file-open-button', OPEN_CONFIRM_MESSAGE],
+  ] as const)('%s still asks before replacing when tabs are not switched on', async (_name, testId, question) => {
+    storeState.hasUnsavedChanges = true;
+    const secondPhoto = { ...multiPhoto(), enabled: false, available: false };
+    renderHeader(secondPhoto);
+    openMenu('File');
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(testId));
+    });
+
+    expect(screen.getByText(question)).toBeInTheDocument();
+    expect(secondPhoto.newPhoto).not.toHaveBeenCalled();
+    expect(secondPhoto.openPicker).not.toHaveBeenCalled();
   });
 });
 
@@ -330,6 +446,8 @@ beforeEach(() => {
   importRevision.current = 0;
   custody.busy = false;
   custody.released = 0;
+  custody.retired = false;
+  custody.lane = null;
   invert.refusal = null;
   storeState.canvasRef = { current: null };
   storeState.currentArgs = { current: { toolName: 'draw' } as ToolArgs };
@@ -364,6 +482,13 @@ function itWithHeaderMenuRenderTimeout(name: string, run: () => void): void {
 }
 
 describe('DesktopHeader', () => {
+  it('uses the bundled Lightshopy logo with a stable accessible name and header footprint', () => {
+    renderHeader();
+
+    const logo = screen.getByRole('img', { name: 'Lightshopy logo' });
+    expect(logo).toHaveAttribute('src', expect.stringContaining('lightshopy-logo.svg'));
+    expect(logo).toHaveClass('h-8', 'w-16', 'shrink-0', 'object-contain');
+  });
   itWithHeaderMenuRenderTimeout('renders the File, Image, Select, Edit, View and Window menu buttons', () => {
     renderHeader();
 
@@ -1108,6 +1233,168 @@ describe('DesktopHeader', () => {
     expect(custody.released).toBe(0);
   });
 
+  describe('New takes the same open custody (PEWORK-1672)', () => {
+    const params = { color: '#ff0000', opacity: 0.5, size: { width: 640, height: 480 }, isBedrock: true };
+
+    it('takes it before it counts the request, and gives it back when the New dialog is cancelled', async () => {
+      file.openNewImageDialog.mockResolvedValue(null);
+      renderHeader();
+      const requests = documentRequestCount();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      await waitFor(() => expect(custody.released).toBe(1));
+      expect(documentRequestCount()).toBe(requests + 1);
+      expect(file.openNewImageDialog).toHaveBeenCalledTimes(1);
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+    });
+
+    it('is refused before it counts a request, asks a question or opens the dialog while another open holds the custody', async () => {
+      custody.busy = true;
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+      const requests = documentRequestCount();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      expect(documentRequestCount()).toBe(requests);
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(file.openNewImageDialog).not.toHaveBeenCalled();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      expect(custody.released).toBe(0);
+    });
+
+    it('gives the custody back when the discard question is declined', async () => {
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+
+      await openDiscardPrompt('header-file-new-button');
+      await declineDiscard();
+
+      expect(custody.released).toBe(1);
+      expect(file.openNewImageDialog).not.toHaveBeenCalled();
+    });
+
+    it('opens no dialog and creates nothing when the hold was retired while the discard question was open', async () => {
+      storeState.hasUnsavedChanges = true;
+      renderHeader();
+
+      await openDiscardPrompt('header-file-new-button');
+      custody.retired = true;
+      await acceptDiscard();
+
+      expect(file.openNewImageDialog).not.toHaveBeenCalled();
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      // Whatever it holds, a stale release is the lane's to ignore: the command still gives its own hold back, once.
+      expect(custody.released).toBe(1);
+    });
+
+    it('creates nothing when the hold was retired while the New dialog was open, though the consent still stands', async () => {
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+      await clickFileMenuItem('header-file-new-button');
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+
+      custody.retired = true;
+      await act(async () => finish(params));
+
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expect(custody.released).toBe(1);
+    });
+
+    it('creates nothing when the hold was retired while a renewed consent was asked', async () => {
+      storeState.hasUnsavedChanges = true;
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+      await clickFileMenuItem('header-file-new-button');
+      await acceptDiscard();
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+      // The document changed while the dialog was open: the consent is asked for again.
+      Object.assign(storeState, { documentRevision: 2 });
+      await act(async () => finish(params));
+      expect(await screen.findByTestId('confirm-dialog')).toBeInTheDocument();
+
+      custody.retired = true;
+      await acceptDiscard();
+
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      delete (storeState as Record<string, unknown>).documentRevision;
+    });
+
+    it('creates nothing when its lane was torn down and another command took the custody, and its release ends nothing of that one', async () => {
+      const lane = createOpenDecodeLane(
+        async () => {
+          throw new Error('nothing decodes in this test');
+        },
+        { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn() }
+      );
+      custody.lane = lane;
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+      await clickFileMenuItem('header-file-new-button');
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+
+      // The lane is retired and remounted, and another command is admitted while the New dialog is still up.
+      lane.unmount();
+      lane.mount();
+      const other = lane.reserve()!;
+      expect(other.isLive()).toBe(true);
+      await act(async () => finish(params));
+
+      expect(app.setBlankImage).not.toHaveBeenCalled();
+      // The New gave its own (stale) hold back in its `finally`, which is the lane's to ignore: the other command still holds.
+      expect(other.isLive()).toBe(true);
+      expect(lane.reserve()).toBeNull();
+      other.release();
+      expect(lane.reserve()).not.toBeNull();
+    });
+
+    it('holds it while the New dialog is open and gives it back only after the document is created', async () => {
+      let finish!: (value: typeof params) => void;
+      file.openNewImageDialog.mockReturnValue(
+        new Promise<typeof params>((resolve) => {
+          finish = resolve;
+        })
+      );
+      renderHeader();
+
+      await clickFileMenuItem('header-file-new-button');
+      await waitFor(() => expect(file.openNewImageDialog).toHaveBeenCalledTimes(1));
+      expect(custody.released).toBe(0);
+
+      await act(async () => finish(params));
+
+      await waitFor(() => expect(app.setBlankImage).toHaveBeenCalledExactlyOnceWith(params));
+      expect(custody.released).toBe(1);
+    });
+
+    it('gives it back when the New dialog throws', async () => {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      file.openNewImageDialog.mockRejectedValue(new Error('dialog failed'));
+      renderHeader();
+
+      await clickFileMenuItem('header-file-new-button');
+
+      await waitFor(() => expect(custody.released).toBe(1));
+    });
+  });
+
   it('gives the custody back when the discard question is declined', async () => {
     storeState.hasUnsavedChanges = true;
     renderHeader();
@@ -1268,6 +1555,24 @@ describe('DesktopHeader menu commands', () => {
     expect(imageSize.applyImageSize).toHaveBeenCalledExactlyOnceWith({ width: 400, height: 300 }, 'smooth');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByTestId('header-image-menu-button')).toHaveFocus();
+  });
+
+  it.each([
+    ['image-menu-image-size-button', 'Image Size'],
+    ['image-menu-canvas-size-button', 'Canvas Size'],
+  ])('opens no %s dialog while a file is being opened', (testId, dialog) => {
+    const held = Symbol('held open');
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
+    try {
+      renderHeader();
+      openMenu('Image');
+      fireEvent.click(screen.getByTestId(testId));
+      expect(screen.queryByRole('dialog', { name: dialog })).toBeNull();
+      expect(screen.queryByTestId('header-image-menu')).toBeNull();
+    } finally {
+      openPhysicalScope().release(held);
+    }
   });
 
   it('disables Image Size without a document, and says why it is unavailable with one', () => {
@@ -1615,6 +1920,8 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledExactlyOnceWith(upload, {
         startedAtRevision: 0,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       })
     );
     expect(screen.queryByTestId('header-file-open-button')).toBeNull();
@@ -1650,6 +1957,8 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
         startedAtRevision: 7,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       });
     });
 
@@ -1679,10 +1988,14 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenNthCalledWith(1, fast, {
         startedAtRevision: 3,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       });
       expect(app.setImageFromUpload).toHaveBeenNthCalledWith(2, slow, {
         startedAtRevision: 3,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       });
     });
 
@@ -1701,6 +2014,8 @@ describe('DesktopHeader File > Open', () => {
       expect(app.setImageFromUpload).toHaveBeenCalledWith(upload, {
         startedAtRevision: 5,
         approval: expect.any(Object),
+        callerIsLive: expect.any(Function),
+        runAsOwner: expect.any(Function),
       });
     });
   });
@@ -2038,5 +2353,148 @@ describe('DesktopHeader View menu edge cases', () => {
     fireEvent.mouseDown(document.body);
 
     expect(screen.queryByTestId('header-view-menu')).toBeNull();
+  });
+});
+
+// PEWORK-1769: the audit of the whole menu bar, kept as a test. With no image open, only the commands that need no document
+// stay enabled. A new menu command is therefore disabled without one, or is added to this list deliberately.
+describe('the menu bar with no image open (PEWORK-1769)', () => {
+  const HOSTS = ['File', 'Tools', 'Image', 'Select', 'Filter', 'Edit', 'View', 'Window', 'Help'] as const;
+  const NEEDS_NO_DOCUMENT = ['header-file-new-button', 'header-file-open-button', 'window-menu-reset-workspace-button'];
+
+  beforeEach(() => {
+    visibilityFlags.toolsMenu = true;
+    visibilityFlags.experimentalTools = true;
+  });
+  afterEach(() => {
+    visibilityFlags.toolsMenu = false;
+    visibilityFlags.experimentalTools = false;
+  });
+
+  const hostButton = (name: string) => screen.getByRole('button', { name, expanded: false });
+
+  /** Every command of every host, submenus expanded. A submenu opener is not a command, so it is expanded and left out. */
+  const collectCommands = () => {
+    const commands = new Map<string, boolean>();
+    for (const host of HOSTS) {
+      const opener = hostButton(host);
+      fireEvent.click(opener);
+      const menu = screen.getByTestId(`header-${host.toLowerCase()}-menu`);
+      const openers = within(menu)
+        .queryAllByRole('button')
+        .filter((button) => button.getAttribute('aria-haspopup') === 'true');
+      const read = () => {
+        for (const button of within(menu).queryAllByRole('button')) {
+          if (button.getAttribute('aria-haspopup') === 'true') continue;
+          // Keyed by test id, so a command without one is named here instead of being folded into the next.
+          const id = button.getAttribute('data-testid');
+          expect(id, button.textContent ?? '').not.toBeNull();
+          commands.set(id!, !(button as HTMLButtonElement).disabled);
+        }
+      };
+      read();
+      // One submenu is open at a time, so each is read while it is.
+      for (const submenu of openers) {
+        fireEvent.click(submenu);
+        read();
+      }
+      fireEvent.click(opener);
+    }
+    return commands;
+  };
+
+  const enabledOf = (commands: Map<string, boolean>) =>
+    [...commands].filter(([, enabled]) => enabled).map(([id]) => id);
+
+  it('disables every command that needs a document, in every menu and submenu', () => {
+    storeState.hasImage = false;
+    renderHeader();
+
+    const commands = collectCommands();
+
+    expect(enabledOf(commands).sort()).toEqual([...NEEDS_NO_DOCUMENT].sort());
+    // The walk reached the submenus and the flagged menu: without these the list above would pass on less than the whole bar.
+    expect([...commands.keys()]).toEqual(
+      expect.arrayContaining([
+        'header-file-save-button',
+        'tools-menu-draw-button',
+        'image-menu-adjustments-brightness-contrast-button',
+        'image-menu-adjustments-invert-button',
+        'filter-menu-gaussian-blur-button',
+        'edit-menu-free-transform-button',
+      ])
+    );
+  });
+
+  it('does nothing when a disabled command is clicked', () => {
+    storeState.hasImage = false;
+    renderHeader();
+
+    for (const [host, submenu, item] of [
+      ['File', null, 'header-file-save-button'],
+      ['Tools', null, 'tools-menu-draw-button'],
+      ['Image', 'image-menu-adjustments-button', 'image-menu-adjustments-brightness-contrast-button'],
+      ['Image', 'image-menu-adjustments-button', 'image-menu-adjustments-invert-button'],
+      ['Edit', null, 'edit-menu-free-transform-button'],
+    ] as const) {
+      const opener = hostButton(host);
+      fireEvent.click(opener);
+      if (submenu) fireEvent.click(screen.getByTestId(submenu));
+      fireEvent.click(screen.getByTestId(item));
+      fireEvent.click(opener);
+    }
+
+    expect(app.goToTool).not.toHaveBeenCalled();
+    expect(invertActiveLayer).not.toHaveBeenCalled();
+    expect(layers.commitDirtyTool).not.toHaveBeenCalled();
+    expect(file.openSaveImageDialog).not.toHaveBeenCalled();
+  });
+
+  it('follows the last document closing and the next one opening while a menu is up', () => {
+    const view = renderHeader();
+    openMenu('Edit');
+    const item = () => screen.getByTestId('edit-menu-free-transform-button');
+    const rerender = () =>
+      view.rerender(
+        <SecondPhotoOpenContext.Provider
+          value={{
+            enabled: false,
+            available: false,
+            busy: false,
+            unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON,
+            openPicker: vi.fn(),
+            newPhoto: vi.fn(),
+          }}
+        >
+          <UnsavedChangesProvider>
+            <DesktopHeader />
+          </UnsavedChangesProvider>
+        </SecondPhotoOpenContext.Provider>
+      );
+    expect(item()).not.toBeDisabled();
+
+    storeState.hasImage = false;
+    rerender();
+    expect(item()).toBeDisabled();
+
+    storeState.hasImage = true;
+    rerender();
+    expect(item()).not.toBeDisabled();
+  });
+
+  it('enables them again with an image', () => {
+    renderHeader();
+
+    const commands = collectCommands();
+
+    for (const id of [
+      'header-file-save-button',
+      'tools-menu-draw-button',
+      'image-menu-adjustments-brightness-contrast-button',
+      'image-menu-adjustments-invert-button',
+      'edit-menu-free-transform-button',
+      'view-menu-zoom-in-button',
+    ])
+      expect(commands.get(id), id).toBe(true);
   });
 });

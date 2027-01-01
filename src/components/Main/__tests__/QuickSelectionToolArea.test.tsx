@@ -6,6 +6,7 @@ import { rasterizeSelectionState } from '../../../tools/quickSelection.ts';
 import * as quickSelectionUtil from '../../../tools/quickSelection.ts';
 import { decodeRasterSelectionMask, isRasterSelectionPixelSelected } from '../../../util/selection-mask.ts';
 import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 
 /**
  * The base mask and stroke seeds use frame-local coordinates, so the active selection must
@@ -83,7 +84,13 @@ vi.mock('../../../hooks/useSelectionAnts.ts', async () => {
   const actual = await vi.importActual<typeof import('../../../hooks/useSelectionAnts.ts')>(
     '../../../hooks/useSelectionAnts.ts'
   );
-  return { ...actual, createSelectionRasterOutlineCanvas: createSelectionRasterOutlineMock };
+  // A test that presets an outline has it drawn; otherwise the real transient path runs.
+  const withTransientSelectionOutline: typeof actual.withTransientSelectionOutline = (mask, draw) => {
+    const preset = createSelectionRasterOutlineMock(mask);
+    if (preset) draw(preset);
+    else actual.withTransientSelectionOutline(mask, draw);
+  };
+  return { ...actual, withTransientSelectionOutline };
 });
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
@@ -285,6 +292,20 @@ describe('QuickSelectionToolArea', () => {
     expect(rasterizeSelectionState).toHaveBeenCalledWith(activeSelectionInFrame, IMAGE_SIZE, { x: 100, y: 40 });
   });
 
+  it('grows the stroke into the base mask it rasterized, without copying it', () => {
+    storeState.documentFrame = FRAME_WITH_ORIGIN;
+    storeState.activeSelectionId = 'active-selection';
+    storeState.selections = [activeSelectionInFrame];
+    const rasterized = new Uint8Array(IMAGE_SIZE.width * IMAGE_SIZE.height);
+    vi.mocked(rasterizeSelectionState).mockReturnValueOnce(rasterized);
+
+    const toolArea = renderQuickSelectionArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+
+    // The press selects the pixel under the pointer.
+    expect(rasterized[5 * IMAGE_SIZE.width + 5]).toBe(1);
+  });
+
   it('skips rasterizing the base mask when no selection is active', () => {
     const toolArea = renderQuickSelectionArea();
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
@@ -369,6 +390,18 @@ describe('QuickSelectionToolArea', () => {
     const toolArea = renderQuickSelectionArea();
 
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+
+    expect(pointerState.activePointerId).toBeNull();
+    expect(getContextSpy).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('does not capture the pointer or read a canvas still painted with another document', () => {
+    markPaintedDocument(sourceCanvas, 'another-document');
+    const toolArea = renderQuickSelectionArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    forgetPaintedDocument(sourceCanvas);
 
     expect(pointerState.activePointerId).toBeNull();
     expect(getContextSpy).not.toHaveBeenCalled();

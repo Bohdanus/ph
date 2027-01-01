@@ -22,6 +22,7 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { getTextLayerByPoint, textLayerEditRefusal, textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
+import { useRectDragClaim } from '../../hooks/useRectDragClaim.ts';
 import type { Ctx2D, RectXY, RectXYSorted } from '../../contexts/general-types.ts';
 
 type TextToolAreaProps = {
@@ -128,6 +129,9 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
   const pressRef = useRef<{ x: number; y: number } | null>(null);
   const releaseRef = useRef<{ x: number; y: number } | null>(null);
 
+  // A press is claimed before `useRect` sees it, so a command that holds the page refuses it and a drag in flight refuses a command.
+  const rectClaim = useRectDragClaim('text-box');
+
   const { rectHandles, pointerHandlers, pointerState } = useRect({
     imageSize: totalSize,
     initialRect: args.rect,
@@ -162,6 +166,8 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     },
     onRepaint: redrawDraftChrome,
     onChangeEnd: (rect: RectXYSorted) => {
+      // First: the implicit commit below refuses while a gesture is open, and this drag's own claim is no reason to refuse it.
+      rectClaim.release();
       // Whether this press PLACED a box or merely acted on one that was already there. A press that
       // began inside an existing draft, or on one of its handles, is a move or a resize — and it must
       // not change what kind of box the draft is. Only `useRect` can answer it, because only
@@ -223,7 +229,8 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
         flushSync(() => {
           committed = commitDirtyTool() !== null;
         });
-        if (!committed) return;
+        // The open draft stays, so its box must too (PEWORK-1878).
+        if (!committed) return false;
       }
 
       // Adobe's placeholder, born with the box rather than typed into it: "A layer is created
@@ -268,7 +275,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       const widthable = kind === 'paragraph' && placed.x2 - placed.x1 < 1 ? { ...placed, x2: placed.x1 + 1 } : placed;
 
       const newRect = calculateNewRect({ ...seeded, rect: widthable, kind }, toolOverlayRef, totalSize);
-      if (!newRect) return;
+      if (!newRect) return false;
 
       const documentBacked = !placing && (isDocumentBacked || Boolean(editingLayerId));
       const nextArgs = { ...seeded, rect: newRect, kind };
@@ -308,7 +315,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       return getTextLayerByPoint(layers, documentPoint, args.rect ? args.editingLayerId : undefined);
     };
 
-    return {
+    const handlers = {
       onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
         pressRef.current = { x: event.clientX, y: event.clientY };
         if (event.button === 0) {
@@ -336,7 +343,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
             // browser's default focus/selection from that same mouse or touch press; the one-shot
             // focus request below places the caret after the overlay mounts.
             event.preventDefault();
-            setActiveLayer(target.layerId);
+            if (setActiveLayer(target.layerId) === false) return;
             beginTextLayerEdit(target.layerId);
             setToolArgs(target.args, {
               persistSettings: false,
@@ -365,6 +372,18 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
         pointerHandlers.onPointerUp(event);
       },
     };
+    const isPressed = () => isMouseDownRef.current;
+    const cancelled = (event: React.PointerEvent<HTMLDivElement>) =>
+      rectClaim.settle(event, pointerHandlers.onPointerCancel, isPressed);
+    return {
+      ...handlers,
+      onPointerDown: (event: React.PointerEvent<HTMLDivElement>) =>
+        void rectClaim.press(event, handlers.onPointerDown, isPressed),
+      onPointerUp: (event: React.PointerEvent<HTMLDivElement>) =>
+        void rectClaim.settle(event, handlers.onPointerUp, isPressed),
+      onPointerCancel: cancelled,
+      onLostPointerCapture: cancelled,
+    };
   }, [
     activeLayerId,
     args.editingLayerId,
@@ -380,6 +399,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     isMouseDownRef,
     layers,
     pointerHandlers,
+    rectClaim,
     requestTextEditFocus,
     setActiveLayer,
     setToolArgs,
@@ -455,5 +475,15 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     smallCapsDraftRetryCallbackRef.current = redrawDraftChrome;
   });
 
-  return <div className={`${className} cursor-text`} data-rotation={args.angle ?? 0} {...trackedPointerHandlers} />;
+  return (
+    <div
+      className={`${className} cursor-text`}
+      data-rotation={args.angle ?? 0}
+      {...trackedPointerHandlers}
+      // A drag here is a gesture of the tool. The browser's own drag of a selection left on the page (a press refused while a
+      // command held the editor leaves one) would cancel the pointer and the box would not move, as it did on Linux and
+      // Windows (PEWORK-2096). The Crop surface does the same.
+      onDragStart={(event) => event.preventDefault()}
+    />
+  );
 };

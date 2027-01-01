@@ -1,3 +1,6 @@
+import { useState } from 'react';
+import { WorkspaceProviderWithAuthority } from './contexts/WorkspaceContext.tsx';
+import { createEditorAuthority } from './contexts/editor-authority.ts';
 // Reviewer proposal for PEWORK-628 (commits f0615d482, 8f41f34d8, 6b9798da2). Goes at src/App.workspace-wiring.test.tsx. Passes at HEAD.
 // Why: with App.tsx reverted to its parent of f0615d482 (no WorkspaceProvider, no workspace-fed unload guard, no carousel) ALL
 // 392 tests of the batch still pass: nothing proves the three production wirings. Kills mutants M66 (the unload guard is mounted
@@ -67,6 +70,10 @@ vi.mock('./contexts/ThemeContext', () => ({
 }));
 vi.mock('./contexts/StoreContext.tsx', () => ({
   StoreProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  WorkspaceProvider: ({ children }: { children: React.ReactNode }) => {
+    const [authority] = useState(createEditorAuthority);
+    return <WorkspaceProviderWithAuthority authority={authority}>{children}</WorkspaceProviderWithAuthority>;
+  },
   useStore: () => useStoreMock(),
 }));
 vi.mock('./contexts/useCurrentTool.tsx', () => ({
@@ -75,6 +82,8 @@ vi.mock('./contexts/useCurrentTool.tsx', () => ({
 }));
 vi.mock('./contexts/useFile.tsx', () => ({
   FileProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+  // No file context in this tree: Add Photo holds no Open custody here.
+  useOptionalFile: () => undefined,
 }));
 vi.mock('./hooks/useKeyboardEvents.tsx', () => ({
   KeyboardEventsProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,

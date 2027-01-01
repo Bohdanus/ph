@@ -39,9 +39,11 @@ type StoreWithDispatch = MockStoreState & {
   isWorkspaceShell: () => boolean;
 };
 
-const { storeRef, uuidMock } = vi.hoisted(() => ({
+const { storeRef, uuidMock, wasDocumentEditAcceptedMock } = vi.hoisted(() => ({
   storeRef: { current: null as unknown },
   uuidMock: vi.fn((): string => 'history-id'),
+  // This dispatch-only fixture does not install authoritative Store state or issue receipts.
+  wasDocumentEditAcceptedMock: vi.fn((_action: object) => false),
 }));
 
 const currentToolState = vi.hoisted(() => ({ toolArgs: { toolName: 'move' }, setToolArgs: vi.fn() }));
@@ -50,6 +52,7 @@ vi.mock('uuid', () => ({ v4: uuidMock }));
 
 vi.mock('@/contexts/StoreContext.tsx', () => ({
   useStore: () => [storeRef.current as StoreWithDispatch, (storeRef.current as StoreWithDispatch).dispatch],
+  wasDocumentEditAccepted: wasDocumentEditAcceptedMock,
 }));
 
 vi.mock('@/contexts/useCurrentTool.tsx', () => ({
@@ -435,8 +438,8 @@ describe('LayersTab actions reaching the store', () => {
     expect(screen.getByRole('button', { name: 'New Layer' })).toBeDisabled();
   });
 
-  it('creates a new layer above the selected layer from the action bar', () => {
-    seedStore({
+  it('dispatches the new layer above the selected layer from the action bar', () => {
+    const state = seedStore({
       hasImage: true,
       documentFrame: { x: 10, y: 12, width: 40.5, height: 30.25 },
       totalSize: { width: 41, height: 31 },
@@ -459,6 +462,11 @@ describe('LayersTab actions reaching the store', () => {
     expect(updates.layers['history-id']?.order).toBeLessThan(2);
     expect(updates.layers['history-id']?.pos).toEqual({ x: 10, y: 12, width: 41, height: 31 });
     expect(updates.activeLayerId).toBe('history-id');
+    // The test observes the request, not Store acceptance: no receipt or state is invented.
+    expect(wasDocumentEditAcceptedMock).toHaveBeenCalledTimes(1);
+    expect(wasDocumentEditAcceptedMock.mock.calls[0][0]).toBe(action);
+    expect(state.layers).not.toHaveProperty('history-id');
+    expect(state.activeLayerId).toBe('layer-2');
   });
 
   it('deletes a dragged layer when dropped on the action bar trash control', () => {

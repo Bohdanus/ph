@@ -8,6 +8,7 @@
  */
 import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { Download } from '@playwright/test';
 import sharp from 'sharp';
 import { expect, test, type Page, type TestInfo } from './fixtures/extended-test';
 import {
@@ -19,18 +20,55 @@ import {
 } from './export/helpers';
 import { documentToCanvasOffset, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
-import { getRedoButton, getUndoButton } from './helpers/history-helpers';
+import { getRedoButton, getUndoButton, oldestOf } from './helpers/history-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
+import { standInSecondPhotoAdmission } from './helpers/second-photo-admission-stand-in';
 
+// This route supplies B's incoming charge only. Production A+B accounting
+// and decoder qualification belong to the real-admission journeys.
 const ADMISSION = `
 import { admitPngOpen } from '/src/engine/memory/open-admission.ts';
-import { getWorkspaceLedger } from '/src/contexts/open-admission-gate.ts';
+import { getWorkspaceLedger, openRefusalMessage } from '/src/contexts/open-admission-gate.ts';
+import { PNG_HEADER_BYTES } from '/src/engine/memory/png-open-preflight.ts';
 export const hasSecondPhotoOpenAdmission = () => getWorkspaceLedger() !== null;
 export const isSecondPhotoOpenFeatureEnabled = () => true;
-export async function reserveSecondPhotoOpen(file) {
+// This spec drives Add Photo only; File > New beside a photo has its own journeys in two-photo-real-journeys.
+export function reserveBlankPhoto() {
+  return { ok: false, reason: 'unqualified', message: 'This stand-in admits no new blank image.' };
+}
+export const newPhotoSubmitRefusal = () => 'This stand-in admits no new blank image.';
+
+export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   await globalThis.heldAdd;
-  const header = new Uint8Array(await file.slice(0, 33).arrayBuffer());
-  return { ...admitPngOpen(header, getWorkspaceLedger(), { peakExtraBytes: 0 }), isCurrent: () => true };
+  const ledger = getWorkspaceLedger();
+  if (!ledger || !outgoingPhoto) {
+    return { ok: false, reason: 'unqualified', message: 'The test requires a ledger and an outgoing photo.' };
+  }
+  const header = new Uint8Array(await file.slice(0, PNG_HEADER_BYTES).arrayBuffer());
+  const result = admitPngOpen(header, ledger, { peakExtraBytes: 0 });
+  if (!result.ok) return { ...result, message: openRefusalMessage(result, file.name) };
+
+  let state = 'open';
+  return {
+    ...result,
+    isCurrent: () => getWorkspaceLedger() === ledger,
+    outgoing: {
+      bytes: { photo: 0, workspace: 0 },
+      commit(secondDocumentId) {
+        if (state !== 'open' || result.pending.state !== 'materialized' ||
+            secondDocumentId === outgoingPhoto.documentId) return false;
+        state = 'committed';
+        return true;
+      },
+      drain: () => ({ ok: true }),
+      rollback() {
+        if (state !== 'open' || result.pending.state === 'pending' ||
+            result.pending.state === 'cancelled') return false;
+        state = 'rolled-back';
+        return true;
+      },
+    },
+  };
 }
 `;
 const SIZE = { width: 64, height: 48 } as const;
@@ -63,6 +101,13 @@ function photoPixels(photo: Photo): number[] {
 const PIXELS_A = photoPixels(A);
 const PIXELS_B = photoPixels(B);
 const inverse = (pixels: readonly number[]) => pixels.map((value, index) => (index % 4 === 3 ? value : 255 - value));
+/** Each row read from the right. */
+const mirrored = (pixels: readonly number[]) =>
+  pixels.map((_, index) => {
+    const pixel = Math.floor(index / 4);
+    const x = pixel % SIZE.width;
+    return pixels[(pixel - x + SIZE.width - 1 - x) * 4 + (index % 4)]!;
+  });
 
 async function writePhoto(testInfo: TestInfo, folder: string, pixels: readonly number[]): Promise<string> {
   const filePath = testInfo.outputPath(folder, 'photo.png');
@@ -131,6 +176,17 @@ async function chooseFile(page: Page, item: string, filePath: string): Promise<v
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId(item).click();
   await (await chooser).setFiles(filePath);
+}
+
+/** Drops a PNG on the workspace, the route that still replaces the photo on screen. */
+async function dropFile(page: Page, filePath: string): Promise<void> {
+  const file = { bytes: Array.from(await readFile(filePath)), name: path.basename(filePath) };
+  const dataTransfer = await page.evaluateHandle(({ bytes, name }) => {
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([new Uint8Array(bytes)], name, { type: 'image/png' }));
+    return transfer;
+  }, file);
+  await getWorkspaceCanvas(page).dispatchEvent('drop', { dataTransfer });
 }
 
 async function openA(page: Page, testInfo: TestInfo): Promise<void> {
@@ -208,9 +264,7 @@ async function pan(page: Page, x: number, y: number): Promise<void> {
 test.describe('editing two photos', () => {
   test.describe.configure({ timeout: INTEGRATION_TEST_TIMEOUT_MS });
   test.beforeEach(async ({ page }) => {
-    await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
-      route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
-    );
+    await standInSecondPhotoAdmission(page, ADMISSION);
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
     await page.evaluate(async (bytes) => {
@@ -666,13 +720,30 @@ test.describe('editing two photos', () => {
     await expect(getUndoButton(page)).toBeDisabled();
   });
 
-  test('File > Open replaces only the photo on screen and asks about that one', async ({ page }, testInfo) => {
+  // This spec's stand-in admits any number of photos; the real memory count refuses a third (PEWORK-1774).
+  test('File > Open adds a tab, asks nothing and leaves both open photos as they were', async ({ page }, testInfo) => {
+    await openA(page, testInfo);
+    const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await addB(page, testInfo);
+    const third = inverse(PIXELS_B);
+    await chooseFile(page, 'header-file-open-button', await writePhoto(testInfo, 'c', third));
+    await expectCanvas(page, third, 'the opened photo');
+    await expect(page.getByRole('tab')).toHaveCount(3);
+    await expect(getUndoButton(page)).toBeDisabled();
+    await show(page, 0, a1, 'A');
+    await getUndoButton(page).click();
+    await expectCanvas(page, PIXELS_A, 'A undone');
+    await show(page, 1, PIXELS_B, 'B is still open');
+    await show(page, 2, third, 'the opened photo again');
+  });
+
+  test('a dropped file replaces only the photo on screen and asks about that one', async ({ page }, testInfo) => {
     await openA(page, testInfo);
     const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
     await addB(page, testInfo);
     const third = inverse(PIXELS_B);
     // B is untouched, so nothing is asked although the hidden A has changes.
-    await chooseFile(page, 'header-file-open-button', await writePhoto(testInfo, 'c', third));
+    await dropFile(page, await writePhoto(testInfo, 'c', third));
     await expectCanvas(page, third, 'the opened photo');
     await expect(page.getByRole('tab')).toHaveCount(2);
     await expect(getUndoButton(page)).toBeDisabled();
@@ -708,7 +779,7 @@ test.describe('editing two photos', () => {
     await page.keyboard.press('ControlOrMeta+z');
     await expectCanvas(page, PIXELS_A, 'the shortcut undoes A');
     await show(page, 1, b1, 'B keeps its stroke');
-    await page.getByTitle('Click to go back to this state').last().click();
+    await oldestOf(page.getByTitle('Click to go back to this state')).click();
     await expectCanvas(page, PIXELS_B, 'the first state of B');
     await show(page, 0, PIXELS_A, 'A');
     await page.keyboard.press('ControlOrMeta+Shift+z');
@@ -823,42 +894,201 @@ test.describe('editing two photos', () => {
     });
   }
 
-  test('a save still being written when the other photo is chosen writes its own photo', async ({ page }, testInfo) => {
+  test('Save keeps A selected until its PNG encoder settles, then B can be chosen', async ({ page }, testInfo) => {
+    const settled = () =>
+      expect
+        .poll(() =>
+          page.evaluate(async () => {
+            const { pageView } = await import(
+              new URL('/src/contexts/open-physical-scope.ts', window.location.origin).href
+            );
+            const scope = pageView();
+            return (
+              !scope.holdsPage() &&
+              !scope.hasHold() &&
+              !scope.topologyHeld() &&
+              !scope.heavyHeld() &&
+              !scope.hasUnsettledMemory()
+            );
+          })
+        )
+        .toBe(true);
     await openA(page, testInfo);
     const a1 = await stroke(page, '#ff0000', 8, PIXELS_A);
+    await settled();
     await addB(page, testInfo);
     const b1 = await stroke(page, '#00ffff', 30, PIXELS_B);
+    await settled();
     await show(page, 0, a1, 'A');
+    await settled();
+    const aId = await tab(page, 0).getAttribute('data-photo-id');
+    const bId = await tab(page, 1).getAttribute('data-photo-id');
+    if (!aId || !bId || aId === bId) throw new Error('Expected two distinct photo sessions');
+    const photoTabs = page.getByTestId('photo-carousel-item').getByRole('tab', { includeHidden: true });
+    const photoTab = (id: string) => photoTabs.and(page.locator(`[data-photo-id=${JSON.stringify(id)}]`));
+    const aTab = photoTab(aId);
+    const bTab = photoTab(bId);
+    await expect(aTab).toHaveAttribute('title', 'photo.png (1)');
+    await expect(bTab).toHaveAttribute('title', 'photo.png (2)');
     await openSaveDialog(page);
     await fillSaveDialog(page, 'held-a', PNG_EXPORT.label);
-    const downloading = page.waitForEvent('download');
-    await page.evaluate(() => {
-      // The Save's encoder waits until B is on screen. Only the PNG one: the row of photos encodes WebP thumbnails
-      // on its own schedule, and holding one of those would switch photos before the Save had started.
-      const encode = HTMLCanvasElement.prototype.toBlob;
-      HTMLCanvasElement.prototype.toBlob = function (callback, type, quality) {
+    const gate = await page.evaluateHandle(() => {
+      const prototype = HTMLCanvasElement.prototype;
+      const encode = prototype.toBlob;
+      let started = 0;
+      let encoded = 0;
+      let delivered = 0;
+      let released = false;
+      let pending: (() => void) | undefined;
+      const restore = () => {
+        if (prototype.toBlob === intercept) prototype.toBlob = encode;
+      };
+      function intercept(this: HTMLCanvasElement, callback: BlobCallback, type?: string, quality?: number) {
+        // The carousel's WebP thumbnail can encode on its own schedule.
         if (type !== 'image/png') return encode.call(this, callback, type, quality);
-        HTMLCanvasElement.prototype.toBlob = encode;
-        document.body.dataset.heldSaves = String(Number(document.body.dataset.heldSaves ?? 0) + 1);
-        (document.querySelectorAll('[role=tab]')[1] as HTMLElement).click();
-        setTimeout(() => encode.call(this, callback, type, quality), 500);
+        restore();
+        started += 1;
+        encode.call(
+          this,
+          (blob) => {
+            encoded += 1;
+            const deliver = () => {
+              delivered += 1;
+              callback(blob);
+            };
+            if (released) deliver();
+            else pending = deliver;
+          },
+          type,
+          quality
+        );
+      }
+      prototype.toBlob = intercept;
+      return {
+        counts: () => ({ started, encoded, delivered }),
+        release() {
+          restore();
+          if (released) return;
+          released = true;
+          const deliver = pending;
+          pending = undefined;
+          deliver?.();
+        },
       };
     });
-    await page.getByTestId('save-dialog-submit-button').click();
-    await expect(tab(page, 1)).toHaveAttribute('aria-selected', 'true');
-    const saved = testInfo.outputPath('held-a.png');
-    const download = await downloading;
-    expect(download.suggestedFilename()).toBe('held-a.png');
-    await expect(page.locator('body'), 'the Save was the encode that was held').toHaveAttribute('data-held-saves', '1');
-    await download.saveAs(saved);
-    const raw = await sharp(await readFile(saved))
-      .ensureAlpha()
-      .raw()
-      .toBuffer();
-    expect(raw.equals(Buffer.from(a1))).toBe(true);
-    await expectCanvas(page, b1, 'B');
-    await expect(tab(page, 1).getByTestId('photo-carousel-dirty')).toHaveCount(1);
-    await expect(tab(page, 1)).not.toContainText('held-a');
+    const downloads: Download[] = [];
+    const onDownload = (download: Download) => downloads.push(download);
+    page.on('download', onDownload);
+    let primaryFailure: unknown;
+    let hasPrimaryFailure = false;
+    let cleanupFailure: unknown;
+    let hasCleanupFailure = false;
+    try {
+      const counts = () => gate.evaluate((held) => held.counts());
+      await page.getByTestId('save-dialog-submit-button').click();
+      await expect.poll(counts).toEqual({ started: 1, encoded: 1, delivered: 0 });
+      await expect(page.getByText('Could not switch photos. Finish the current edit and try again.')).toHaveCount(0);
+      // The modal covers the tabs. Invoke the tab's actual click handler
+      // while the application still awaits the real PNG callback.
+      await bTab.evaluate((element) => (element as HTMLElement).click());
+      await expect(page.getByRole('alert', { includeHidden: true })).toContainText(
+        'Could not switch photos. Finish the current edit'
+      );
+      await expect(photoTabs).toHaveCount(2);
+      await expect(aTab).toHaveAttribute('aria-selected', 'true');
+      await expect(bTab).toHaveAttribute('aria-selected', 'false');
+      await expectCanvas(page, a1, 'A stays visible until Save settles');
+      await expect(bTab.getByTestId('photo-carousel-dirty')).toHaveCount(1);
+      await expect(bTab).toHaveAttribute('title', 'photo.png (2)');
+      expect(downloads).toHaveLength(0);
+
+      await gate.evaluate((held) => held.release());
+      await expect.poll(() => downloads.length).toBe(1);
+      expect(await counts()).toEqual({ started: 1, encoded: 1, delivered: 1 });
+      const download = downloads[0]!;
+      expect(download.suggestedFilename()).toBe('held-a.png');
+      const saved = testInfo.outputPath('held-a.png');
+      await download.saveAs(saved);
+      const { data, info } = await sharp(await readFile(saved))
+        .ensureAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true });
+      expect(info).toMatchObject({ ...SIZE, channels: 4 });
+      expect(data.equals(Buffer.from(a1))).toBe(true);
+
+      await expect(page.getByTestId('save-dialog')).toHaveCount(0);
+      await expect(photoTabs).toHaveCount(2);
+      await expect(aTab).toHaveAttribute('title', 'held-a');
+      await expect(aTab.getByTestId('photo-carousel-dirty')).toHaveCount(0);
+      // Saving A removes the duplicate filename. The same B no longer needs an ordinal.
+      await expect(bTab).toHaveAttribute('title', 'photo.png');
+      await settled();
+      await expect(aTab).toHaveAttribute('aria-selected', 'true');
+      await expect(bTab).toHaveAttribute('aria-selected', 'false');
+      await bTab.click();
+      await expect(bTab).toHaveAttribute('aria-selected', 'true');
+      await expectCanvas(page, b1, 'a fresh switch shows B with its own stroke');
+      await expect(bTab.getByTestId('photo-carousel-dirty')).toHaveCount(1);
+      await expect(bTab).toHaveAttribute('title', 'photo.png');
+      await settled();
+      await getUndoButton(page).click();
+      await expectCanvas(page, PIXELS_B, 'Undo on B removes only the B stroke');
+      await settled();
+      await getRedoButton(page).click();
+      await expectCanvas(page, b1, 'Redo restores the B stroke');
+      await settled();
+      await aTab.click();
+      await expect(aTab).toHaveAttribute('aria-selected', 'true');
+      await expectCanvas(page, a1, 'A is still the accepted saved photo');
+      await expect(aTab.getByTestId('photo-carousel-dirty')).toHaveCount(0);
+      expect(downloads).toHaveLength(1);
+    } catch (error) {
+      primaryFailure = error;
+      hasPrimaryFailure = true;
+    } finally {
+      page.off('download', onDownload);
+      try {
+        if (!page.isClosed()) {
+          const started = await gate.evaluate((held) => {
+            held.release();
+            return held.counts().started;
+          });
+          if (started) {
+            await expect.poll(() => gate.evaluate((held) => held.counts().delivered), { timeout: 5000 }).toBe(1);
+            await settled();
+          }
+        }
+      } catch (error) {
+        cleanupFailure = error;
+        hasCleanupFailure = true;
+      }
+      try {
+        await gate.dispose();
+      } catch (error) {
+        if (!hasCleanupFailure) cleanupFailure = error;
+        hasCleanupFailure = true;
+      }
+    }
+    if (hasPrimaryFailure) {
+      if (hasCleanupFailure) console.error('Save cleanup did not settle after the test failed', cleanupFailure);
+      throw primaryFailure;
+    }
+    if (hasCleanupFailure) throw cleanupFailure;
+  });
+
+  test('a Mirror used on one photo is not carried to the next one', async ({ page }, testInfo) => {
+    const mirror = () => page.getByRole('button', { name: 'Mirror Horizontal', exact: true }).click();
+    await openA(page, testInfo);
+    await addB(page, testInfo);
+    await show(page, 0, PIXELS_A, 'A');
+    await page.getByTestId('header-edit-menu-button').click();
+    await page.getByTestId('edit-menu-free-transform-button').click();
+    await mirror();
+    await expectCanvas(page, mirrored(PIXELS_A), 'A is mirrored');
+
+    await show(page, 1, PIXELS_B, 'B is as its file');
+    await mirror();
+    await expectCanvas(page, mirrored(PIXELS_B), 'B is mirrored, and nothing more');
   });
 
   test('Free Transform and an eye pressed on one photo change nothing on the next', async ({ page }, testInfo) => {

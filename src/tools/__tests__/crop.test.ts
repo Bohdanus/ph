@@ -3,18 +3,7 @@ import { crop } from '../crop.ts';
 import type { ProcessorToolParams } from '../toolProcessors.ts';
 import type { BitmapSource, RectXYSorted, Size } from '../../contexts/general-types.ts';
 
-/**
- * A recording OffscreenCanvas that captures how the crop processor uses it.
- *
- * The crop processor (`src/tools/crop.ts`) does three observable things:
- * 1. Allocates `new OffscreenCanvas(size.width, size.height)` at the DOCUMENT size.
- * 2. Reads `trimRect(rect, size)` and then RESIZES the canvas to the cropped
- *    dimensions by assigning `canvas.width` / `canvas.height`.
- * 3. Calls `ctx.drawImage(bitmap, x, y, width, height, 0, 0, width, height)`
- *    to copy the source region into the zero-origin destination.
- *
- * This class records all three so every step can be asserted.
- */
+/** Records the initial output geometry separately from its final size and draw calls. */
 class RecordingOffscreenCanvas {
   static instances: RecordingOffscreenCanvas[] = [];
 
@@ -104,14 +93,13 @@ afterEach(() => {
 });
 
 describe('crop processor', () => {
-  it('allocates the offscreen canvas at the document size, then resizes to the crop', () => {
+  it('allocates the offscreen canvas directly at the trimmed crop size', () => {
     const rect = { x1: 100, y1: 50, x2: 400, y2: 300 };
 
     const canvas = runCrop(rect);
 
-    expect(canvas.constructedWidth).toBe(800);
-    expect(canvas.constructedHeight).toBe(600);
-    // trimRect clamps to 100,50,300,250 — the canvas is resized to the crop.
+    expect(canvas.constructedWidth).toBe(300);
+    expect(canvas.constructedHeight).toBe(250);
     expect(canvas.width).toBe(300);
     expect(canvas.height).toBe(250);
   });
@@ -260,6 +248,34 @@ describe('crop processor', () => {
 
     expect(result[0]).toBe(BITMAP);
     expect(result[1]).toBeUndefined();
+    expect(RecordingOffscreenCanvas.instances).toHaveLength(1);
+    expect(RecordingOffscreenCanvas.instances[0]).toMatchObject({ width: 0, height: 0 });
+  });
+
+  it.each(['context', 'draw'] as const)('retires the private crop output after a %s fault', (stage) => {
+    const fault = new Error(`Crop ${stage} fault`);
+    class FaultingCanvas extends RecordingOffscreenCanvas {
+      override getContext() {
+        if (stage === 'context') throw fault;
+        const context = super.getContext();
+        context.drawImage.mockImplementation(() => {
+          throw fault;
+        });
+        return context;
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', FaultingCanvas as unknown as typeof OffscreenCanvas);
+    const bitmap = makeBitmap(800, 600);
+    let thrown: unknown;
+    try {
+      runCrop({ x1: 100, y1: 50, x2: 400, y2: 300 }, { bitmap });
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBe(fault);
+    expect(RecordingOffscreenCanvas.instances).toHaveLength(1);
+    expect(RecordingOffscreenCanvas.instances[0]).toMatchObject({ width: 0, height: 0 });
+    expect(bitmap).toMatchObject(DOCUMENT_SIZE);
   });
 
   /*

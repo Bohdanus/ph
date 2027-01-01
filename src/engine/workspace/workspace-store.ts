@@ -37,9 +37,10 @@ import {
 } from './session-registry.ts';
 import { createSessionSwitcher, type SwitchOutcome } from './session-switch.ts';
 
-export type WorkspaceStoreOptions<T, P> = Readonly<{
-  prepare: (target: SessionRecord<T>, signal: AbortSignal) => Promise<P>;
+export type WorkspaceStoreOptions<T, P, C = undefined> = Readonly<{
+  prepare: (target: SessionRecord<T>, signal: AbortSignal, context?: C) => Promise<P>;
   publish: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => void;
+  preparePublication?: (prepared: P, target: SessionRecord<T>, outgoing: SessionRecord<T>) => P;
   /** `publish` for a switch from a workspace with nothing active (see `parkActive`). Without it such a switch is refused. */
   publishFromEmpty?: (prepared: P, target: SessionRecord<T>) => void;
   /** Releases a preparation the switcher will not publish (superseded, stale, or publish failed). */
@@ -54,7 +55,7 @@ const reportAsync = (error: unknown) => {
   });
 };
 
-export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>) {
+export function createWorkspaceStore<T, P, C = undefined>(options: WorkspaceStoreOptions<T, P, C>) {
   let registry: SessionRegistry<T> = createSessionRegistry<T>();
   const listeners = new Set<() => void>();
   /** Depth of the running `commit`; while above zero, writes are silent. */
@@ -116,11 +117,12 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     if (failed) throw failure;
   };
 
-  const switcher = createSessionSwitcher<T, P>({
+  const switcher = createSessionSwitcher<T, P, C>({
     getRegistry: () => registry,
     setRegistry,
     prepare: options.prepare,
     publish: options.publish,
+    preparePublication: options.preparePublication,
     publishFromEmpty: options.publishFromEmpty,
     discard: options.discard,
     commit,
@@ -178,7 +180,7 @@ export function createWorkspaceStore<T, P>(options: WorkspaceStoreOptions<T, P>)
     },
     update: (target: unknown, patch: Parameters<typeof updateSessionData<T>>[2]) =>
       apply(updateSessionData(registry, target, patch)),
-    switchTo: (target: unknown): Promise<SwitchOutcome> => switcher.switchTo(target),
+    switchTo: (target: unknown, context?: C): Promise<SwitchOutcome> => switcher.switchTo(target, context),
     /** Invalidate and abort preparation before the workspace owner is torn down. */
     cancelPendingSwitch: (): void => switcher.cancelPending(),
     /**

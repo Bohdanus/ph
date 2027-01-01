@@ -21,7 +21,13 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { BATCH_FILE, BATCH_MAX_AGE_MS } from '../lib/publication-batch.mjs';
+import {
+  BATCH_FILE,
+  BATCH_MAX_AGE_MS,
+  CI_PRECONDITION_VERSION,
+  NON_CANCELLING_CI_WORKFLOW_BLOB,
+  NON_CANCELLING_WORKFLOWS_TREE,
+} from '../lib/publication-batch.mjs';
 import { pinnedGit } from '../lib/pinned-git-transport.mjs';
 import { createPublicationGuard, OUTCOME } from '../lib/publication-guard.mjs';
 import { publishMain as publishMainOnHostDisk } from '../publish-main.mjs';
@@ -99,7 +105,7 @@ function copyPublicationScripts(work) {
     copyModule(entry);
 }
 
-function createFixture() {
+function createFixture({ workflow = null } = {}) {
   const root = realpathSync.native(mkdtempSync(path.join(tmpdir(), 'ph-publish-pair-')));
   roots.push(root);
   const state = path.join(root, 'state');
@@ -125,6 +131,25 @@ function createFixture() {
   for (const bare of [origin, mirror]) git(root, 'init', '-q', '--bare', '-b', 'main', bare);
   git(root, 'init', '-q', '-b', 'main', work);
   copyPublicationScripts(work);
+  if (workflow !== null) {
+    const workflowPath = path.join(work, '.github', 'workflows');
+    mkdirSync(workflowPath, { recursive: true });
+    if (workflow === 'approved') {
+      const fixturePath = path.join(REPOSITORY, 'scripts', '__tests__', 'fixtures', 'non-cancelling-workflows');
+      for (const name of [
+        'capture-linux-baselines.yml.snapshot',
+        'capture-platform-export-baselines.yml.snapshot',
+        'ci-failure-analysis.yml.snapshot',
+        'ci.yml.snapshot',
+        'focused-e2e.yml.snapshot',
+        'king-db-guards.yml.snapshot',
+      ]) {
+        cpSync(path.join(fixturePath, name), path.join(workflowPath, name.replace(/\.snapshot$/, '')));
+      }
+    } else {
+      writeFileSync(path.join(workflowPath, 'ci.yml'), workflow);
+    }
+  }
   mkdirSync(path.join(work, '.husky'));
   cpSync(path.join(REPOSITORY, '.husky/pre-push'), path.join(work, '.husky/pre-push'));
   writeFileSync(path.join(work, 'gate-sentinel.cjs'), SENTINEL);
@@ -215,6 +240,147 @@ describe.skipIf(process.platform === 'win32')('one gate for the origin and mirro
     expect(result).toMatchObject({ outcome: OUTCOME.PUBLISHED, gateRuns: 1, pushes: { origin: 1, mirror: 1 } });
     expect([f.gateStarts(), ...f.updates()]).toEqual([1, 1, 1]);
     expect(f.tips()).toEqual([f.candidate, f.candidate]);
+  });
+
+  it('publishes the exact reviewed workflow without a hosted CI wait, and the real pre-push hook checks its receipt', async () => {
+    const f = createFixture({ workflow: 'approved' });
+    let ciWaits = 0;
+    const guard = {
+      ...f.guard,
+      waitForCi: async () => {
+        ciWaits += 1;
+        throw new Error('the pinned workflow must not wait for hosted CI registration');
+      },
+    };
+
+    const result = await publishMain(f.candidate, { cwd: f.worktree, env: f.env, dependencies: { guard } });
+    const proof = JSON.parse(readFileSync(path.join(f.commonDir, BATCH_FILE), 'utf8'));
+
+    expect(result).toMatchObject({
+      outcome: OUTCOME.PUBLISHED,
+      pushes: { origin: 1, mirror: 1 },
+      priorMirrorSha: f.base,
+    });
+    expect(ciWaits).toBe(0);
+    expect(proof).toMatchObject({
+      ciReady: false,
+      ciPrecondition: {
+        version: CI_PRECONDITION_VERSION,
+        kind: 'non-cancelling-ci',
+        workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+        workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+      },
+    });
+    expect(f.tips()).toEqual([f.candidate, f.candidate]);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([1, 1, 1]);
+  });
+
+  it('resumes a partial publication with the pinned workflow without waiting again or replaying origin', async () => {
+    const f = createFixture({ workflow: 'approved' });
+    const denyMirror = f.serverHook(f.mirror, 'pre-receive', 'exit 1');
+    let ciWaits = 0;
+    const guard = {
+      ...f.guard,
+      waitForCi: async () => {
+        ciWaits += 1;
+        throw new Error('the pinned workflow must not wait for hosted CI registration');
+      },
+    };
+
+    const first = await publishMain(f.candidate, { cwd: f.worktree, env: f.env, dependencies: { guard } });
+    denyMirror();
+    const partialProof = JSON.parse(readFileSync(path.join(f.commonDir, BATCH_FILE), 'utf8'));
+    const resumed = await publishMain(f.candidate, { cwd: f.worktree, env: f.env, dependencies: { guard } });
+
+    expect(first).toMatchObject({ outcome: OUTCOME.MIRROR_PENDING, pushes: { origin: 1, mirror: 1 } });
+    expect(partialProof).toMatchObject({
+      ciReady: false,
+      ciPrecondition: {
+        version: CI_PRECONDITION_VERSION,
+        kind: 'non-cancelling-ci',
+        workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+        workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+      },
+    });
+    expect(resumed).toMatchObject({
+      outcome: OUTCOME.PUBLISHED,
+      pushes: { origin: 0, mirror: 1 },
+      priorMirrorSha: f.base,
+    });
+    expect(ciWaits).toBe(0);
+    expect(f.tips()).toEqual([f.candidate, f.candidate]);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([1, 1, 1]);
+  });
+
+  it.each([
+    ['a future receipt version', (proof) => (proof.ciPrecondition.version += 1)],
+    ['a mismatched workflow blob', (proof) => (proof.ciPrecondition.workflowBlob = 'd'.repeat(40))],
+    ['an unexpected receipt field', (proof) => (proof.ciPrecondition.extra = 'unexpected')],
+    ['a mixed legacy-ready flag', (proof) => (proof.ciReady = true)],
+  ])('the real hook refuses %s even with the exact approved workflow', async (_name, tamper) => {
+    const f = createFixture({ workflow: 'approved' });
+    let changed = 0;
+    const networkGit = (args, options) => {
+      if (args[0] === 'push') {
+        const file = path.join(f.commonDir, BATCH_FILE);
+        const proof = JSON.parse(readFileSync(file, 'utf8'));
+        expect(proof).toMatchObject({
+          ciReady: false,
+          ciPrecondition: {
+            version: CI_PRECONDITION_VERSION,
+            kind: 'non-cancelling-ci',
+            workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+            workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+          },
+        });
+        tamper(proof);
+        writeFileSync(file, JSON.stringify(proof));
+        changed += 1;
+      }
+      return pinnedGit(args, options);
+    };
+
+    const result = await publishMain(f.candidate, {
+      cwd: f.worktree,
+      env: f.env,
+      dependencies: { networkGit },
+    });
+
+    expect(result).toMatchObject({
+      outcome: OUTCOME.DEFERRED,
+      disposition: 'UNKNOWN',
+      pushes: { origin: 1, mirror: 0 },
+    });
+    expect(result.reason).toContain(
+      'this leg is not in flight with a current CI-ready proof or exact workflow precondition'
+    );
+    expect(changed).toBe(1);
+    expect(f.tips()).toEqual([f.base, f.base]);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([1, 0, 0]);
+  });
+
+  it('keeps the full hosted CI wait for an altered workflow, with no push until that wait is ready', async () => {
+    const source = readFileSync(
+      path.join(REPOSITORY, 'scripts', '__tests__', 'fixtures', 'non-cancelling-workflows', 'ci.yml.snapshot'),
+      'utf8'
+    );
+    const f = createFixture({ workflow: source.replace('name: CI', 'name: CI changed') });
+    let ciWaits = 0;
+    const guard = {
+      ...f.guard,
+      waitForCi: async ({ priorMirrorSha }) => {
+        ciWaits += 1;
+        expect(priorMirrorSha).toBe(f.base);
+        return { outcome: OUTCOME.DEFERRED, reason: 'CI registration unavailable' };
+      },
+    };
+
+    const result = await publishMain(f.candidate, { cwd: f.worktree, env: f.env, dependencies: { guard } });
+
+    expect(result).toMatchObject({ outcome: OUTCOME.DEFERRED, pushes: { origin: 0, mirror: 0 } });
+    expect(ciWaits).toBe(1);
+    expect(f.tips()).toEqual([f.base, f.base]);
+    expect([f.gateStarts(), ...f.updates()]).toEqual([1, 0, 0]);
   });
 
   it('publishes the pinned isolated snapshot even while designated main is dirty (PEWORK-1512)', async () => {
@@ -423,12 +589,63 @@ describe.skipIf(process.platform === 'win32')('one gate for the origin and mirro
       waitForCi: async () => {
         const file = path.join(f.commonDir, BATCH_FILE);
         const original = readFileSync(file, 'utf8');
-        for (const [ciReady, state] of [
-          [false, 'unknown'],
-          [true, 'pending'],
+        for (const { ciReady, state, receipt } of [
+          { ciReady: false, state: 'unknown', receipt: null },
+          { ciReady: true, state: 'pending', receipt: null },
+          {
+            ciReady: false,
+            state: 'unknown',
+            receipt: {
+              version: CI_PRECONDITION_VERSION,
+              kind: 'non-cancelling-ci',
+              workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+              workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+            },
+          },
+          {
+            ciReady: false,
+            state: 'unknown',
+            receipt: {
+              version: CI_PRECONDITION_VERSION + 1,
+              kind: 'non-cancelling-ci',
+              workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+              workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+            },
+          },
+          {
+            ciReady: true,
+            state: 'unknown',
+            receipt: {
+              version: CI_PRECONDITION_VERSION,
+              kind: 'non-cancelling-ci',
+              workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+              workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+            },
+          },
+          {
+            ciReady: false,
+            state: 'unknown',
+            receipt: {
+              version: CI_PRECONDITION_VERSION,
+              kind: 'non-cancelling-ci',
+              workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+              workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+              extra: 'unexpected',
+            },
+          },
+          {
+            ciReady: false,
+            state: 'unknown',
+            receipt: {
+              version: CI_PRECONDITION_VERSION,
+              kind: 'non-cancelling-ci',
+              workflowBlob: 'd'.repeat(40),
+            },
+          },
         ]) {
           const proof = JSON.parse(original);
           proof.ciReady = ciReady;
+          proof.ciPrecondition = receipt;
           proof.legs.origin.state = state;
           writeFileSync(file, JSON.stringify(proof));
           attempts.push(

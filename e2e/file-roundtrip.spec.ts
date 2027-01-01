@@ -18,7 +18,7 @@ import {
   type CanvasPixelPredicate,
 } from './helpers/canvas-helpers';
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import {
   acceptDiscardPrompt,
@@ -87,6 +87,11 @@ const SVG_FORMAT: ExportFormat = { label: 'SVG (flattened)', extension: '.svg', 
 
 /** The stroke colour the round trip puts on the canvas and reads back. */
 const STROKE_HEX = '#ff0000';
+
+type FileRoundTripOpenProbe = { heldDecodeCount: number; release: () => void };
+type FileRoundTripOpenWindow = Window & { __fileRoundTripOpenProbe?: FileRoundTripOpenProbe };
+type FileRoundTripOpenSnapshot =
+  { state: 'pending'; detail: string } | { state: 'ready'; documentId: string; dataUrl: string };
 
 function expectedTransparentGifFirstFrame(): ImageDataResult {
   const width = 64;
@@ -520,12 +525,29 @@ async function verifyPngRoundTrip(page: Page, testInfo: TestInfo, expectedDpr: n
  * event fires, and `setInputFiles` on the same input is an equivalent second route.
  */
 async function openDocumentViaFileMenu(page: Page, filePath: string): Promise<void> {
+  const store = page.getByTestId('dev-status-strip');
+  const previousDocumentId = await store.getAttribute('data-document-id');
   const chooser = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId('header-file-open-button').click();
   await acceptDiscardPromptIfPresent(page);
   const fileChooser = await chooser;
   await fileChooser.setFiles(filePath);
+  // The chooser resolves long before the file is decoded, and until then the app refuses a tool switch: a Zoom click made
+  // here on a slow runner was declined and its toggle never appeared (PEWORK-2112). Wait for the accepted, painted document.
+  await expect
+    .poll(
+      () =>
+        page.evaluate((previous) => {
+          const id = document.querySelector<HTMLElement>('[data-testid="dev-status-strip"]')?.dataset.documentId;
+          const painted = document.querySelector<HTMLElement>('[data-testid="workspace-canvas"]')?.dataset
+            .presentationPaintDocumentId;
+          return Boolean(id) && id !== previous && painted === id;
+        }, previousDocumentId),
+      // Longer than the default: a decode slow enough to need this wait can outlast it.
+      { message: 'the opened file should become the painted document', timeout: 30_000 }
+    )
+    .toBe(true);
 }
 
 /**
@@ -551,6 +573,12 @@ async function openDocumentViaFileMenu(page: Page, filePath: string): Promise<vo
  */
 async function hidePixelGrid(page: Page): Promise<void> {
   await clickToolButton(page, 'zoom');
+  await expectToolSelected(page, 'zoom');
+  await hidePixelGridOnSelectedZoom(page);
+}
+
+/** Switches the already-selected Zoom tool's view preference without selecting the tool again. */
+async function hidePixelGridOnSelectedZoom(page: Page): Promise<void> {
   const toggle = page.getByTestId('pixel-grid-toggle');
   await toggle.uncheck();
   await expect(toggle, 'the Pixel Grid preference should be off').not.toBeChecked();
@@ -1008,6 +1036,24 @@ test.describe('File round trip', () => {
 test('dirty File Open preserves the document on cancel and opens the selected file on discard', async ({
   page,
 }, testInfo) => {
+  await page.addInitScript((heldWidth) => {
+    let releaseDecode!: () => void;
+    const decodeGate = new Promise<void>((resolve) => {
+      releaseDecode = resolve;
+    });
+    const probe: FileRoundTripOpenProbe = { heldDecodeCount: 0, release: releaseDecode };
+    (window as FileRoundTripOpenWindow).__fileRoundTripOpenProbe = probe;
+    const createImageBitmap = window.createImageBitmap.bind(window);
+    window.createImageBitmap = (async (...args: Parameters<typeof createImageBitmap>) => {
+      const source = args[0];
+      if (source instanceof HTMLImageElement && source.naturalWidth === heldWidth) {
+        probe.heldDecodeCount += 1;
+        await decodeGate;
+      }
+      return createImageBitmap(...args);
+    }) as typeof window.createImageBitmap;
+  }, FIXTURE_DOCUMENT_SIZE);
+
   await page.goto('/');
   const canvas = getWorkspaceCanvas(page);
   await expect(canvas).toBeVisible();
@@ -1084,15 +1130,112 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
     })
     .toBe(true);
 
+  const dirtyPaintDocumentId = await canvas.getAttribute('data-presentation-paint-document-id');
+  if (!dirtyPaintDocumentId) throw new Error('the dirty document has no accepted paint identity');
+
   const chooser = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId('header-file-open-button').click();
   await expect(discardPromptMessage(page)).toBeVisible();
   expect(choosers).toBe(0);
   await acceptDiscardPrompt(page);
-  await (await chooser).setFiles(path.join(testInfo.config.rootDir, FIXTURE_PATH_FROM_ROOT));
-  expect(choosers).toBe(1);
-  await hidePixelGrid(page);
+
+  try {
+    await (await chooser).setFiles(path.join(testInfo.config.rootDir, FIXTURE_PATH_FROM_ROOT));
+    expect(choosers).toBe(1);
+    await expect
+      .poll(
+        () => page.evaluate(() => (window as FileRoundTripOpenWindow).__fileRoundTripOpenProbe?.heldDecodeCount ?? 0),
+        { message: 'the selected 64x64 image decode should be held before the tool-switch attempt' }
+      )
+      .toBe(1);
+
+    // The dirty document stays the accepted presentation while the selected file's native decode is held.
+    await expect(canvas).toHaveAttribute('data-presentation-paint-document-id', dirtyPaintDocumentId);
+    await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', dirtyHistoryCursor);
+    await expect(getUndoButton(page)).toBeEnabled();
+    expect(
+      await Buffer.from(
+        (await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio))).data
+      ).equals(Buffer.from(before.data))
+    ).toBe(true);
+
+    // A real toolbar click during decode is refused. The existing Draw controls and document remain usable,
+    // and Zoom's options are absent until the replacement has been accepted and painted.
+    await clickToolButton(page, 'zoom');
+    await expect(page.getByTestId('tool-button-draw')).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.locator('#size-slider')).toBeVisible();
+    await expect(page.getByTestId('pixel-grid-toggle')).toHaveCount(0);
+    await expect(page.getByTestId('file-open-notice')).toBeVisible();
+    await expect(canvas).toHaveAttribute('data-presentation-paint-document-id', dirtyPaintDocumentId);
+    await expect(canvas).toHaveAttribute('data-presentation-paint-cursor', dirtyHistoryCursor);
+    await expect(getUndoButton(page)).toBeEnabled();
+    await expect(getRedoButton(page)).toBeDisabled();
+    const stillDirty = await readWorkspaceDocumentRaster(page, await page.evaluate(() => window.devicePixelRatio));
+    expect(stillDirty.data).toEqual(before.data);
+  } finally {
+    await page.evaluate(() => (window as FileRoundTripOpenWindow).__fileRoundTripOpenProbe?.release());
+  }
+
+  const expectedFixtureRaster = twoHalfRaster(FIXTURE_LEFT_RGB, FIXTURE_RIGHT_RGB);
+  const dpr = await page.evaluate(() => window.devicePixelRatio);
+  let replacementPaintDocumentId: string | null = null;
+  await expect
+    .poll(
+      async () => {
+        const snapshot = await page.evaluate(
+          ({ previousDocumentId, width, height, dpr: expectedDpr }): FileRoundTripOpenSnapshot => {
+            const workspace = document.querySelector<HTMLElement>('[data-testid="workspace-container"]');
+            const workspaceCanvas = workspace?.querySelector<HTMLCanvasElement>('[data-testid="workspace-canvas"]');
+            const store = document.querySelector<HTMLElement>('[data-testid="dev-status-strip"]');
+            if (!workspace || !workspaceCanvas || !store)
+              return { state: 'pending', detail: 'the workspace identity is unavailable' };
+
+            const documentId = store.dataset.documentId;
+            const paintDocumentId = workspaceCanvas.dataset.presentationPaintDocumentId;
+            const paintSource = workspaceCanvas.dataset.presentationPaintSource;
+            if (
+              !documentId ||
+              documentId === previousDocumentId ||
+              paintDocumentId !== documentId ||
+              (paintSource !== 'legacy' && paintSource !== 'durable') ||
+              workspaceCanvas.width !== width * expectedDpr ||
+              workspaceCanvas.height !== height * expectedDpr
+            ) {
+              return {
+                state: 'pending',
+                detail: `store=${documentId ?? '?'} paint=${paintDocumentId ?? '?'} source=${paintSource ?? '?'} backing=${workspaceCanvas.width}x${workspaceCanvas.height}`,
+              };
+            }
+            return { state: 'ready', documentId, dataUrl: workspaceCanvas.toDataURL('image/png') };
+          },
+          { previousDocumentId: dirtyPaintDocumentId, width: FIXTURE_DOCUMENT_SIZE, height: FIXTURE_DOCUMENT_SIZE, dpr }
+        );
+        if (snapshot.state === 'pending') return snapshot.detail;
+
+        const backing = await decodeWorkspaceRaster(snapshot.dataUrl);
+        const openedRaster = downsampleCanvasBacking(
+          backing,
+          expectedFixtureRaster.width,
+          expectedFixtureRaster.height,
+          dpr
+        );
+        expectRasterPixelsEqual(openedRaster, expectedFixtureRaster, 'the accepted replacement before selecting Zoom');
+        replacementPaintDocumentId = snapshot.documentId;
+        return 'ready';
+      },
+      { message: 'the new Store document and its complete exact canvas paint to agree before selecting Zoom' }
+    )
+    .toBe('ready');
+  if (replacementPaintDocumentId === null || replacementPaintDocumentId === dirtyPaintDocumentId) {
+    throw new Error('the replacement did not publish a new accepted paint identity');
+  }
+  await expect(page.getByTestId('footer-dimensions')).toHaveText('Dimensions: 64 × 64 px');
+
+  // This is the one fresh Zoom click: it occurs only after the accepted document ID, backing size and exact pixels agree.
+  await clickToolButton(page, 'zoom');
+  await expect(page.getByTestId('pixel-grid-toggle')).toBeVisible();
+  await hidePixelGridOnSelectedZoom(page);
   const openedBox = await canvas.boundingBox();
   if (!openedBox) throw new Error('Canvas not found after opening');
   await waitForCanvasPixels(
@@ -1101,9 +1244,10 @@ test('dirty File Open preserves the document on cancel and opens the selected fi
     fixtureHalvesRendered,
     { description: 'the selected fixture replacing the dirty document' }
   );
+  // The `data-fit-*` attributes are written by the active tool, and Open leaves Zoom active, which writes none. A
+  // tool that writes them makes them describe the opened document; without one they keep the previous size.
+  await clickToolButton(page, 'draw');
 
-  const expectedFixtureRaster = twoHalfRaster(FIXTURE_LEFT_RGB, FIXTURE_RIGHT_RGB);
-  const dpr = testInfo.project.use.deviceScaleFactor ?? 1;
   await expect
     .poll(async () => {
       const snapshot = await readReplacementWorkspaceRaster(page, {

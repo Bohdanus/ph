@@ -49,6 +49,48 @@ notice says to reload). Every route that replaces the document calls `noteDocume
 the custody). File > Add Photo gives way to a request made while its photo is loading; a route
 that skips the call can replace, and so destroy, the photo just added.
 
+In multi-photo mode (PEWORK-1774) the desktop and mobile menus add a tab instead of replacing. Open goes to
+`openPicker` and New to `newPhoto` in `SecondPhotoProvider`, which share Add Photo's custody, outgoing-photo count,
+ledger charge and `addPhoto`, so nothing is asked about. A New or Open that cannot be admitted is refused and changes
+nothing; it never falls back to replacing. The one exception is the blank canvas a development session starts on
+(`isStartupPlaceholder` in `contexts/new-document.ts`), which has nothing to keep and is replaced. Open beside a photo
+takes what Add Photo takes, static PNG only. The mode is off by default, and then both commands are as the table says.
+Drop and autosave recovery replace in either mode.
+
+File > Add Photo shares that same custody across the provider boundary (PEWORK-1672): `SecondPhotoProvider`, below the store,
+reads `reserveOpen` from the `FileProvider` above it and takes the custody in `openPicker`, synchronously, before the chooser,
+the busy flag or any notice but its own refusal. While Open or a drop holds it, Add Photo is refused with nothing else changed;
+while Add Photo holds it, Open and drop are refused the same way, whatever the ledger could still grant. Once a file is chosen
+the hold becomes the decode custody of that file (`beginOpen`), so a refused command is told which photo is still opening and an
+unmount of the lane does not end it. Cancelling the command while its decode still runs does not end the custody. A tree without
+a `FileProvider` holds nothing. Only this route is migrated; the other commands keep their own gates until they consume the same
+custody.
+
+The custody ends exactly once, and only when the work is physically over: when the picker is dismissed with no file or cannot
+be opened, when an add that did no work is refused, or, for an add that did work, after the decoder scratch has been handed back
+and the staged canvases (and any they replaced) are confirmed freed. A layout effect may free those canvases after the photo is
+already published, so the end of the loader or of the publication is not the end of the custody. If the scratch cannot be handed
+back, a cleanup step failed, or a staged canvas could not be freed, the custody is NOT given back: the accepted photo stays, the
+add says what is held (with Try again where an accepted photo is still owed), and no new producer starts beside memory not known
+to be gone. That holds for every exit of the add once it has asked for memory: the final source detach, asking the staged
+surfaces to report, the document charge being held back or settled in the refusal path, and a refusal path that itself throws
+before its cleanup ran all count as memory not known to be gone, so the scratch is not credited, the custody stays, the accepted
+photo is not reported as undone, and the notice says a reload may be needed. The caller gives the slot back from an unplanned throw
+only when no memory was ever asked for (a read made before the admission call failed).
+
+Each chooser request makes its own `<input>` (the pattern the Open picker uses), listens to its own `change` and `cancel`, and is
+taken out of service, listeners removed and element detached, as soon as it is answered or dismissed. A stale or repeated event of
+an older chooser therefore cannot consume the hold of a newer request, cancel an add that is already decoding, or start a second
+decode, and there is no input outside a request, so no file reaches the add except through a chooser that asked for it. A file
+refused for want of the custody is not a request: it ends nothing of the add that holds it. The loader is given the add's
+`isWanted` (this operation is still the live one and its admission is still current), so a request that was torn down or whose
+admission lapsed during the file sniff or header preflight stops before the object URL, the image source or the bitmap; a read or
+native decode that has already started is not stopped and drains under the custody. The loader's own per-chunk PNG header loop
+after a cancel is a separate residual (PEWORK-1642).
+
+The tests mount the real providers and ledger with a stubbed chooser and hand-held decodes: they are controlled ports. A real
+two-photo run with a native chooser in a browser stays PEWORK-1432.
+
 Startup never restores automatically. It reads the whole stored recovery record (`loadAutosave`: the metadata and the
 PSD bytes, not a metadata-only query), keeps the metadata for the banner and decodes nothing; the copy is opened only
 when the user chooses Recover. The autosave write is not an open route.
@@ -84,12 +126,29 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 > current: the input-change handler captures the waiting resolver before decode, so a decode already in progress cannot
 > be delivered to a later Open. The handler does not bind a delayed native input-change or cancel event to the Open call
 > that caused it; see finding 1. `App` mounts `WorkspaceProvider`, `WorkspaceCarousel` and `SecondPhotoProvider`. The
-> one production caller of `addPhoto` is the separate static-PNG `Add Photo` route in `SecondPhotoProvider`; File >
-> Open and New still replace the document. That route needs the `VITE_ENABLE_SECOND_PHOTO_OPEN=true` build flag, a
+> one production caller of `addPhoto` is `SecondPhotoProvider`, for Add Photo and, in multi-photo mode, File > New and
+> File > Open (PEWORK-1774). That mode needs the `VITE_ENABLE_SECOND_PHOTO_OPEN=true` build flag, a
 > reviewed decoder qualification and the active shared memory ledger. Application startup installs neither of the last
 > two, so the route is unavailable by default. Unit coverage is not a measured memory bound and does not make the route
 > safe to enable.
->
+
+**Opt-in preview (PEWORK-2045).** A development server started with `VITE_MULTI_PHOTO_PREVIEW=true` turns multi-photo
+mode on; a production build never takes it. `contexts/multi-photo-preview.ts` installs one shared budget at startup and
+never replaces a policy already in force: 2 GiB where the browser reports 8 GB of memory, 1 GiB where it reports 4 GB,
+none below that. A browser that reports no memory needs `VITE_MULTI_PHOTO_PREVIEW_BUDGET_MB` (256 to 4096). Beside an
+open photo, File > Open admits static PNG files and File > New creates images up to 8192 pixels a side and 25
+megapixels; the file may be up to 64 MB. The current photo's memory is counted only with the Move or Draw tool selected
+and no selection; otherwise New and Open refuse and say which to change. The policy is marked `estimatedPreview`, never
+`qualified`: the figures are arithmetic, so an admitted photo can still exhaust the tab's memory, and the photo off
+screen has no recovery copy. The editor says so on screen at startup, or says why the preview stayed off. The budget
+also switches on the memory checks of the other operations that use the shared ledger. It is off by default and is not
+the reviewed activation described above.
+
+A development build also accepts a test-only profile (`installTestOnlySecondPhotoProfile`), so that
+`e2e/two-photo-real-journeys.spec.ts` can open a second photo through this route. It states which small PNGs may be
+opened, needs no flag, and measures nothing. A production build refuses it and does not contain its admission code. A
+ledger is still required, and nothing charges the photo already open, so the spec reserves that itself.
+
 > `e2e/two-photo-isolation.spec.ts` remains sequential: it generates same-name, same-size PSDs with distinct pixels; its
 > first behavior test opens A, edits and undoes A, then replaces A with B, while the other behavior tests open B alone
 > or replace edited B with A. The replacement cases check stale state across replacement and give a useful oracle for
@@ -104,11 +163,15 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
 
 1. **Picker resolver lifecycle and native-event boundary (original base `63565ce63`; PEWORK-571).** The original
    post-decode lookup could hand an already-decoding file to a later Open; that path is closed because
-   `handleFileInputChange` takes the currently waiting resolver before it awaits `loadDocumentFile`. In
-   `openLoadImageDialog`, a waiting request is settled with null before a new resolver is installed. A cancel event,
-   empty selection, provider unmount, or supersession settles the waiting request with null. The
-   `FileProvider overlapping Open requests (PEWORK-571)` cases in `src/contexts/__tests__/useFile.test.tsx` cover decode
-   order, failure, cancellation, supersession, unmount and a chosen file after cancel. Since PEWORK-1608 every Open
+   `handleFileInputChange` takes the currently waiting resolver before it awaits `loadDocumentFile`. Since PEWORK-1642
+   the first picker wins: `openLoadImageDialog` never cancels, replaces or answers a waiting request, and a later request
+   settles with null and changes nothing (no click, no new input, no question asked of its command). A request is admitted
+   only with the lane's live hold (`OpenDecodeLane.holds`: taken in the running lifetime, still reserved) and while its
+   `isWanted` says yes, checked before and after the question; a request with no hold takes the custody itself and is
+   refused, and told, when it is taken. A cancel event, empty selection or provider unmount settles the waiting request
+   with null. The `FileProvider overlapping Open requests (PEWORK-571)` cases in `src/contexts/__tests__/useFile.test.tsx`
+   cover decode order, failure, cancellation, refusal of a later Open, unmount and a chosen file after cancel, and
+   `useFile.picker-boundary.test.tsx` covers the admission rules at the provider boundary. Since PEWORK-1608 every Open
    request makes its own input element and binds its change and cancel listeners to it, and the handlers ignore an
    event from any other element, so an earlier picker’s late change or cancel event cannot settle a newer Open; the
    `useFile.test.tsx` cases deliver such events after a newer Open has installed its resolver, and a `click()` that
@@ -135,12 +198,16 @@ The first whole-file read is the decode entry; the `ImageBitmap` is always alloc
    request is counted, no question or chooser opens, nothing is decoded, and the holder's approval is not revoked. There
    is no waiting slot and no latest-wins replacement. A hold that never reaches a decode is given back by its command
    (decline, cancel, error) and by the provider going away; the physical decode keeps the custody until its result is
-   published or refused, even across an unmount. The tests are `open-decode-lane.*` in `src/contexts/__tests__` and
+   published or refused, even across an unmount. After an unmount the load stops at its next guard (PEWORK-1642:
+   `loadDocumentFile` asks the lane's lifetime after the bounded sniff, after each loader import and after the PSD payload
+   read, hands the same predicate to the PSD decoder, and frees a decoded raster nobody will take); a read or decode that
+   has already started is not stopped and stays charged until it ends. The tests are `open-decode-lane.*` in `src/contexts/__tests__` and
    `e2e/open-one-decode.spec.ts`. Residual: a native picker that never reports `cancel` keeps the hold until the page is
    reloaded; the browsers this app supports report it.
-4. **Routes still needing multi-photo wiring:** File > Open (desktop, mobile, empty state), drop, New and autosave
-   recovery keep single-document replacement semantics. PEWORK-628 covers only the separate static-PNG `Add Photo`
-   path: it does not reuse the Open resolver, accept other formats or change one-photo replacement. Paste adds a layer
+4. **Routes still needing multi-photo wiring:** drop and autosave recovery keep single-document replacement
+   semantics, as do the start page's Open and New, which run only with no document. The multi-photo add path, which
+   File > New and File > Open now share with Add Photo, does not reuse the Open resolver or accept formats other than
+   static PNG. Paste adds a layer
    and is not a replace route. Autosave still uses one `current` IndexedDB key, so per-photo recovery is not
    implemented (PEWORK-582), and switching photos retires the parked photo's copy (PEWORK-1422). Admission and
    per-document recovery acceptance are tracked under PEWORK-577 and PEWORK-582.

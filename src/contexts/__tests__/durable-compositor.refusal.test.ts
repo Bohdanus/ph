@@ -158,6 +158,89 @@ afterEach(() => {
 });
 
 describe('durable document refusal and composition', () => {
+  it.each(['cache pressure', 'document disposal'] as const)(
+    'holds visible materializations while the final bitmap is pending across %s',
+    async (interruption) => {
+      vi.stubGlobal('OffscreenCanvas', RecordingCanvas);
+      const registry = new AssetRegistry({ maxCacheEntries: 0 });
+      const baseline = { width: 20, height: 20, close: vi.fn() };
+      const assetId = registry.registerBaseline('test-document', baseline as unknown as ImageBitmap, {
+        ownership: 'borrow',
+      });
+      const raster = {
+        width: 20,
+        height: 20,
+        close: vi.fn(() => {
+          raster.width = 0;
+          raster.height = 0;
+        }),
+      };
+      const top = layer('top', 0);
+      const input = replay({
+        top: { ...top, snapshot: { ...top.snapshot, source: { kind: 'raster', assetId, width: 20, height: 20 } } },
+      });
+      const closeFinal = vi.fn();
+      const final = { width: frame.width, height: frame.height, close: closeFinal } as unknown as ImageBitmap;
+      let finish!: (value: ImageBitmap) => void;
+      let signalStarted!: () => void;
+      const started = new Promise<void>((resolve) => {
+        signalStarted = resolve;
+      });
+      const nativeSizes: number[][] = [];
+      const native = vi
+        .fn(
+          (canvas: RecordingCanvas) =>
+            new Promise<ImageBitmap>((resolve) => {
+              nativeSizes.push([canvas.width, canvas.height]);
+              finish = resolve;
+              signalStarted();
+            })
+        )
+        .mockImplementationOnce(async (canvas) => {
+          nativeSizes.push([canvas.width, canvas.height]);
+          return raster as unknown as ImageBitmap;
+        });
+      vi.stubGlobal('createImageBitmap', native);
+      const pending = composeDurableDocument(input, request(registry));
+      await started;
+      expect(nativeSizes).toEqual([
+        [20, 20],
+        [frame.width, frame.height],
+      ]);
+
+      // A zero-entry budget continuously puts pressure on the real cache.
+      // An active frame must still hold its per-layer lease across the final await.
+      expect(raster.close).not.toHaveBeenCalled();
+      const holding = registry.censusHoldings().cache[0]!;
+      expect(holding.retainCount).toBe(1);
+      expect(holding.bitmap).toBe(raster);
+      expect(holding.bitmap).not.toBe(baseline);
+      if (interruption === 'document disposal') registry.disposeDocument('test-document');
+      expect(registry.censusHoldings().cache[0]?.bitmap).toBe(holding.bitmap);
+      expect(closeFinal).not.toHaveBeenCalled();
+      expect(raster.close).not.toHaveBeenCalled();
+      expect(raster.width).toBe(20);
+
+      finish(final);
+      if (interruption === 'document disposal') {
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      } else {
+        const composite = await pending;
+        expect(composite.layers.top?.bitmap).toBe(raster);
+        expect(closeFinal).not.toHaveBeenCalled();
+        expect(raster.close).not.toHaveBeenCalled();
+        composite.release();
+        composite.release();
+      }
+      expect(registry.censusHoldings().cache).toEqual([]);
+      expect(closeFinal).toHaveBeenCalledTimes(1);
+      expect(raster.close).toHaveBeenCalledTimes(1);
+      expect(raster.width).toBe(0);
+      registry.shutdown();
+      expect(baseline.close).not.toHaveBeenCalled();
+    }
+  );
+
   it('omits only a refused layer, logs its id and error, and releases successful leases', async () => {
     overrideCanvasFilterSupport(false);
     const registry = new AssetRegistry();
@@ -343,8 +426,8 @@ describe('durable document refusal and composition', () => {
         expect(close).toHaveBeenCalledTimes(1);
         expect(releaseSpies).toHaveLength(1);
         expect(releaseSpies[0]).toHaveBeenCalledTimes(1);
-        expect(compositionCanvas?.width).toBe(1);
-        expect(compositionCanvas?.height).toBe(1);
+        expect(compositionCanvas?.width).toBe(0);
+        expect(compositionCanvas?.height).toBe(0);
       } finally {
         registry.shutdown();
       }

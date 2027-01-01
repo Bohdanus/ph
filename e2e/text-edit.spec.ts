@@ -16,7 +16,7 @@ import {
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
 import { imageBoundsToCss } from './helpers/screenshot-scale';
 import { clickToolButton, withBarMore } from './helpers/toolbar-helpers';
-import { getUndoButton, getRedoButton } from './helpers/history-helpers';
+import { getUndoButton, getRedoButton, newestOf } from './helpers/history-helpers';
 import { fillSaveDialog, openSaveDialog, submitSaveDialogForDownload } from './export/helpers';
 
 /**
@@ -2412,7 +2412,7 @@ test.describe('Canvas Type-tool re-entry', () => {
       await expect(historyRows, 'the in-place edit did not append one replacement entry').toHaveCount(
         beforeHistoryCount + 1
       );
-      const replacementRow = historyRows.first();
+      const replacementRow = newestOf(historyRows);
       await expect(
         replacementRow,
         'the in-place edit did not append a source-replacement history action'

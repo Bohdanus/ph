@@ -85,7 +85,9 @@ export function restoreRasterBacking(
   processed: BitmapSource,
   bounds: Pos,
   patch?: Partial<Pos>,
-  eraserCoverage?: BitmapSource
+  eraserCoverage?: BitmapSource,
+  /** A Background stroke: the colour that covers what the coverage says an erase would have removed. */
+  eraserPaint?: readonly [number, number, number]
 ): BitmapSource {
   if (!backing) return processed;
   const { baseline, scaleX, scaleY } = backing;
@@ -110,13 +112,23 @@ export function restoreRasterBacking(
   const width = copyX + canvas.width + Math.round((processed.width - offsetX - baseline.width) * scaleX);
   const height = copyY + canvas.height + Math.round((processed.height - offsetY - baseline.height) * scaleY);
   assertBackingBudget(width, height, backing.limit);
+  if (eraserCoverage) {
+    const { width: coverageWidth, height: coverageHeight } = eraserCoverage;
+    assertBackingBudget(coverageWidth, coverageHeight);
+    if (coverageWidth !== processed.width || coverageHeight !== processed.height || offsetX || offsetY) {
+      throw new Error('Invalid eraser coverage placement');
+    }
+  }
   if (width !== canvas.width || height !== canvas.height || offsetX || offsetY) {
     canvas = new OffscreenCanvas(width, height);
   }
   try {
     if (canvas !== backing.canvas) context(canvas).drawImage(backing.canvas, copyX, copyY);
-    const result = readPixels(processed).data;
-    const coverage = eraserCoverage ? readPixels(eraserCoverage) : undefined;
+    // An eraser restore decides from its coverage alone; only the ordinary one looks at, and copies, processed pixels.
+    const read = eraserCoverage
+      ? { coverage: readPixels(eraserCoverage), result: undefined }
+      : { coverage: undefined, result: readPixels(processed).data };
+    const { coverage } = read;
     if (
       coverage &&
       (coverage.width !== processed.width || coverage.height !== processed.height || offsetX || offsetY)
@@ -124,14 +136,14 @@ export function restoreRasterBacking(
       throw new Error('Invalid eraser coverage placement');
     }
     const changedAt = (x: number, y: number) => {
-      if (coverage) return coverage.data[(y * processed.width + x) * 4 + 3] !== 255;
+      if (read.coverage) return read.coverage.data[(y * processed.width + x) * 4 + 3] !== 255;
       const originalX = x - offsetX;
       const originalY = y - offsetY;
       const inside = originalX >= 0 && originalX < baseline.width && originalY >= 0 && originalY < baseline.height;
       const source = (y * processed.width + x) * 4;
       const previous = (originalY * baseline.width + originalX) * 4;
       for (let channel = 0; channel < 4; channel++) {
-        if (result[source + channel] !== (inside ? baseline.data[previous + channel] : 0)) return true;
+        if (read.result[source + channel] !== (inside ? baseline.data[previous + channel] : 0)) return true;
       }
       return false;
     };
@@ -170,16 +182,29 @@ export function restoreRasterBacking(
           if (!changedAt(logicalX, logicalY)) continue;
           const source = (logicalY * processed.width + logicalX) * 4;
           const dest = (y * bandWidth + x) * 4;
-          if (coverage) {
-            const alpha = Math.round((band.data[dest + 3]! * coverage.data[source + 3]!) / 255);
-            band.data[dest + 3] = alpha;
-            if (!alpha) band.data.fill(0, dest, dest + 4);
+          if (read.coverage === undefined) {
+            band.data[dest] = read.result[source]!;
+            band.data[dest + 1] = read.result[source + 1]!;
+            band.data[dest + 2] = read.result[source + 2]!;
+            band.data[dest + 3] = read.result[source + 3]!;
             continue;
           }
-          band.data[dest] = result[source]!;
-          band.data[dest + 1] = result[source + 1]!;
-          band.data[dest + 2] = result[source + 2]!;
-          band.data[dest + 3] = result[source + 3]!;
+          if (eraserPaint) {
+            const weight = 1 - read.coverage.data[source + 3]! / 255;
+            if (!(weight > 0)) continue;
+            const kept = (band.data[dest + 3]! / 255) * (1 - weight);
+            const total = weight + kept;
+            for (let channel = 0; channel < 3; channel++) {
+              band.data[dest + channel] = Math.round(
+                (eraserPaint[channel]! * weight + band.data[dest + channel]! * kept) / total
+              );
+            }
+            band.data[dest + 3] = Math.round(total * 255);
+            continue;
+          }
+          const alpha = Math.round((band.data[dest + 3]! * read.coverage.data[source + 3]!) / 255);
+          band.data[dest + 3] = alpha;
+          if (!alpha) band.data.fill(0, dest, dest + 4);
         }
       }
       ctx.putImageData(band, physicalLeft, row);

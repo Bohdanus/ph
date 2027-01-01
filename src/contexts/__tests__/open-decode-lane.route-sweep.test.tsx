@@ -29,6 +29,7 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Main from '../../components/Main/Main.tsx';
+import { resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import DesktopHeader from '../../components/DesktopHeader/DesktopHeader.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { UnsavedChangesProvider } from '../UnsavedChangesContext.tsx';
@@ -36,7 +37,7 @@ import { FileProvider } from '../useFile.tsx';
 import { CurrentToolProvider } from '../useCurrentTool.tsx';
 import { PanelLayoutProvider } from '../PanelLayout.tsx';
 import { RightPanelVisibilityProvider } from '../RightPanelVisibility.tsx';
-import { overtakeDocumentImports, useApp } from '../../hooks/useApp.ts';
+import { documentImportRevision, overtakeDocumentImports, useApp } from '../../hooks/useApp.ts';
 import { documentRequestCount } from '../../hooks/document-requests.ts';
 import { useLayers } from '../useLayer.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
@@ -326,15 +327,18 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
           act(() => overtakeDocumentImports());
           generation++;
           break;
-        case 'newBlank':
-          generation++;
+        case 'newBlank': {
+          // A New made while a file decodes is refused by the Store (PEWORK-1749) and overtakes nothing: only an admitted one does.
+          const revision = documentImportRevision();
           act(() => {
             probe.app.setBlankImage(
               { color: '#0000ff', opacity: 1, size: { width: 50, height: 40 }, isBedrock: true },
               dirty ? {} : { hasUnsavedChanges: false }
             );
           });
+          if (documentImportRevision() !== revision) generation++;
           break;
+        }
         case 'finish': {
           const decode = decodes.find((candidate) => !candidate.settled);
           if (!decode) break;
@@ -465,6 +469,8 @@ async function execute(steps: readonly Step[], dirty: boolean): Promise<{ failur
     consoleError.mockRestore();
     chooser.mockRestore();
     cleanup();
+    // Each sequence is its own page: the decode its last check left running is not the next sequence's custody (PEMSG-7517).
+    resetOpenPhysicalScopeForTests();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   }

@@ -1049,6 +1049,24 @@ describe('TextEditOverlay', () => {
       expect(el.innerHTML).toBe('abcd');
     });
 
+    it('keeps the caret where it was when it flattens the markup an IME left', () => {
+      renderOverlay();
+      const el = overlay();
+      el.innerHTML = '<span>ab</span><span>cd</span>';
+      // Between the c and the d: three characters in, inside the second element.
+      const inside = el.children[1].firstChild as Text;
+      const range = document.createRange();
+      range.setStart(inside, 1);
+      range.collapse(true);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+
+      fireEvent.input(el);
+
+      expect(el.innerHTML).toBe('abcd');
+      expect(readSelection()).toMatchObject({ collapsed: true, startOffset: 3 });
+    });
+
     it('does not flatten or publish while an IME composition is active', () => {
       renderOverlay();
       const el = overlay();
@@ -1058,6 +1076,109 @@ describe('TextEditOverlay', () => {
 
       expect(h.setToolArgs).not.toHaveBeenCalled();
       expect(el.innerHTML).toBe('<span>候</span>');
+    });
+
+    describe('the end of an IME composition', () => {
+      // Chrome sends the last `input` of a composition with `isComposing` still true and only then `compositionend`, so the input
+      // handler has ignored every update of it (above): the composed text is in the element and in no draft until it is adopted here.
+      const compose = (el: HTMLElement, text: string) => {
+        el.textContent = text;
+        fireEvent.input(el, { inputType: 'insertCompositionText', data: text, isComposing: true });
+      };
+
+      it('adopts the composed text when the composition ends, and publishes nothing before', () => {
+        toolArgs = makeTextArgs({ text: 'Wave' });
+        renderOverlay();
+        const el = overlay();
+
+        compose(el, 'Waveき');
+        expect(h.setToolArgs, 'a candidate is not an edit yet').not.toHaveBeenCalled();
+
+        fireEvent.compositionEnd(el);
+        expect(h.setToolArgs).toHaveBeenCalledTimes(1);
+        expect(h.setToolArgs).toHaveBeenCalledWith({ ...toolArgs, text: 'Waveき', rect: SENTINEL_RECT });
+        expect(el.textContent).toBe('Waveき');
+      });
+
+      it('flattens the markup an IME left in the element, as an input would', () => {
+        toolArgs = makeTextArgs({ text: 'ab' });
+        renderOverlay();
+        const el = overlay();
+        el.innerHTML = '<span>ab</span><span>候補</span>';
+        fireEvent.input(el, { inputType: 'insertCompositionText', isComposing: true });
+
+        fireEvent.compositionEnd(el);
+
+        expect((h.setToolArgs.mock.calls[0][0] as TextArgs).text).toBe('ab候補');
+        expect(el.children.length).toBe(0);
+        expect(el.innerHTML).toBe('ab候補');
+      });
+
+      it('still flattens markup an IME left when the text it spells is the draft, without publishing it', () => {
+        toolArgs = makeTextArgs({ text: PLACEHOLDER, placeholderUntouched: true } as Partial<TextArgs>);
+        renderOverlay();
+        const el = overlay();
+        el.innerHTML = '<span>Lorem</span><span> ipsum</span>';
+        fireEvent.input(el, { inputType: 'insertCompositionText', isComposing: true });
+
+        fireEvent.compositionEnd(el);
+
+        // Cancelled, so no edit: the element is tidied and the placeholder stays the untouched one it was.
+        expect(h.setToolArgs).not.toHaveBeenCalled();
+        expect(el.innerHTML).toBe(PLACEHOLDER);
+      });
+
+      it('publishes nothing for a composition that changed nothing, so an untouched placeholder stays one', () => {
+        toolArgs = makeTextArgs({ text: PLACEHOLDER, placeholderUntouched: true } as Partial<TextArgs>);
+        renderOverlay();
+        const el = overlay();
+        expect(el.textContent).toBe(PLACEHOLDER);
+
+        fireEvent.compositionStart(el);
+        fireEvent.input(el, { inputType: 'insertCompositionText', isComposing: true });
+        fireEvent.compositionEnd(el);
+
+        expect(h.setToolArgs).not.toHaveBeenCalled();
+      });
+
+      it('is what the next typed character is measured against: the composed text is kept, not rewritten away', () => {
+        // The draft follows what is published, as it does in the app; with a static draft the next character would be measured
+        // against the text from before the composition, which is how the composed text used to be lost.
+        toolArgs = makeTextArgs({ text: 'Wave' });
+        h.setToolArgs.mockImplementation((next: TextArgs) => {
+          toolArgs = next;
+        });
+        const { rerender } = renderOverlay();
+        const el = overlay();
+
+        compose(el, 'Waveき');
+        fireEvent.compositionEnd(el);
+        rerender(<TextEditOverlay />);
+        placeCaret(el, 5);
+        document.dispatchEvent(new Event('selectionchange'));
+        el.textContent = 'WaveきX';
+        fireEvent.input(el, { inputType: 'insertText', data: 'X' });
+
+        expect(toolArgs.text).toBe('WaveきX');
+        expect(el.textContent).toBe('WaveきX');
+      });
+
+      it('publishes the same text again, and only that, for the input that some browsers send after it', () => {
+        toolArgs = makeTextArgs({ text: 'Wave' });
+        h.setToolArgs.mockImplementation((next: TextArgs) => {
+          toolArgs = next;
+        });
+        const { rerender } = renderOverlay();
+        const el = overlay();
+
+        compose(el, 'Waveき');
+        fireEvent.compositionEnd(el);
+        rerender(<TextEditOverlay />);
+        fireEvent.input(el, { inputType: 'insertFromComposition', data: 'き', isComposing: false });
+
+        expect(h.setToolArgs.mock.calls.map(([args]) => (args as TextArgs).text)).toEqual(['Waveき', 'Waveき']);
+        expect(el.textContent).toBe('Waveき');
+      });
     });
 
     it('ignores a mouse-moved caret instead of rewriting the text from the cached offset', () => {

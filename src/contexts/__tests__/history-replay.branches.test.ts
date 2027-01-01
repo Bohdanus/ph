@@ -710,7 +710,8 @@ describe('replayHistory layer bookkeeping actions', () => {
     const result = replayHistory(history, 1, initialSize, dependencies);
 
     const layer = result.layers['layer-1'];
-    expect(layer.name).toBe('layer-1');
+    // Editing a source is not a rename: the layer keeps the name it has.
+    expect(layer.name).toBe('original-name');
     expect(layer.source).toBe(replacementSource);
     expect(layer.pos).toEqual({ x: 0, y: 0, width: 40, height: 30 });
     expect(layer.operations).toEqual(existingLayer.operations);

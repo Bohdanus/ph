@@ -1,10 +1,12 @@
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockCanvas, createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
 import { stubPixelOffscreenCanvas } from '@/__tests__/fixtures/pixelCanvas.ts';
 import type { Selection, SelectionClipboard } from '../general-types.ts';
+import type { Action } from '../StoreContext.tsx';
 import type { DocumentFrame } from '../document-frame.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
+import { openPhysicalScope } from '../open-physical-scope.ts';
 import { deriveLayerNameAndOrder } from '../layer-utils.ts';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
@@ -180,13 +182,57 @@ function createBmpWithOversizedEmbeddedPng(): Blob {
   return new Blob([bytes], { type: 'image/bmp' });
 }
 
+type ClipboardDecodeOptions = Readonly<{ decodeImage: (blob: Blob, mimeType: string) => Promise<ImageBitmap> }>;
+
+function provideDecodedClipboardImage(bitmap: ImageBitmap) {
+  const nativeDecode = vi.fn(() => Promise.resolve(bitmap));
+  vi.stubGlobal('createImageBitmap', nativeDecode);
+  readImageFromClipboardMock.mockImplementation(async ({ decodeImage }: ClipboardDecodeOptions) => ({
+    bitmap: await decodeImage(createRle8BmpBlob(), 'image/bmp'),
+    mimeType: 'image/bmp',
+  }));
+  return nativeDecode;
+}
+
 const paste = () => {
   fireEvent.click(screen.getByRole('button', { name: 'Paste' }));
   return lastPaste;
 };
 
+// These dispatch-only tests have no mounted reducer. Opt in to the two Copy writes, preserving
+// exact accepted clipboard identity; merely recording a dispatch is not Store acceptance.
+const acceptedCopyCanvases = new Set<OffscreenCanvas>();
+function acceptCopyWrites() {
+  dispatchMock.mockImplementation((action: Action) => {
+    if (action.type === 'SET_SELECTION_CLIPBOARD' && action.payload) {
+      storeState.selectionClipboard = action.payload;
+      if (action.payload.bitmap instanceof OffscreenCanvas) acceptedCopyCanvases.add(action.payload.bitmap);
+    } else if (action.type === 'MARK_SELECTION_COPIED') {
+      storeState.selections = storeState.selections.map((selection) =>
+        selection.id === action.payload.id
+          ? {
+              ...selection,
+              metadata: { ...selection.metadata, copiedAtVersion: (selection.metadata?.copiedAtVersion ?? 0) + 1 },
+            }
+          : selection
+      );
+    }
+  });
+}
+
+function resetAcceptedFixtureCopies() {
+  // The fake Store (not the Copy producer) owns only accepted fixture canvases.
+  // The pixel stub resets dimensions to zero; this does not prove native/GPU backing release.
+  for (const canvas of acceptedCopyCanvases) {
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+  acceptedCopyCanvases.clear();
+  storeState.selectionClipboard = null;
+}
+
 const resetStoreState = () => {
-  dispatchMock.mockClear();
+  dispatchMock.mockReset();
   createLayerFromBitmapMock.mockReset();
   createLayerFromBitmapMock.mockResolvedValue(true);
   readImageFromClipboardMock.mockReset();
@@ -209,12 +255,14 @@ describe('useSelectionClipboard', () => {
   });
 
   afterEach(() => {
+    resetAcceptedFixtureCopies();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
   it('copies the active lasso selection from the merged visible canvas into the in-app clipboard', () => {
     stubPixelOffscreenCanvas();
+    acceptCopyWrites();
     render(<ClipboardProbe />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
@@ -228,7 +276,27 @@ describe('useSelectionClipboard', () => {
         sourceTool: 'freehand-lasso',
       }),
     });
-    expect(dispatchMock).toHaveBeenCalledWith({ type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+    expect(dispatchMock).toHaveBeenNthCalledWith(2, { type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+    expect(dispatchMock).toHaveBeenCalledTimes(2);
+    expect(storeState.selectionClipboard).toBe(dispatchMock.mock.calls[0]![0].payload);
+    expect(storeState.selectionClipboard!.bitmap).toMatchObject({ width: 32, height: 42 });
+    expect(storeState.selections[0]?.metadata?.copiedAtVersion).toBe(1);
+  });
+
+  it('retires the private snapshot and does not mark Copy if the Store did not accept the write', () => {
+    stubPixelOffscreenCanvas();
+    const previous = createClipboard();
+    storeState.selectionClipboard = previous;
+    const { result } = renderHook(() => useSelectionClipboard());
+    // Default recording-only dispatch deliberately refuses to publish a new clipboard.
+    expect(result.current.copyActiveSelection()).toBe(false);
+    expect(dispatchMock).toHaveBeenCalledTimes(1);
+    const action = dispatchMock.mock.calls[0]![0];
+    expect(action.type).toBe('SET_SELECTION_CLIPBOARD');
+    expect(action.payload.bitmap).not.toBe(previous.bitmap);
+    expect(action.payload.bitmap).toMatchObject({ width: 0, height: 0 });
+    expect(storeState.selectionClipboard).toBe(previous);
+    expect(storeState.selections[0]?.metadata?.copiedAtVersion).toBeUndefined();
   });
 
   it('rejects an oversized clipboard image before cloning or creating a layer', async () => {
@@ -275,6 +343,12 @@ describe('useSelectionClipboard', () => {
       },
       false,
       undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
       expect.any(Function)
     );
     expect(createLayerFromBitmapMock.mock.calls[0][0].bitmap).not.toBe(clipboardBitmap);
@@ -282,7 +356,7 @@ describe('useSelectionClipboard', () => {
 
   it('pastes a system clipboard image as a centered new layer', async () => {
     const bitmap = createMockImageBitmap(20, 10);
-    readImageFromClipboardMock.mockResolvedValue({ bitmap, mimeType: 'image/png' });
+    provideDecodedClipboardImage(bitmap);
     render(<ClipboardProbe />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
@@ -294,11 +368,16 @@ describe('useSelectionClipboard', () => {
         pos: { x: 40, y: 45, width: 20, height: 10 },
       },
       false,
+      expect.any(Function),
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function),
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // The charge of the operation that decoded it, which the append must find still confirming exactly this bitmap.
+      expect.objectContaining({ keep: expect.any(Function), transfer: expect.any(Function) })
     );
     expect(bitmap.close).not.toHaveBeenCalled();
   });
@@ -330,31 +409,42 @@ describe('useSelectionClipboard', () => {
         pos: { x: 0, y: 40, width: 20, height: 10 },
       },
       false,
+      expect.any(Function),
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function),
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // This reader hands over a bitmap without running the decode callback, so no operation charged it: nothing to carry.
+      undefined
     );
   });
 
-  it('closes a clipboard image decoded for a document that was replaced during the read', async () => {
+  it('closes a clipboard image decoded for a document that was replaced during native decode', async () => {
     const bitmap = createMockImageBitmap(20, 10);
-    let resolveRead!: (value: { bitmap: ImageBitmap; mimeType: string } | null) => void;
-    readImageFromClipboardMock.mockImplementation(
+    let resolveNative!: (value: ImageBitmap) => void;
+    const nativeDecode = vi.fn(
       () =>
-        new Promise((resolve) => {
-          resolveRead = resolve;
+        new Promise<ImageBitmap>((resolve) => {
+          resolveNative = resolve;
         })
     );
+    vi.stubGlobal('createImageBitmap', nativeDecode);
+    readImageFromClipboardMock.mockImplementation(async ({ decodeImage }: ClipboardDecodeOptions) => ({
+      bitmap: await decodeImage(createRle8BmpBlob(), 'image/bmp'),
+      mimeType: 'image/bmp',
+    }));
     render(<ClipboardProbe />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
+    await waitFor(() => expect(nativeDecode).toHaveBeenCalledOnce());
     storeState.documentId = 'incoming-document';
     storeState.documentRevision += 1;
 
     await act(async () => {
-      resolveRead({ bitmap, mimeType: 'image/png' });
+      resolveNative(bitmap);
       await lastPaste;
     });
 
@@ -405,11 +495,16 @@ describe('useSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ bitmap, pos: { x: 49, y: 49, width: 2, height: 2 } }),
       false,
+      expect.any(Function),
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function),
       undefined,
       undefined,
-      expect.any(Function)
+      expect.any(Function),
+      // The charge of the operation that decoded it, which the append must find still confirming exactly this bitmap.
+      expect.objectContaining({ keep: expect.any(Function), transfer: expect.any(Function) })
     );
   });
 
@@ -438,7 +533,7 @@ describe('useSelectionClipboard', () => {
   it('closes a system clipboard bitmap when layer creation rejects', async () => {
     const bitmap = createMockImageBitmap(20, 10);
     const failure = new Error('layer creation failed');
-    readImageFromClipboardMock.mockResolvedValue({ bitmap, mimeType: 'image/png' });
+    provideDecodedClipboardImage(bitmap);
     createLayerFromBitmapMock.mockRejectedValueOnce(failure);
     const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     render(<ClipboardProbe />);
@@ -452,7 +547,7 @@ describe('useSelectionClipboard', () => {
 
   it('closes and reports failure when layer creation is refused', async () => {
     const bitmap = createMockImageBitmap(20, 10);
-    readImageFromClipboardMock.mockResolvedValue({ bitmap, mimeType: 'image/png' });
+    provideDecodedClipboardImage(bitmap);
     createLayerFromBitmapMock.mockResolvedValueOnce(false);
     render(<ClipboardProbe />);
 
@@ -465,7 +560,7 @@ describe('useSelectionClipboard', () => {
 
   it('closes an oversized system clipboard bitmap before creating a layer', async () => {
     const bitmap = createMockImageBitmap(10_001, 10_000);
-    readImageFromClipboardMock.mockResolvedValue({ bitmap, mimeType: 'image/png' });
+    provideDecodedClipboardImage(bitmap);
     render(<ClipboardProbe />);
 
     fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
@@ -618,6 +713,12 @@ describe('pasteSelectionClipboard', () => {
       },
       false,
       undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
       expect.any(Function)
     );
   });
@@ -638,6 +739,12 @@ describe('pasteSelectionClipboard', () => {
         pos: { x: 12, y: 7, width: 300, height: 400 },
       }),
       false,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function)
     );
@@ -660,6 +767,12 @@ describe('pasteSelectionClipboard', () => {
         pos: { x: 75, y: 55, width: 30, height: 40 },
       }),
       false,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function)
     );
@@ -700,6 +813,12 @@ describe('pasteSelectionClipboard', () => {
       expect.objectContaining({ pos: { x: -5, y: -5, width: 30, height: 40 } }),
       false,
       undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
       expect.any(Function)
     );
   });
@@ -719,6 +838,12 @@ describe('pasteSelectionClipboard', () => {
       }),
       false,
       undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
       expect.any(Function)
     );
   });
@@ -737,6 +862,12 @@ describe('pasteSelectionClipboard', () => {
         pos: { x: 20, y: 30, width: 60, height: 40 },
       }),
       false,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function)
     );
@@ -829,6 +960,12 @@ describe('pasteSelectionClipboard', () => {
       expect.objectContaining({ name: 'Layer 1' }),
       false,
       undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
       expect.any(Function)
     );
   });
@@ -846,6 +983,12 @@ describe('pasteSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ name: 'Layer 5' }),
       false,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function)
     );
@@ -865,6 +1008,12 @@ describe('pasteSelectionClipboard', () => {
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ name: 'Layer 8' }),
       false,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
       undefined,
       expect.any(Function)
     );
@@ -951,7 +1100,7 @@ describe('pasteSelectionClipboard', () => {
 
     it('applies the same numbering to the system clipboard image paste', async () => {
       storeState.layers = { a: { name: 'Layer 5' }, b: { name: `Layer ${'9'.repeat(309)}` } };
-      readImageFromClipboardMock.mockResolvedValue({ bitmap: createMockImageBitmap(20, 10), mimeType: 'image/png' });
+      provideDecodedClipboardImage(createMockImageBitmap(20, 10));
       render(<ClipboardProbe />);
 
       fireEvent.click(screen.getByRole('button', { name: 'Paste System Image' }));
@@ -960,11 +1109,15 @@ describe('pasteSelectionClipboard', () => {
       expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
         expect.objectContaining({ name: 'Layer 6' }),
         false,
+        expect.any(Function),
+        expect.any(Function),
+        undefined,
         undefined,
         expect.any(Function),
         undefined,
         undefined,
-        expect.any(Function)
+        expect.any(Function),
+        expect.objectContaining({ keep: expect.any(Function), transfer: expect.any(Function) })
       );
     });
 
@@ -1033,5 +1186,66 @@ describe('pasteSelectionClipboard', () => {
     it('keeps max + 1 for ordinary and zero-padded labels and ignores non-matching names', async () => {
       await expect(pasteWithLayerNames(['Layer 9', 'Layer 007', 'layer 40', 'Layer 3 copy'])).resolves.toBe('Layer 10');
     });
+  });
+});
+
+// The toolbar's Copy button does not go through the keyboard's gate, so the command refuses for itself.
+describe('copying while a file is decoding (PEWORK-1538)', () => {
+  const held = Symbol('held');
+  beforeEach(() => {
+    resetStoreState();
+  });
+  afterEach(() => {
+    openPhysicalScope().release(held);
+    resetAcceptedFixtureCopies();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('allocates and records nothing, keeps the clipboard, and works once the decode has ended', async () => {
+    stubPixelOffscreenCanvas();
+    const Canvas = globalThis.OffscreenCanvas;
+    const allocations = vi.fn();
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class extends Canvas {
+        constructor(width: number, height: number) {
+          allocations(width, height);
+          super(width, height);
+        }
+      }
+    );
+    const previous = createClipboard();
+    storeState.selectionClipboard = previous;
+    acceptCopyWrites();
+    const { result } = renderHook(() => useSelectionClipboard());
+    const commands = async () => {
+      let outcomes: boolean[] = [];
+      await act(async () => {
+        outcomes = [result.current.copyActiveSelection(), await result.current.layerViaCopy()];
+      });
+      return outcomes;
+    };
+
+    expect(openPhysicalScope().hold(held)).toBe(true);
+    expect(openPhysicalScope().startDecoding(held, 'held.png')).toBe(true);
+
+    expect(await commands()).toEqual([false, false]);
+    expect(allocations).not.toHaveBeenCalled();
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+    expect(storeState.selectionClipboard).toBe(previous);
+    expect(storeState.selections[0]?.metadata?.copiedAtVersion).toBeUndefined();
+
+    openPhysicalScope().release(held);
+
+    expect(await commands()).toEqual([true, true]);
+    expect(dispatchMock).toHaveBeenCalledTimes(2);
+    expect(dispatchMock).toHaveBeenNthCalledWith(2, { type: 'MARK_SELECTION_COPIED', payload: { id: 'selection-1' } });
+    expect(storeState.selectionClipboard).not.toBe(previous);
+    expect(storeState.selectionClipboard).toBe(dispatchMock.mock.calls[0]![0].payload);
+    expect(storeState.selectionClipboard!.bitmap).toMatchObject({ width: 32, height: 42 });
+    expect(storeState.selections[0]?.metadata?.copiedAtVersion).toBe(1);
+    expect(createLayerFromBitmapMock).toHaveBeenCalledOnce();
   });
 });

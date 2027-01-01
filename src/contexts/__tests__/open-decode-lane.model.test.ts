@@ -121,6 +121,8 @@ interface ModelHold {
   index: number;
 }
 interface ModelClaim {
+  /** The lifetime (count of unmounts so far) the decode began in. */
+  born: number;
   enter: number;
   file: number;
   refused: boolean;
@@ -128,10 +130,14 @@ interface ModelClaim {
   data: number;
 }
 
-type Holder = { kind: 'reserved'; hold: ModelHold } | { kind: 'decoding' | 'claimed'; enter: ModelEnter };
+type Holder = ({ kind: 'reserved'; hold: ModelHold } | { kind: 'decoding' | 'claimed'; enter: ModelEnter }) & {
+  born: number;
+};
 
 class Model {
   mounted = true;
+  /** Unmounts so far: what a hold or decode began under never becomes current again, even after a remount. */
+  lifetime = 0;
   holder: Holder | null = null;
   clockStartedAt: number | null = null;
   overdue = false;
@@ -150,6 +156,9 @@ class Model {
   private name(file: number) {
     return FILES[file].name;
   }
+  private alive(born: number) {
+    return this.mounted && this.lifetime === born;
+  }
   private disarmClock() {
     this.clockStartedAt = null;
     this.overdue = false;
@@ -163,7 +172,7 @@ class Model {
       this.say(`busy:${holder}:${this.overdue}`);
       return false;
     }
-    this.holder = { kind: 'reserved', hold };
+    this.holder = { kind: 'reserved', hold, born: this.lifetime };
     this.clockStartedAt = this.now;
     this.overdue = false;
     this.say('started');
@@ -194,7 +203,7 @@ class Model {
   }
 
   private begin(request: ModelEnter) {
-    this.holder = { kind: 'decoding', enter: request };
+    this.holder = { kind: 'decoding', enter: request, born: this.holder!.born };
     this.clockStartedAt = this.now;
     this.overdue = false;
     this.starts.push(`${request.file}`);
@@ -212,8 +221,9 @@ class Model {
   decodeEnds(request: ModelEnter, how: 'resolve' | 'reject') {
     if (this.running === request) this.running = null;
     if (how === 'reject') {
+      const current = this.alive(this.holder!.born);
       this.end();
-      if (this.mounted) {
+      if (current) {
         this.say(`dropped:${this.name(request.file)}:failed`);
         this.outcomes.set(request.index, 'reject');
       } else {
@@ -221,14 +231,15 @@ class Model {
       }
       return;
     }
-    if (!this.mounted) {
+    if (!this.alive(this.holder!.born)) {
       this.freed.add(request.index);
       this.end();
       this.outcomes.set(request.index, 'null');
       return;
     }
-    this.holder = { kind: 'claimed', enter: request };
+    this.holder = { kind: 'claimed', enter: request, born: this.holder!.born };
     this.claims.push({
+      born: this.holder.born,
       enter: request.index,
       file: request.file,
       refused: false,
@@ -240,7 +251,7 @@ class Model {
 
   /** What a guard answers right now, and the refusal it records. */
   stillHeld(claim: ModelClaim) {
-    if (this.mounted) return true;
+    if (this.alive(claim.born)) return true;
     claim.refused = true;
     return false;
   }
@@ -263,6 +274,7 @@ class Model {
   /** A hold with no decode is only a promise to ask and ends; a decode keeps its custody. */
   unmount() {
     this.mounted = false;
+    this.lifetime++;
     if (this.holder?.kind === 'reserved') this.end();
   }
 }
@@ -414,12 +426,12 @@ async function execute(steps: readonly Step[]): Promise<Run> {
         }
         const original = claim.release;
         let counted = false;
-        claim.release = () => {
+        claim.release = (outcome) => {
           if (!counted) {
             counted = true;
             unreleased--;
           }
-          original();
+          original(outcome);
         };
       },
       () => {

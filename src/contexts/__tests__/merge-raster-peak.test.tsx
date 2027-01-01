@@ -5,7 +5,10 @@ import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
 import { useHistory } from '../useHistory.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
+import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
+import { markPaintedDocument } from '../painted-document.ts';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
 import type { ImageLayerSource, Layer } from '../layer-types.ts';
 import { MERGE_ACTION, OPEN_DOCUMENT_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
@@ -123,6 +126,55 @@ afterEach(() => {
 });
 
 describe('merge raster ownership and overlap qualification', () => {
+  it('refuses another photo’s paint before capture and accepts the live repaint', async () => {
+    const id = 'live-b';
+    const { result, unmount, canvas } = setup(id);
+    try {
+      const { history, layers } = result.current.store;
+      expect(drawLayersToCanvas(canvas, [raster('foreign', 0, 0, right)], frame)).toBe(true);
+      expect(pixels(canvas)).not.toEqual(composite);
+      markPaintedDocument(canvas, 'departed-a');
+      const capture = vi.mocked(globalThis.createImageBitmap);
+      capture.mockClear();
+      await act(async () => {
+        expect(await result.current.layers.mergeAllLayers()).toBeNull();
+      });
+      expect(capture).not.toHaveBeenCalled();
+      expect(result.current.store.history).toBe(history);
+      expect(result.current.store.layers).toBe(layers);
+
+      expect(drawLayersToCanvas(canvas, Object.values(layers), frame)).toBe(true);
+      markPaintedDocument(canvas, id);
+      await act(async () => {
+        const merged = await result.current.layers.mergeAllLayers();
+        expect(pixels(merged?.bitmap)).toEqual(composite);
+      });
+      expect(result.current.store.history).toHaveLength(history.length + 1);
+    } finally {
+      unmount();
+    }
+  });
+
+  it('checks the paint on both sides of Gallery discard', async () => {
+    const { result, unmount, canvas } = setup('live');
+    const discard = vi.fn(() => markPaintedDocument(canvas, 'other'));
+    const unregister = registerFilterGalleryDraftOwner({ discard, preview: () => null });
+    try {
+      const capture = vi.mocked(globalThis.createImageBitmap);
+      capture.mockClear();
+      markPaintedDocument(canvas, 'other');
+      expect(await result.current.layers.mergeAllLayers()).toBeNull();
+      expect(discard).not.toHaveBeenCalled();
+      markPaintedDocument(canvas, 'live');
+      expect(await result.current.layers.mergeAllLayers()).toBeNull();
+      expect(discard).toHaveBeenCalledTimes(1);
+      expect(capture).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+      unmount();
+    }
+  });
+
   it('retains the single merged raster through undo, redo and a new branch', async () => {
     const id = 'pe1248-merge-history';
     const { result, unmount, canvas } = setup(id);
@@ -279,6 +331,56 @@ describe('merge raster ownership and overlap qualification', () => {
       unmount();
       expect(pending[winner]!.close).toHaveBeenCalledOnce();
       expect(pending[loser]!.close).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  // PEWORK-1841, open: wanted behaviour. A second merge arriving while the first copy is pending should not copy the
+  // canvas too. Today both do, as the stale-result test above records.
+  it.fails('copies the canvas once when a second merge arrives while the first copy is pending', async () => {
+    const id = 'pe1841-second-capture';
+    const { result, unmount, held, setHold } = setup(id);
+    try {
+      setHold(true);
+      let first!: Promise<Layer | null>;
+      let second!: Promise<Layer | null>;
+      act(() => {
+        first = result.current.layers.mergeAllLayers();
+        second = result.current.layers.mergeAllLayers();
+      });
+      const copies = held.length;
+      // Settle whatever started before judging, so nothing stays pending.
+      await act(async () => {
+        held.forEach((request) => request.release());
+        await Promise.allSettled([first, second]);
+      });
+      expect(copies).toBe(1);
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  // PEWORK-1841: whatever comes to refuse an overlapping merge must let go when the copy fails.
+  it('merges again after a copy of the canvas has failed', async () => {
+    const id = 'pe1841-after-rejection';
+    const { result, unmount } = setup(id);
+    try {
+      const error = new Error('injected bitmap allocation failure');
+      vi.mocked(globalThis.createImageBitmap).mockRejectedValueOnce(error);
+      await act(async () => {
+        await expect(result.current.layers.mergeAllLayers()).rejects.toBe(error);
+      });
+      let merged: Layer | null = null;
+      await act(async () => {
+        merged = await result.current.layers.mergeAllLayers();
+      });
+      const layer = merged as Layer | null;
+      if (!layer) throw new Error('Merge refused after a failed copy');
+      expect(pixels(layer.bitmap)).toEqual(composite);
+      expect(Object.keys(result.current.store.layers)).toEqual([layer.id]);
     } finally {
       unmount();
       getAssetRegistry().disposeDocument(id);
@@ -514,4 +616,81 @@ describe('representative merge raster accounting', () => {
       }
     }
   );
+});
+
+/**
+ * PEWORK-1841 (PEMSG-11018): the Store refuses an edit while another file's Open decodes, by returning normally. Merge
+ * does not ask whether its edit was accepted, so it reports the merged layer and keeps the copy it made.
+ */
+describe('a merge whose edit the Store refuses', () => {
+  const token = Symbol('another open');
+  /** Another file takes the page, as an Open does before it decodes. */
+  function beginOtherOpen() {
+    expect(openPhysicalScope().hold(token)).toBe(true);
+    expect(openPhysicalScope().startDecoding(token, 'B.png')).toBe(true);
+  }
+  afterEach(() => {
+    openPhysicalScope().release(token);
+    resetOpenPhysicalScopeForTests();
+  });
+
+  /** Starts a merge, lets the other Open begin while the canvas copy is pending, then delivers the copy. */
+  async function mergeAcrossAnOpen(id: string) {
+    const harness = setup(id);
+    const before = harness.result.current.store.history;
+    harness.setHold(true);
+    let request!: Promise<Layer | null>;
+    act(() => {
+      request = harness.result.current.layers.mergeAllLayers();
+    });
+    expect(harness.held).toHaveLength(1);
+    let merged: Layer | null = null;
+    await act(async () => {
+      beginOtherOpen();
+      harness.held[0]!.release();
+      merged = await request;
+    });
+    return { ...harness, before, merged: merged as Layer | null, copy: harness.held[0]!.bitmap };
+  }
+
+  it('as it is today: reports a merged layer although nothing changed, and keeps the copy', async () => {
+    const id = 'pe1841-plain-refusal';
+    const { result, unmount, before, merged, copy } = await mergeAcrossAnOpen(id);
+    try {
+      expect(merged).not.toBeNull();
+      expect(result.current.store.history).toBe(before);
+      expect(Object.keys(result.current.store.layers)).toEqual(['left', 'right']);
+      expect(copy.close).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  it.fails('answers null and closes the copy once', async () => {
+    const id = 'pe1841-plain-refusal-wanted';
+    const { unmount, merged, copy } = await mergeAcrossAnOpen(id);
+    try {
+      expect(merged).toBeNull();
+      expect(copy.close).toHaveBeenCalledOnce();
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
+
+  it.fails('does not copy the canvas while the other file is already decoding', async () => {
+    const id = 'pe1841-already-decoding';
+    const { result, unmount } = setup(id);
+    try {
+      act(beginOtherOpen);
+      await act(async () => {
+        await result.current.layers.mergeAllLayers();
+      });
+      expect(globalThis.createImageBitmap).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+      getAssetRegistry().disposeDocument(id);
+    }
+  });
 });

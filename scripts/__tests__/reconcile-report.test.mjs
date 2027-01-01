@@ -35,6 +35,18 @@ function fakeRepo() {
   let shallow = false;
   let failing = null; // predicate(args) => true makes the command fail with status 128
   const log = [];
+  // Model the final trailer paragraph for the formats used by the report.
+  const trailers = (body) => {
+    const paragraph =
+      body
+        .trimEnd()
+        .split(/\n\s*\n/)
+        .at(-1) ?? '';
+    return paragraph
+      .split('\n')
+      .filter((line) => /^[A-Za-z0-9-]+:[ \t]*/.test(line))
+      .join('\n');
+  };
   const full = (c) => c;
   const ancestors = (sha) => {
     const seen = new Set();
@@ -89,7 +101,8 @@ function fakeRepo() {
       const sha = rest[rest.length - 1];
       if (!commits.has(sha)) return { status: 128, stdout: '' };
       const { subject, body } = commits.get(sha);
-      return { status: 0, stdout: `${subject}\x1f${body}\n` };
+      const message = rest.some((arg) => arg.includes('%(trailers:')) ? trailers(body) : body;
+      return { status: 0, stdout: `${subject}\x1f${message}\n` };
     }
     if (cmd === 'log' && rest.some((r) => r.startsWith('--grep='))) {
       const ref = rest[0];
@@ -113,7 +126,7 @@ function fakeRepo() {
           .map((c) =>
             format
               ? `${c}\t${commits.get(c).subject}\n`
-              : `${c}\x1f${commits.get(c).subject}\x1f${commits.get(c).body}\x1e\n`
+              : `${c}\x1f${commits.get(c).subject}\x1f${rest.some((arg) => arg.includes('%(trailers:')) ? trailers(commits.get(c).body) : commits.get(c).body}\x1e\n`
           )
           .join(''),
       };
@@ -466,6 +479,13 @@ describe('reconcileRows', () => {
     expect(lines[0]).toBe('code,state,verdict,candidates,card_commits,reasons');
     expect(lines).toHaveLength(7);
     expect(lines[2]).toContain('PEWORK-7,Proposed,landed');
+  });
+
+  it('the CSV keeps formula-leading card text inert', () => {
+    const csv = reconcileToCsv({
+      rows: [{ code: '=1+1', state: '@cmd', verdict: 'landed', candidates: [], cardCommits: [], reasons: ['-2'] }],
+    });
+    expect(csv.split('\n')[1]).toBe("'=1+1,'@cmd,landed,,,'-2");
   });
 });
 
@@ -888,6 +908,24 @@ describe('attribution helpers', () => {
     expect(trailerCodes(undefined)).toEqual([]);
   });
 
+  it('rejects a whole malformed trailer value while preserving explicit code lists', () => {
+    for (const value of [
+      'PEWORK-410, unrelated to PEWORK-41',
+      'not PEWORK-41',
+      'PEWORK-41x',
+      'PEWORK-41_',
+      'PEWORK-41.2',
+    ]) {
+      expect(trailerCodes(`Ticket: ${value}`)).toEqual([]);
+    }
+    expect(trailerCodes('Ticket: pework-41, PEWORK-410, pework-41\nWork-Item: PEDEC-7, PEMSG-2')).toEqual([
+      'PEDEC-7',
+      'PEMSG-2',
+      'PEWORK-41',
+      'PEWORK-410',
+    ]);
+  });
+
   it('urlBaseWords: only words that appear nowhere outside a non-commit URL', () => {
     const only = 'a'.repeat(12);
     const both = 'b'.repeat(12);
@@ -896,6 +934,27 @@ describe('attribution helpers', () => {
     expect([...urlBaseWords(text)]).toEqual([only]);
     expect([...urlBaseWords(`https://x.test/o/r/compare/${only}...${both}`)].sort()).toEqual([only, both].sort());
     expect([...urlBaseWords(undefined)]).toEqual([]);
+  });
+
+  it('attributionOf reads a code that continues into a word character as another token, not as this card', () => {
+    // `PEWORK-41_`, `PEWORK-41x` and `PEWORK-410` are not `PEWORK-41`; a subject that only has them is not about this card at all.
+    for (const subject of ['fix: PEWORK-41_ thing', 'fix: PEWORK-41x thing', 'fix: PEWORK-410 thing']) {
+      expect(attributionOf('PEWORK-41', { commit: 'c'.repeat(40), subject })).toMatchObject({
+        kind: expect.stringMatching(/^(?:none|other-card)$/),
+        attributed: false,
+      });
+    }
+    expect(attributionOf('PEWORK-41', { commit: 'c'.repeat(40), subject: 'fix: PEWORK-41 thing' })).toMatchObject({
+      kind: 'subject',
+      attributed: true,
+    });
+    // A negated subject still reads as negated: it does name the card.
+    expect(
+      attributionOf('PEWORK-41', { commit: 'c'.repeat(40), subject: 'chore: unrelated to PEWORK-41' })
+    ).toMatchObject({
+      kind: 'negated',
+      attributed: false,
+    });
   });
 
   it('attributionOf has no attribution for a word that is not a commit', () => {
@@ -1220,6 +1279,20 @@ describe('against a real git repository (review of PEWORK-293)', () => {
       expect(rowOf(r, 'PEWORK-14').cardCommits).toEqual([]);
       expect(rowOf(r, 'PEWORK-14').verdict).toBe('no-candidates');
       expect(rowOf(r, 'PEWORK-140').cardCommits.map((c) => c.subject)).toEqual(['feat: other (PEWORK-140)']);
+    });
+
+    it('does not attribute malformed trailers, body lookalikes or malformed subject codes', () => {
+      const r = scratchRepo();
+      r.commit('root');
+      const malformed = r.commit('fix: change', 'Ticket: PEWORK-410, unrelated to PEWORK-41');
+      const prose = r.commit('fix: another', 'Ticket: PEWORK-41\n\nThis paragraph follows the example.');
+      const suffix = r.commit('fix: PEWORK-41x and PEWORK-41_');
+      for (const sha of [malformed, prose, suffix]) {
+        const row = rowOf(r, 'PEWORK-41', `done in ${sha}`);
+        expect(row.verdict).toBe('landed-unattributed');
+        expect(row.candidates[0].attribution.attributed).toBe(false);
+      }
+      expect(rowOf(r, 'PEWORK-41').cardCommits).toEqual([]);
     });
 
     it('lists the newest five commits and says when there were more', () => {

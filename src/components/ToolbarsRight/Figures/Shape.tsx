@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, type KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS, TOOLBAR_NUMERIC_READOUT_BOLD_WIDE_CLASS } from '../numeric-readout.ts';
 import { savedArgsPerFigure } from '../../../tools/settings.ts';
 import { usePointerPosition } from '../../../hooks/usePointerPosition.ts';
 import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
@@ -17,7 +18,7 @@ import {
   type ShapeToolMode,
 } from '../../../tools/shape.ts';
 import { isLightColor } from '../../../util/color.ts';
-import { releaseCanvas } from '../../../util/release-canvas.ts';
+import { drawToolPreview, previewLineDash } from '../tool-preview.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 
@@ -25,22 +26,11 @@ const PREVIEW_WIDTH = 96;
 const PREVIEW_HEIGHT = 48;
 
 /**
- * Whether the thumbnail can be drawn from these three numbers. `brushScale` is the workspace contain fit and `dpr`
- * the display ratio; both divide or multiply every length below, so a zero, negative or non-finite one would size a
- * surface from NaN or Infinity. A ratio under which the thumbnail is smaller than a device pixel has no surface to
- * make, and a stroke that is zero, negative, non-finite or underflows to zero once the ratio is applied has nothing to
- * draw (the context ignores a zero line width and keeps the previous one). A negative stroke would also make the
- * margin NaN. The thumbnail stays blank for all of those, and nothing is allocated.
+ * Whether there is a stroke to draw: one that is zero, negative, non-finite or underflows to zero once the display
+ * ratio is applied draws nothing (the context ignores a zero line width and keeps the previous one), and a negative
+ * one would also make the margin NaN. The fit and the ratio themselves are judged by `drawToolPreview`.
  */
-const canDrawPreview = (brushScale: number, dpr: number, lineWidth: number) =>
-  Number.isFinite(brushScale) &&
-  brushScale > 0 &&
-  PREVIEW_HEIGHT * dpr >= 1 &&
-  Number.isFinite(lineWidth) &&
-  lineWidth * dpr > 0 &&
-  // Catches an infinite ratio too, and the fit so small that its inverse overflows. The wider side overflows first;
-  // the height is half of it.
-  Number.isFinite((PREVIEW_WIDTH * dpr) / brushScale);
+const canDrawStroke = (dpr: number, lineWidth: number) => Number.isFinite(lineWidth) && lineWidth * dpr > 0;
 
 /**
  * The tool names this panel is mounted under: `toolsMap` routes all six to it —
@@ -258,48 +248,31 @@ const Shape: React.FC = () => {
   useEffect(() => {
     if (!previewRef.current) return;
 
-    const canvas = previewRef.current;
-    const ctx = canvas.getContext('2d')!;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'low'; // For better performance and sharpness
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    // A fit that is not known yet (0) or not usable leaves the thumbnail blank, not showing the last one.
-    if (!canDrawPreview(brushScale, dpr, lineWidth)) return;
-
-    // `brushScale` is the workspace contain fit (CSS px per document px), so the thumbnail is a
-    // miniature of the stroke at the size it will actually have on the canvas. `dpr` multiplies
-    // every length below: the raster is rendered at DEVICE resolution and then drawn 1:1 into a
-    // dpr-sized backing store. Drawing it scaled instead would put back exactly the softness this
-    // removes, because the source would be a low-resolution bitmap blown up.
-    //
-    // The geometry below is in DOCUMENT units, because that is what the stroke widths, dashes and the
-    // margin mean. The surface is NOT document-sized: `backingScale` is the contain fit, so the
-    // processor draws those units through that scale into a surface that is exactly the thumbnail's own
-    // device size. Sized in document units instead, the surface was `96 * dpr / brushScale` wide, which for
-    // a large photo at a small fit is hundreds of times the thumbnail it is drawn into.
-    const scaledWidth = (PREVIEW_WIDTH * dpr) / brushScale;
-    const scaledHeight = (PREVIEW_HEIGHT * dpr) / brushScale;
-
-    // Always the unconstrained base shape: Circle and Square are Shift-drag
-    // outcomes, not separate tools, so the preview must not imply otherwise.
-    const margin = ((2.5 + Math.sqrt(lineWidth)) * dpr) / brushScale;
-    const start = { x: margin, y: margin };
-    const end = { x: scaledWidth - margin, y: scaledHeight - margin };
-    const previewArgs = { ...args, color, start, end, lineWidth: lineWidth * dpr };
-
-    const [toolCanvas] = shape({
-      size: { width: scaledWidth, height: scaledHeight },
-      backingScale: brushScale,
-    })(previewArgs);
-    try {
-      // 1:1, because the surface is already `PREVIEW_WIDTH * dpr` wide.
-      ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
-    } finally {
-      // The surface was made for this one draw and nothing else holds it, whether the draw succeeded or not.
-      // The thumbnail's own canvas is never released here.
-      releaseCanvas(toolCanvas);
-    }
-  }, [args, brushScale, color, figure, lineWidth, dpr]);
+    // The geometry below is in DOCUMENT units, because that is what the stroke widths, dashes and the margin mean.
+    // Each length is multiplied by `dpr`, like the surface they are drawn on.
+    // Always the unconstrained base shape: Circle and Square are Shift-drag outcomes, not separate tools, so the
+    // preview must not imply otherwise.
+    drawToolPreview(
+      previewRef.current,
+      { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT, dpr, brushScale },
+      canDrawStroke(dpr, lineWidth)
+        ? (params) => {
+            const margin = ((2.5 + Math.sqrt(lineWidth)) * dpr) / brushScale;
+            const start = { x: margin, y: margin };
+            const end = { x: params.size.width - margin, y: params.size.height - margin };
+            return shape(params)({
+              ...args,
+              color,
+              start,
+              end,
+              lineWidth: lineWidth * dpr,
+              lineDash: previewLineDash(args.lineDash, dpr),
+              cornerRadius: cornerRadius * dpr,
+            })[0];
+          }
+        : null
+    );
+  }, [args, brushScale, color, cornerRadius, figure, lineWidth, dpr]);
 
   return (
     <div className="flex flex-row items-center gap-4 h-full">
@@ -307,6 +280,7 @@ const Shape: React.FC = () => {
         Tool mode
         <select
           aria-label="Tool mode"
+          data-bar-pin
           value={toolMode}
           onChange={handleModeChange}
           className="h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800"
@@ -327,10 +301,11 @@ const Shape: React.FC = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Thickness
-          <span className="font-bold text-gray-900 dark:text-gray-200">{lineWidth}px</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_WIDE_CLASS}>{lineWidth}px</span>
         </label>
         <input
           id="thickness-slider"
+          data-bar-pin
           type="range"
           min="0.5"
           max="500"
@@ -347,7 +322,7 @@ const Shape: React.FC = () => {
             htmlFor="corner-radius-slider"
             className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
           >
-            Radius <span className="font-bold text-gray-900 dark:text-gray-200">{cornerRadius}px</span>
+            Radius <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{cornerRadius}px</span>
           </label>
           <input
             id="corner-radius-slider"
@@ -381,12 +356,13 @@ const Shape: React.FC = () => {
             className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
           >
             {figure === 'star' ? 'Points' : 'Sides'}{' '}
-            <span className="font-bold text-gray-900 dark:text-gray-200">
+            <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>
               {sidesDraft === null ? sides : polygonSides(Number(sidesDraft)) || DEFAULT_POLYGON_SIDES}
             </span>
           </label>
           <input
             id={`${figure === 'star' ? 'star-points' : 'polygon-sides'}-input`}
+            data-bar-pin
             aria-label={figure === 'star' ? 'Points' : 'Sides'}
             type="number"
             min={MIN_POLYGON_SIDES}
@@ -407,7 +383,7 @@ const Shape: React.FC = () => {
             htmlFor="star-ratio-slider"
             className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
           >
-            Star Ratio <span className="font-bold text-gray-900 dark:text-gray-200">{starRatio(ratio)}%</span>
+            Star Ratio <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{starRatio(ratio)}%</span>
           </label>
           <input
             id="star-ratio-slider"
@@ -477,7 +453,7 @@ const Shape: React.FC = () => {
               className="flex justify-between mb-2 text-[10px] font-medium text-gray-700 dark:text-gray-300"
             >
               Dash
-              <span className="font-bold text-gray-900 dark:text-gray-200">{lineDash[0]}px</span>
+              <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineDash[0]}px</span>
             </label>
             <input
               id="dash-slider"
@@ -497,7 +473,7 @@ const Shape: React.FC = () => {
               className="flex justify-between mb-2 text-[10px] font-medium text-gray-700 dark:text-gray-300"
             >
               Gap
-              <span className="font-bold text-gray-900 dark:text-gray-200">{lineDash[1]}px</span>
+              <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineDash[1]}px</span>
             </label>
             <input
               id="gap-slider"
@@ -519,7 +495,7 @@ const Shape: React.FC = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Opacity
-          <span className="font-bold text-gray-900 dark:text-gray-200">{Math.round(alpha * 100)}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{Math.round(alpha * 100)}%</span>
         </label>
         <input
           id="alpha-slider"

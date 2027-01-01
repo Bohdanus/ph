@@ -49,6 +49,12 @@ Paste has an allow-list of MIME types (`PREFLIGHTED_CLIPBOARD_MIME_TYPES`): BMP,
 and WebP. AVIF and TIFF are left out on purpose, and a PSD signature is refused outright. See finding 3
 below for how that list can be sidestepped.
 
+While the shared memory policy is installed, system paste is narrower: only a still PNG is eligible. Its header is measured and
+admitted against the ledger before it is decoded, the decoded size must equal the header's width and height, other encodings
+are refused with a visible reason, and an invalid PNG does not fall through to another encoding or item. A rejected bitmap whose
+`close` throws keeps its charge: nothing is credited until that same bitmap is closed, no other encoding is fetched, and the
+next paste retries the close and is refused until it is confirmed. With no policy installed the allow-list above applies unchanged.
+
 ## Decode paths
 
 "16-bit file reaches it" means a 16-bit-per-channel input can arrive at that code through the loader

@@ -45,7 +45,9 @@ const getFocusable = (panel: HTMLElement) =>
  *
  * A key from inside another `aria-modal` dialog is left alone in both modes: such a dialog is
  * stacked above the drawer (the recovery prompt can arrive while the menu is open) and owns its
- * own Escape, Tab wrap and shortcut suppression.
+ * own Escape, Tab wrap and shortcut suppression. While a prompt (`alertdialog`) is stacked over
+ * the drawer, the drawer also neither closes on Escape nor moves the focus on Tab for a key from
+ * anywhere else: a prompt whose buttons are disabled leaves the focus on the body (PEWORK-1496).
  */
 export function useModalA11y(
   isOpen: boolean,
@@ -73,15 +75,23 @@ export function useModalA11y(
       if (dialog && !dialog.contains(panel)) return;
       if (ownsKeyboard) event.stopPropagation();
 
+      const underPrompt = () =>
+        [...document.querySelectorAll('[role="alertdialog"][aria-modal="true"]')].some(
+          (alert) => !alert.contains(panel)
+        );
+
       if (event.key === 'Escape') {
         event.preventDefault();
-        // A prompt stacked over the drawer keeps Escape even when its disabled buttons left the focus on the body.
-        const alerts = [...document.querySelectorAll('[role="alertdialog"][aria-modal="true"]')];
-        if (alerts.every((alert) => alert.contains(panel))) onCloseRef.current();
+        if (!underPrompt()) onCloseRef.current();
         return;
       }
 
       if (event.key !== 'Tab' || !panel) return;
+      if (underPrompt()) {
+        // The drawer's controls are behind the prompt: the focus must not move to them.
+        event.preventDefault();
+        return;
+      }
 
       const focusable = getFocusable(panel);
       if (focusable.length === 0) {

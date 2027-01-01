@@ -156,3 +156,30 @@ export const PATCH_PHOTO_POC_TEST_TIMEOUT_MS = 300_000;
  * measures its bar, opens More and runs an axe scan, so a group of six tools is minutes of work, not seconds.
  */
 export const OPTIONS_BAR_AUDIT_TEST_TIMEOUT_MS = 300_000;
+
+/** A ruler readout layout test that drags long signed measurements across several desktop canvas sizes. */
+export const RULER_READOUT_LAYOUT_TEST_TIMEOUT_MS = 90_000;
+
+/** The options-bar overflow threshold test checks adjacent widths, resize direction, and the open More panel. */
+export const OPTIONS_BAR_OVERFLOW_THRESHOLD_TEST_TIMEOUT_MS = 90_000;
+
+/** Old and new Eraser coverage compared byte for byte over every mode, then a full-resolution stroke. */
+export const ERASER_COVERAGE_PARITY_TEST_TIMEOUT_MS = 180_000;
+
+/** Bounded and whole-raster Eraser reads compared over the case matrix in the real rasterizer. */
+export const ERASER_BOUNDED_READ_TEST_TIMEOUT_MS = 120_000;
+
+/** Several photos opened in the development preview, each decoded, painted and saved. */
+export const MULTI_PHOTO_PREVIEW_TEST_TIMEOUT_MS = 240_000;
+
+/** Regional and whole-raster Gradient output compared over a case matrix and one large photo-sized raster. */
+export const GRADIENT_REGION_PARITY_TEST_TIMEOUT_MS = 120_000;
+
+/** 12 megapixel decodes of `decoded-rgba-upload.spec.ts`, each read back whole beside a second, copied upload. */
+export const DECODED_RGBA_UPLOAD_12MP_TEST_TIMEOUT_MS = 120_000;
+
+/** Regional and whole-raster rectangle masks compared over a case matrix and 12 and 25 megapixel rasters. */
+export const RECTANGLE_REGION_PARITY_TEST_TIMEOUT_MS = 180_000;
+
+/** Old and new Eraser selection coverage compared byte for byte over a case matrix and 12 and 25 megapixel rasters. */
+export const ERASER_RECTANGLE_REGION_PARITY_TEST_TIMEOUT_MS = 300_000;

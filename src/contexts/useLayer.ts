@@ -1,14 +1,25 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireCanvas } from './retire-canvas.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { isEqual } from 'lodash-es';
-import { useStore, type StoreData } from './StoreContext.tsx';
+import { useStore, wasDocumentEditAccepted, type StoreData } from './StoreContext.tsx';
+import { submitOwnWrite, type EditorOperation } from './editor-authority.ts';
 import type { ReplacementApproval } from './UnsavedChangesContext.tsx';
 import type { BitmapSource, Ctx2D, Pos, RectXY, Size } from './general-types.ts';
 import { useSetToolArgs } from './set-tool-args.ts';
-import { admitAppendCopy } from './append-admission.ts';
+import {
+  StaleOwnerError,
+  announceForegroundRefusal,
+  foregroundAdmits,
+  refuseWhileForegroundHeld,
+  refuseWhilePageOperationHeld,
+} from './foreground-authority.ts';
+import type { ResultReceipt } from './open-decode-lane.ts';
+import { beginHeavyResource, pageView, type HeavyRelease } from './open-physical-scope.ts';
+import { admitAppendCopy, claimAppendBacking, type AppendCharge } from './append-admission.ts';
 import {
   carryAppendRefusal,
   commandStatusScope,
@@ -31,13 +42,15 @@ import {
   createLayerOperation,
   createAffineLayerOperation,
   createLayerSource,
+  issuedLayerNames,
   deriveLayerNameAndOrder,
-  nameAfterSourceReplacement,
   getSortedLayersArray,
+  getLiveLayer,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
+import { grownFrameAfter, rasterFrameOf, type RasterFrame } from './raster-frame.ts';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from './layer-renderer.ts';
-import { markPaintedDocument } from './painted-document.ts';
+import { markPaintedDocument, paintedDocument } from './painted-document.ts';
 import { createSmudgePreviewSession, type SmudgePreviewSession } from '../tools/smudge-preview-session.ts';
 import {
   documentSampleStack,
@@ -46,7 +59,11 @@ import {
   type DocumentSampleReadback,
 } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
-import { isDocumentGestureOpen } from '../hooks/document-gesture.ts';
+import {
+  isDocumentGestureOpen,
+  refuseWhileDocumentGestureOpen,
+  refuseWhileOperationHeld,
+} from '../hooks/document-gesture.ts';
 import {
   discardFilterGalleryDraftsBeforeLayerCommand,
   filterGalleryDraftPreviews,
@@ -116,12 +133,14 @@ import type {
   NewHistoryItem,
 } from './history-types.ts';
 import { createHistoryItem } from './history-utils.ts';
+import { newDocumentUpdates } from './new-document.ts';
 import { planHistoryAppend } from './history-append.ts';
 import { derivedLayerPropertyPatch, isSetLayerPropertiesAction, layerPropertyKeyFor } from './history-adapter.ts';
 import type { BitmapLease, LayerPresentationRequest } from './layer-presentation.ts';
 import {
   drawEvaluatedPresentation,
   evaluatePresentation,
+  hasEnabledAffine,
   operationsRetainedAfterBake,
   retainedPresentationOperations,
   stageProcessorInputForTool,
@@ -149,6 +168,18 @@ import {
 } from './affine-transform.ts';
 
 type LayerDrawResult = 'rendered' | 'deferred' | 'failed';
+
+/**
+ * The command that holds the page, named by a write that is its own (PEWORK-1672): the operation the Store's authority issued. Asked
+ * at the entry of the write, before anything is built or discarded: only an operation that is the Store's current one and ready is
+ * believed (a callback, an object shaped like one, an ended or waiting command is none, and the write is refused). Then, with the
+ * EXACT action object right before it is dispatched, it spends the command's one-shot permit on that object; false refuses the write
+ * and nothing is dispatched. It is not a general permission: the Text flush alone takes one, and only down to the two leaves that write.
+ */
+export type OwnedSubmit = EditorOperation;
+
+/** Whether the Store accepted the exact action a writer dispatched, recorded even when the dispatch threw (PEMSG-11350). */
+type WriteReceipt = { accepted: boolean };
 type SmallCapsDraftPreviewResult = LayerDrawResult | 'unavailable' | 'overlay-deferred';
 type SmallCapsEditLayerMode = 'preserve' | 'show-committed' | 'hide-committed';
 
@@ -174,6 +205,9 @@ export type LayerEditParams = {
   /** A sampling stroke's kept composite pixels, handed to the processor. See `DocumentSampleReadback`. */
   documentReadback?: DocumentSampleReadback;
 };
+
+/** A change made to a Background's pixels as it becomes an ordinary layer. `null` abandons the conversion. */
+export type BackgroundEdit = (raster: BitmapSource, bounds: Pos) => { canvas: OffscreenCanvas; args: ToolArgs } | null;
 
 function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
   const safeWidth = Math.max(1, Math.ceil(width));
@@ -400,6 +434,7 @@ export const useLayers = () => {
       canvasRef,
       getCurrentState,
       isStoreMounted,
+      isReleasingBackings,
       isWorkspaceShell,
       toolOverlayRef,
       layers,
@@ -422,11 +457,26 @@ export const useLayers = () => {
       promoteLayerPresentation,
       publishRuntimePresentation,
       adoptLayerBitmaps: storeAdoptLayerBitmaps,
+      ownsReadyOperation,
       hasPendingHistoryReplayPresentation,
     },
     dispatch,
   ] = storeContext;
   const renderedFrom = numberOfSnapshot(storeContext[0]);
+
+  /**
+   * A write that claims to be a command's own, and is not the operation THIS Store issued and still admits (a genuine operation of
+   * another Store is not this Store's command): refused before anything is built, discarded or closed.
+   */
+  const deniesOwner = (owned: OwnedSubmit | undefined) => owned !== undefined && !ownsReadyOperation(owned);
+
+  /**
+   * Asked at the entry of a writer: the Store would refuse its edit only after it had dropped a preview or a draft (PEWORK-1664).
+   * A write is refused here, before it builds or touches anything, while the releases of the previous transition run, and while a
+   * semantic command (a History command) holds the page unless the write is that command's own (`owned`): the draft, the preview
+   * and the overlay it was about to consume are then left as they are.
+   */
+  const refusesEdits = (owned = false) => (isReleasingBackings?.() ?? false) || (!owned && pageView().operationHeld());
 
   const setToolArgs = useSetToolArgs();
   const setFallbackToolArgs = (args: ToolArgs) => {
@@ -561,6 +611,15 @@ export const useLayers = () => {
     clearCanvasBackingStore(overlayCtx);
   }
 
+  /** A fault of what runs after a write the Store accepted cannot undo the write: it is said, never raised (PEMSG-11350). */
+  const reportAfterAccept = (what: string, error: unknown) => {
+    try {
+      console.error(`${what} failed after the Store accepted the write`, error);
+    } catch {
+      // A diagnostic sink that fails cannot be reported to anything, and must not undo an accepted write.
+    }
+  };
+
   // Dispatch can publish the edit and then throw during retirement. In that
   // case the history entry already owns the raster and it must remain live.
   const isPublishedImage = (
@@ -586,8 +645,12 @@ export const useLayers = () => {
       hasUnsavedChanges: boolean;
       fileName: string;
       resolution?: DocumentResolution;
+      /** An Open's file: the replacement carries its receipt, which the Store accepts at the commit. */
+      result?: ResultReceipt;
     },
-    currentLayers: LayersRecord = layers
+    currentLayers: LayersRecord = layers,
+    owned?: OwnedSubmit,
+    receipt?: WriteReceipt
   ): boolean => {
     const entry = createHistoryItem(historyItem);
     if (newDocument) {
@@ -598,23 +661,9 @@ export const useLayers = () => {
         type: 'REPLACE_DOCUMENT',
         payload: {
           documentId: replacementId,
+          result: newDocument.result,
           history: [entry],
-          updates: {
-            layers: { [layer.id]: layer },
-            activeLayerId: layer.id,
-            deletedLayers: {},
-            totalSize: { ...newDocument.size },
-            documentFrame: documentFrameFromSize(newDocument.size),
-            documentResolution: newDocument.resolution ?? null,
-            fileName: newDocument.fileName,
-            hasImage: true,
-            hasUnsavedChanges: newDocument.hasUnsavedChanges,
-            selections: [],
-            activeSelectionId: null,
-            selectionDraft: { status: 'idle' },
-            selectionCleared: null,
-            selectionClipboard: null,
-          },
+          updates: { ...newDocumentUpdates(layer, newDocument), selectionClipboard: null },
         },
       });
       // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.
@@ -626,8 +675,8 @@ export const useLayers = () => {
       return true;
     }
 
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
+    const action = {
+      type: 'COMMIT_DOCUMENT_EDIT' as const,
       payload: {
         updates: {
           layers: insertLayerRecordAfter(currentLayers, layer, historyItem.insertAfterLayerId),
@@ -635,9 +684,25 @@ export const useLayers = () => {
         },
         historyItem: entry,
       },
-    });
+    };
+    // A command's own write spends its permit on this exact object, once, right before it is dispatched; no permit, no dispatch.
+    if (owned && !submitOwnWrite(owned, action)) return false;
+    try {
+      dispatch(action);
+    } finally {
+      // Recorded even when the dispatch threw: the Store's receipt for this exact action tells the caller whether a fault came
+      // before the write or after it.
+      if (receipt) receipt.accepted = wasDocumentEditAccepted(action);
+    }
+    if (!wasDocumentEditAccepted(action)) return false;
     requestPresentation(layer);
     return true;
+  };
+
+  /** Read at the moment of creation: a flushed draft may just have added a row. A new document has no History. */
+  const namesInHistory = () => {
+    const current = getCurrentState();
+    return issuedLayerNames(current.history, current.historyIndex);
   };
 
   const hasPendingDirtyToolState = () =>
@@ -684,7 +749,7 @@ export const useLayers = () => {
     newDocumentOptions: { hasUnsavedChanges?: boolean; resolution?: number } = { hasUnsavedChanges: true }
   ) => {
     // PEWORK-581: the store refuses both a new document and a new layer in the workspace shell.
-    if (isWorkspaceShell()) return;
+    if (isWorkspaceShell() || refusesEdits()) return;
     if (replaceDocument && hasUnpublishedReplay(getCurrentState())) return;
     if ('size' in params && params.size.width > 0 && params.size.height > 0) {
       assertWithinDocumentPixelBudget(params.size, 'Document');
@@ -725,12 +790,18 @@ export const useLayers = () => {
       const liveActiveLayerId = currentState?.activeLayerId;
       layerInsertionAnchor = liveActiveLayerId && currentLayers[liveActiveLayerId] ? liveActiveLayerId : undefined;
     }
-    const newLayer = createLayerSource({ layers: currentLayers, source, insertAfterLayerId: layerInsertionAnchor });
+    const newLayer = createLayerSource({
+      layers: currentLayers,
+      source,
+      insertAfterLayerId: layerInsertionAnchor,
+      issuedNames: replaceDocument ? [] : namesInHistory(),
+    });
 
     _addLayer(
       newLayer,
       {
         layerId: newLayer.id,
+        layerName: newLayer.name,
         actionName: NEW_LAYER_ACTION,
         layerSource: source,
         ...(layerInsertionAnchor !== undefined ? { insertAfterLayerId: layerInsertionAnchor } : {}),
@@ -761,20 +832,43 @@ export const useLayers = () => {
     resolution?: number,
     // Called once the published document references the raster, which the caller must then leave open. This can happen
     // before a later step throws, so a caller that closes a refused raster needs it as well as the result.
-    onBitmapAccepted?: () => void
+    onBitmapAccepted?: () => void,
+    // For a replacement that publishes under a decode custody: runs the publication as that custody's owner, so the Store's
+    // foreground gate admits it (PEWORK-1749). Absent for every other caller, whose writes the gate may refuse.
+    runAsOwner?: <T>(fn: () => T) => T,
+    // For an Open's replacement: the receipt of the file, carried by the replacement the Store accepts it from.
+    result?: ResultReceipt,
+    operationOwner?: HeavyRelease,
+    incomingBacking?: AppendCharge
   ) => {
     // A document gesture owns its in-flight preview until its pointer-up/cancel
     // path decides whether to publish it. Do not let an append commit that draft
     // or change activeLayerId underneath the gesture.
-    if (!replaceDocument && isDocumentGestureOpen()) return false;
+    if (!replaceDocument && (isDocumentGestureOpen() || refusesEdits())) return false;
     // PEWORK-581: the store refuses the layer in the workspace shell, so materialize nothing and report nothing added.
     if (isWorkspaceShell()) return false;
 
     const requestState = getCurrentState();
     const requestDocumentId = requestState.documentId;
     const requestDocumentRevision = requestState.documentRevision;
-    const ownsMaterializedBitmap = typeof (params.bitmap as { close?: unknown }).close !== 'function';
+    // The caller's params may be a live object. Its bitmap is taken here once, and left out of the spread that records the rest of
+    // the params as the layer's source, so no later read can answer differently. This local decides what the input is, whom its
+    // backing belongs to, what is admitted and what is handed to the raster step, whatever a callback in between does to the params.
+    const { bitmap: inputBitmap, ...paramsWithoutBitmap } = params;
+    const ownsMaterializedBitmap = typeof (inputBitmap as { close?: unknown }).close !== 'function';
     const renderIsCurrent = !replaceDocument && renderSnapshotIsCurrent(requestState);
+    // An input that arrives with the charge of the operation that decoded it (a system Paste) is appended only if that exact charge
+    // still confirms exactly this bitmap, for this operation, and has not been spent or released: a close-bearing bitmap is not proof
+    // of its own backing. The claim is one-shot, and `incomingCurrent` asks it again at every step that follows a callback.
+    // A close-bearing input carried without a charge is the caller's own bitmap and is appended without a claim.
+    const incomingProof =
+      replaceDocument || ownsMaterializedBitmap || !incomingBacking
+        ? null
+        : claimAppendBacking(incomingBacking, operationOwner, inputBitmap);
+    const incomingCurrent = () =>
+      replaceDocument || ownsMaterializedBitmap || !incomingBacking || incomingProof?.() === true;
+    if (!incomingCurrent()) return false;
+
     if (!replaceDocument) {
       // Staged tool state belongs to this render, but cache-only publications may
       // have advanced the live layer records. Admit only the logical snapshot and
@@ -789,119 +883,187 @@ export const useLayers = () => {
       }
     }
 
-    // PEWORK-1443: asked before the copy, and before the flush below, which a refusal could not take back.
-    const admission = !replaceDocument && ownsMaterializedBitmap ? admitAppendCopy(params.bitmap) : null;
-    if (admission && !admission.ok) {
-      reportAppendRefusal(admission.refusal, commandStatusScope(requestState));
+    // Independent append gets one real operation, or an explicit same-owner
+    // grant from Paste. Never borrow an ambient heavy owner.
+    const ownsOperation = !replaceDocument && operationOwner === undefined;
+    const appendOwner = replaceDocument ? undefined : (operationOwner ?? pageView().holdHeavy('layer append'));
+    if (!replaceDocument && !appendOwner) {
+      reportAppendRefusal(
+        { code: 'over-memory-budget', message: 'Layer not added: another operation owns the editor.' },
+        commandStatusScope(requestState)
+      );
       return false;
     }
-    if (!replaceDocument) retireAppendRefusal();
-    const charge = admission?.charge;
-
-    let bitmap: ImageLayerSource['bitmap'] | undefined;
-    let publication: {
-      layerId: LayerId;
-      history: ReturnType<typeof getCurrentState>['history'];
-      statusScope: string;
-    } | null = null;
-    let transferred = false;
-    // A new layer goes to the document it was asked for, so that one stays on screen until the raster is ready.
-    const endWork = replaceDocument ? undefined : beginLayerWork(requestDocumentId);
-    // The published raster changes hands: the presentation scope gets it, and its charge with it.
-    const handOver = (published: ImageLayerSource['bitmap']) => {
-      const release = charge?.keep(published as ImageBitmap);
-      // A replacement leaves the document a reason was about, so it takes none with it.
-      if (publication && !replaceDocument) {
-        carryAppendRefusal(publication.statusScope, commandStatusScope(getCurrentState()));
-      }
-      try {
-        onBitmapAccepted?.();
-      } finally {
-        // The layer, source and history aliases name the same raster.
-        adoptLayerBitmaps([published], release && { documentId: requestDocumentId, release });
-      }
-    };
+    const command = appendOwner ? beginHeavyResource(appendOwner) : undefined;
+    if (appendOwner && !command) {
+      if (ownsOperation) appendOwner();
+      reportAppendRefusal(
+        { code: 'over-memory-budget', message: 'Layer not added: another operation owns the editor.' },
+        commandStatusScope(requestState)
+      );
+      return false;
+    }
     try {
-      // When the render is stale but there is no staged tool work, the dirty
-      // commit would be a no-op. Skip that stale closure and let the append below
-      // use the live layer record after raster materialization. A staged preview
-      // still requires a current render because its writer publishes a full map.
-      if (renderIsCurrent) {
-        // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
-        discardFilterGalleryDraftsBeforeLayerCommand();
-        if (commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null) return false;
-      }
-      bitmap = await immutableRaster(params.bitmap);
-
-      // PEWORK-601: an edit made while the raster materialised is asked about. A request that can no longer open is not.
-      while (
-        approval &&
-        !approval.isCurrent() &&
-        isStoreMounted() &&
-        !isWorkspaceShell() &&
-        (!isCurrentRequest || isCurrentRequest())
-      ) {
-        if (!(await approval.renew())) return false;
-      }
-
-      const latestState = getCurrentState();
-      const requestIsCurrent =
-        latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
-      if (
-        !isStoreMounted() ||
-        // Parked while the raster was materialized: a replacement has no request identity of its own to catch this.
-        isWorkspaceShell() ||
-        (isCurrentRequest && !isCurrentRequest()) ||
-        (!replaceDocument && (!requestIsCurrent || isDocumentGestureOpen()))
-      ) {
+      command?.start();
+      // PEWORK-1443: asked before the copy, and before the flush below, which a refusal could not take back.
+      const admission =
+        !replaceDocument && ownsMaterializedBitmap && appendOwner ? admitAppendCopy(inputBitmap, appendOwner) : null;
+      if (admission && !admission.ok) {
+        reportAppendRefusal(admission.refusal, commandStatusScope(requestState));
         return false;
       }
+      const charge = admission?.charge;
 
-      // Rebase concurrent valid appends onto the live layer record.
-      const currentLayers = replaceDocument ? {} : latestState.layers;
-      const source: ImageLayerSource = {
-        kind: 'image',
-        ...params,
-        ...(resolvePos ? { pos: resolvePos(latestState) } : {}),
-        bitmap,
+      let bitmap: ImageLayerSource['bitmap'] | undefined;
+      let publication: {
+        layerId: LayerId;
+        history: ReturnType<typeof getCurrentState>['history'];
+        statusScope: string;
+      } | null = null;
+      let transferred = false;
+      let privateRelease: (() => void) | undefined;
+      // A new layer goes to the document it was asked for, so that one stays on screen until the raster is ready.
+      let endWork: (() => void) | undefined;
+      // The published raster changes hands: the presentation scope gets it, and its charge with it.
+      const handOver = (published: ImageLayerSource['bitmap']) => {
+        const release = privateRelease;
+        // A replacement leaves the document a reason was about, so it takes none with it.
+        try {
+          if (publication && !replaceDocument) {
+            carryAppendRefusal(publication.statusScope, commandStatusScope(getCurrentState()));
+          }
+          onBitmapAccepted?.();
+        } finally {
+          // The layer, source and history aliases name the same raster.
+          // Once the Store accepted the exact edit, only its retained document custody may close this raster.
+          adoptLayerBitmaps([published], release && { documentId: requestDocumentId, release });
+          charge?.transfer();
+        }
       };
-      const newLayer = createLayerSource({ layers: currentLayers, source });
-      publication = {
-        layerId: newLayer.id,
-        history: latestState.history,
-        statusScope: commandStatusScope(latestState),
-      };
-      const taken = _addLayer(
-        newLayer,
-        { layerId: newLayer.id, actionName: NEW_LAYER_ACTION, layerSource: source },
-        replaceDocument
-          ? {
-              size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
-              hasUnsavedChanges: false,
-              fileName: params.name ?? '',
-              resolution,
+      try {
+        if (!replaceDocument) {
+          retireAppendRefusal();
+          endWork = beginLayerWork(requestDocumentId);
+        }
+        // When the render is stale but there is no staged tool work, the dirty
+        // commit would be a no-op. Skip that stale closure and let the append below
+        // use the live layer record after raster materialization. A staged preview
+        // still requires a current render because its writer publishes a full map.
+        if (renderIsCurrent) {
+          // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
+          discardFilterGalleryDraftsBeforeLayerCommand();
+          if (commitDirtyTool(false, undefined, { baseLayers: requestState.layers }) === null) return false;
+        }
+        // Dirty-tool cleanup was an external callback boundary. Check immediately before native copy.
+        if (pageView().retryUnsettledMemory() || (command && !command.current()) || !incomingCurrent()) return false;
+        charge?.start();
+        bitmap = await immutableRaster(inputBitmap);
+        if (charge) {
+          privateRelease = charge.keep(bitmap as ImageBitmap);
+          if (!privateRelease) return false;
+        }
+
+        // PEWORK-601: an edit made while the raster materialised is asked about. A request that can no longer open is not.
+        while (
+          approval &&
+          !approval.isCurrent() &&
+          isStoreMounted() &&
+          !isWorkspaceShell() &&
+          (!isCurrentRequest || isCurrentRequest())
+        ) {
+          if (!(await approval.renew())) return false;
+        }
+
+        const latestState = getCurrentState();
+        const requestIsCurrent =
+          latestState.documentId === requestDocumentId && latestState.documentRevision === requestDocumentRevision;
+        if (
+          !isStoreMounted() ||
+          // Parked while the raster was materialized: a replacement has no request identity of its own to catch this.
+          isWorkspaceShell() ||
+          (isCurrentRequest && !isCurrentRequest()) ||
+          (!replaceDocument && (!requestIsCurrent || isDocumentGestureOpen() || !command?.current()))
+        ) {
+          return false;
+        }
+
+        // Rebase concurrent valid appends onto the live layer record.
+        const currentLayers = replaceDocument ? {} : latestState.layers;
+        const source: ImageLayerSource = {
+          kind: 'image',
+          ...paramsWithoutBitmap,
+          ...(resolvePos ? { pos: resolvePos(latestState) } : {}),
+          bitmap,
+        };
+        const newLayer = createLayerSource({
+          layers: currentLayers,
+          source,
+          issuedNames: replaceDocument ? [] : namesInHistory(),
+        });
+        publication = {
+          layerId: newLayer.id,
+          history: latestState.history,
+          statusScope: commandStatusScope(latestState),
+        };
+        const publish = () =>
+          _addLayer(
+            newLayer,
+            { layerId: newLayer.id, layerName: newLayer.name, actionName: NEW_LAYER_ACTION, layerSource: source },
+            replaceDocument
+              ? {
+                  size: params.isBedrock ? params.size : { width: params.pos.width, height: params.pos.height },
+                  hasUnsavedChanges: false,
+                  fileName: params.name ?? '',
+                  resolution,
+                  result,
+                }
+              : undefined,
+            currentLayers
+          );
+        if ((command && !command.current()) || !incomingCurrent()) return false;
+        let taken: boolean;
+        try {
+          taken = runAsOwner ? runAsOwner(publish) : publish();
+        } catch (error) {
+          // A command that no longer holds the page publishes nothing, which is what a replacement the Store refused did.
+          if (!(error instanceof StaleOwnerError)) throw error;
+          taken = false;
+        }
+        // A replacement the store refused published nothing: no raster changes hands, the copy made for it is closed below,
+        // and the caller is told it was not opened.
+        if (!taken) return false;
+        transferred = true;
+        handOver(bitmap);
+        return true;
+      } finally {
+        try {
+          endWork?.();
+        } finally {
+          try {
+            if (!transferred && bitmap) {
+              if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
+                // A post-publication failure leaves the new layer and history live.
+                handOver(bitmap);
+              } else if (privateRelease) {
+                privateRelease();
+              } else if (ownsMaterializedBitmap && !charge) {
+                // Replacement conversion remains the Open owner's private result.
+                const rejected = bitmap as ImageBitmap;
+                pageView().retire(rejected, () => {
+                  rejected.close();
+                  return true;
+                });
+              }
             }
-          : undefined,
-        currentLayers
-      );
-      // A replacement the store refused published nothing: no raster changes hands, the copy made for it is closed below,
-      // and the caller is told it was not opened.
-      if (!taken) return false;
-      transferred = true;
-      handOver(bitmap);
-      return true;
-    } finally {
-      endWork?.();
-      if (!transferred && bitmap) {
-        if (publication && isPublishedImage(publication.layerId, bitmap, publication.history)) {
-          // A post-publication failure leaves the new layer and history live.
-          handOver(bitmap);
-        } else if (ownsMaterializedBitmap) {
-          (bitmap as ImageBitmap).close();
+          } finally {
+            // Only now that the copy is gone or was never made; a no-op once the charge moved to the published copy.
+            charge?.abandon();
+          }
         }
       }
-      // Only now that the copy is gone or was never made; a no-op once the charge moved to the published copy.
-      charge?.abandon();
+    } finally {
+      command?.finish();
+      if (ownsOperation) appendOwner?.();
     }
   };
   const buildLayerFromTool = (
@@ -948,14 +1110,25 @@ export const useLayers = () => {
       } as ToolLayerSource; // clone args anyway
     }
 
-    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale });
+    const newLayer = createLayerSource({ layers: currentLayers, source, backingScale, issuedNames: namesInHistory() });
     return { newLayer, source };
   };
 
-  const createLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>) => {
+  /**
+   * Creates a layer from a tool's draft and answers it only when the Store accepted it. Refused before anything is built while a
+   * file is opened or a command that is not `owned` holds the page; refused after the build, the layer is private staging that is
+   * given back and the overlay and the draft stay as they were.
+   */
+  const createLayerFromTool = (
+    sourceArgs: Optional<FullArgs, 'pos'>,
+    owned?: OwnedSubmit,
+    receipt: WriteReceipt = { accepted: false }
+  ) => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      deniesOwner(owned) ||
+      refusesEdits(owned !== undefined) ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
@@ -963,20 +1136,42 @@ export const useLayers = () => {
     ) {
       return null;
     }
+    if (!foregroundAdmits()) {
+      announceForegroundRefusal();
+      return null;
+    }
     const currentLayers = current.layers;
     const { newLayer, source } = buildLayerFromTool(sourceArgs, dpr, currentLayers);
 
-    // `_addLayer` publishes the layer and requests its presentation cache.
-    _addLayer(
-      newLayer,
-      {
-        layerId: newLayer.id,
-        actionName: NEW_LAYER_ACTION,
-        layerSource: source,
-      },
-      undefined,
-      currentLayers
-    );
+    // Until the Store accepts the layer its raster is this call's own, whether the write was refused or threw. Once accepted the
+    // History owns it, and a fault that comes after (PEWORK-1879) must leave it live.
+    const retirePrivateRaster = () => {
+      if (newLayer.tmpCanvas && 'width' in newLayer.tmpCanvas) retireCanvas(newLayer.tmpCanvas);
+    };
+    let accepted: boolean;
+    try {
+      // `_addLayer` publishes the layer and requests its presentation cache.
+      accepted = _addLayer(
+        newLayer,
+        {
+          layerId: newLayer.id,
+          layerName: newLayer.name,
+          actionName: NEW_LAYER_ACTION,
+          layerSource: source,
+        },
+        undefined,
+        currentLayers,
+        owned,
+        receipt
+      );
+    } catch (error) {
+      if (!receipt.accepted) retirePrivateRaster();
+      throw error;
+    }
+    if (!accepted) {
+      retirePrivateRaster();
+      return null;
+    }
 
     clearOverlay();
     return newLayer;
@@ -1012,24 +1207,37 @@ export const useLayers = () => {
     }
     return {
       ...layer,
-      name: nameAfterSourceReplacement(layer, rebuilt),
       source: rebuilt.source,
       pos: { ...rebuilt.pos },
       bitmap: rebuilt.bitmap,
       tmpCanvas: rebuilt.tmpCanvas,
       presentationBounds: null,
+      // A new source is a new raster: no earlier growth applies to it (PEWORK-2027).
+      grownFrame: undefined,
     };
   };
 
-  const replaceLayerSource = (id: LayerId, source: EditableToolLayerSource): Layer | null => {
+  /** Replaces a layer's tool source and answers it only when the Store accepted it; refused, the preview and the layer stay as they were. */
+  const replaceLayerSource = (
+    id: LayerId,
+    source: EditableToolLayerSource,
+    owned?: OwnedSubmit,
+    receipt?: WriteReceipt
+  ): Layer | null => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      deniesOwner(owned) ||
+      refusesEdits(owned !== undefined) ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
       !renderSnapshotIsCurrent(current)
     ) {
+      return null;
+    }
+    if (!foregroundAdmits()) {
+      announceForegroundRefusal();
       return null;
     }
     const currentLayers = current.layers;
@@ -1042,12 +1250,18 @@ export const useLayers = () => {
       return layer;
     }
 
-    delete previewLayersRef.current[id];
     const item = {
       layerId: id,
       actionName: REPLACE_LAYER_SOURCE_ACTION,
       args: { source: nextLayer.source },
     } as const;
+    // The replacement's raster is private until the Store accepts it: given back when the write is refused, and when anything that
+    // builds or permits the write throws before the dispatch.
+    const refuse = () => {
+      if (nextLayer.tmpCanvas && nextLayer.tmpCanvas !== layer.tmpCanvas && 'width' in nextLayer.tmpCanvas)
+        retireCanvas(nextLayer.tmpCanvas);
+      return null;
+    };
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     try {
       planned = planHistoryAppend({
@@ -1063,15 +1277,47 @@ export const useLayers = () => {
     } catch (error) {
       console.error('Unable to plan durable history for a layer source edit', error);
     }
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
+    let historyItem: ReturnType<typeof createHistoryItem>;
+    try {
+      historyItem = planned?.entry ?? createHistoryItem(item);
+    } catch (error) {
+      refuse();
+      throw error;
+    }
+    const action = {
+      type: 'COMMIT_DOCUMENT_EDIT' as const,
       payload: {
         updates: { layers: { ...current.layers, [id]: nextLayer } },
-        historyItem: planned?.entry ?? createHistoryItem(item),
+        historyItem,
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
-    });
+    };
+    let permitted: boolean;
+    try {
+      permitted = !owned || submitOwnWrite(owned, action);
+    } catch (error) {
+      refuse();
+      throw error;
+    }
+    if (!permitted) return refuse();
+    let thrown: { error: unknown } | undefined;
+    try {
+      dispatch(action);
+    } catch (error) {
+      thrown = { error };
+    }
+    const accepted = wasDocumentEditAccepted(action);
+    if (receipt) receipt.accepted = accepted;
+    if (!accepted) {
+      refuse();
+      if (thrown) throw thrown.error;
+      return null;
+    }
+    // The preview that this replacement consumed goes only now that it is accepted, and also when something after the Store's
+    // acceptance threw: left behind, a later flush would write it a second time.
+    delete previewLayersRef.current[id];
+    if (thrown) throw thrown.error;
     return nextLayer;
   };
 
@@ -1090,6 +1336,8 @@ export const useLayers = () => {
     expectedPreview,
     documentReadback,
   }: LayerEditParams): boolean => {
+    // Before `refuse`, which would drop the preview.
+    if (refusesEdits()) return false;
     let ownsStagedPreview = false;
     const refuse = () => {
       const current = getCurrentState();
@@ -1198,6 +1446,8 @@ export const useLayers = () => {
     // window. The synchronous store may still contain a presentation-only publication from a prior
     // event; `renderSnapshotIsCurrent` admits that case, and the owned commit is rebased onto the
     // latest layer record below so caches on unrelated layers are preserved.
+    // Read before the flush consumes the preview.
+    const rasterFrame = previewLayersRef.current[id]?.rasterFrame;
     const committedLayers = commitDirtyTool(true, id, { baseLayers: initialState.layers });
     if (committedLayers === null) return refuse();
     const latestState = getCurrentState();
@@ -1227,7 +1477,12 @@ export const useLayers = () => {
     const outgoingLayers = { ...latestState.layers, [id]: committedLayerWithCurrentCache };
     const committedArgs = normalizeCommittedToolArgs(committedLayerWithCurrentCache, toolArgs, latestLayer);
     if (!committedArgs) return refuse();
-    const item = { layerId: id, actionName: TOOL_ACTION, args: committedArgs } as const;
+    const item = {
+      layerId: id,
+      actionName: TOOL_ACTION,
+      args: committedArgs,
+      ...(rasterFrame ? { rasterFrame } : {}),
+    } as const;
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     try {
       planned = planHistoryAppend({
@@ -1249,8 +1504,8 @@ export const useLayers = () => {
     // Recheck the live record at the publication boundary. This protects the layer set independently
     // of the render closure used to stage the tool preview.
     if (!latestState.layers[id]) return refuse();
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
+    const action = {
+      type: 'COMMIT_DOCUMENT_EDIT' as const,
       payload: {
         updates: {
           layers: outgoingLayers,
@@ -1260,8 +1515,10 @@ export const useLayers = () => {
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
-    });
-    return true;
+    };
+    dispatch(action);
+    // The Store can turn a write down without throwing, so only its receipt is acceptance (PEWORK-1255).
+    return wasDocumentEditAccepted(action) || refuse();
   };
 
   /**
@@ -1288,6 +1545,7 @@ export const useLayers = () => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      refusesEdits() ||
       isDocumentGestureOpen() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
@@ -1431,6 +1689,32 @@ export const useLayers = () => {
     return true;
   };
 
+  /**
+   * A Text draft's write, judged by the Store's receipt for the exact action it dispatched and not by whether the write returned
+   * (PEMSG-11350). A fault before the receipt is the caller's error: nothing was written, the draft stays and the writer gave back
+   * its raster. A fault after it (a listener, the presentation request, the overlay) is said and the write stands: answering
+   * 'stood' lets the flush spend the draft once, so the next flush cannot write it a second time.
+   */
+  const writeTextDraft = (write: (receipt: WriteReceipt) => Layer | null): Layer | 'stood' | null => {
+    const receipt: WriteReceipt = { accepted: false };
+    try {
+      return write(receipt);
+    } catch (error) {
+      if (!receipt.accepted) throw error;
+      reportAfterAccept('The Text write', error);
+      return 'stood';
+    }
+  };
+
+  /** The overlay of an accepted draft: a fault here cannot undo the write, and must not keep the flush from finishing. */
+  const clearOverlayAfterAccept = () => {
+    try {
+      clearOverlay();
+    } catch (error) {
+      reportAfterAccept('Clearing the overlay', error);
+    }
+  };
+
   // honestly, the only dirty tool that needs saving is text and maybe crop
   /**
    * `ownedLayerId` is the ownership scope, and `undefined` is "every preview the map holds".
@@ -1456,12 +1740,23 @@ export const useLayers = () => {
     {
       preservePreviewState = false,
       baseLayers: requestedBaseLayers = layers,
-    }: { preservePreviewState?: boolean; baseLayers?: LayersRecord } = {}
+      owned,
+    }: { preservePreviewState?: boolean; baseLayers?: LayersRecord; owned?: OwnedSubmit } = {}
   ): LayersRecord | null => {
     const requestState = getCurrentState();
     const requestIsCurrentDocument =
       requestState.documentId === documentId && requestState.documentRevision === documentRevision;
-    if (!isStoreMounted() || !requestIsCurrentDocument) return null;
+    // A command's own flush is the Text draft and nothing else: any other tool's commit goes through no permit.
+    if (owned && (toolName !== 'text' || ownedLayerId !== undefined)) return null;
+    // Before any of the branches below, which close a Text draft with no Store write to refuse. The dry run that keeps previews is
+    // never Text's; a Text draft asked that way is refused like any other flush while a command holds the page.
+    if (deniesOwner(owned)) return null;
+    if (
+      !isStoreMounted() ||
+      !requestIsCurrentDocument ||
+      ((!preservePreviewState || toolName === 'text') && refusesEdits(owned !== undefined))
+    )
+      return null;
     const baseLayers = requestIsCurrentDocument ? requestState.layers : requestedBaseLayers;
     // can be run safely if no dirty layer
 
@@ -1493,11 +1788,18 @@ export const useLayers = () => {
 
         const replacementArgs = { ...args, text: '', rect: originalRect, placeholderUntouched: false };
         delete replacementArgs.editingLayerId;
-        const replaced = replaceLayerSource(activeLayer.id, {
-          kind: 'tool',
-          args: replacementArgs,
-          pos: { ...originalPos },
-        });
+        const replaced = writeTextDraft((receipt) =>
+          replaceLayerSource(
+            activeLayer.id,
+            {
+              kind: 'tool',
+              args: replacementArgs,
+              pos: { ...originalPos },
+            },
+            owned,
+            receipt
+          )
+        );
         if (!replaced) return null;
 
         const { editingLayerId, ...persistedArgs } = args;
@@ -1505,8 +1807,8 @@ export const useLayers = () => {
         const cleared = clearTextDraftArgs(persistedArgs);
         if (setToolArgs) setToolArgs(cleared);
         else setFallbackToolArgs(cleared);
-        clearOverlay();
-        return { ...baseLayers, [activeLayer.id]: replaced };
+        clearOverlayAfterAccept();
+        return replaced === 'stood' ? getCurrentState().layers : { ...baseLayers, [activeLayer.id]: replaced };
       }
 
       // An emptied new draft has no source to replace. Close it on implicit commit rather than
@@ -1583,7 +1885,7 @@ export const useLayers = () => {
             },
             pos,
           };
-          const replaced = replaceLayerSource(activeLayer.id, source);
+          const replaced = writeTextDraft((receipt) => replaceLayerSource(activeLayer.id, source, owned, receipt));
           if (!replaced) return null;
 
           const { editingLayerId, ...persistedArgs } = args;
@@ -1591,21 +1893,28 @@ export const useLayers = () => {
           const cleared = clearTextDraftArgs(persistedArgs);
           if (setToolArgs) setToolArgs(cleared);
           else setFallbackToolArgs(cleared);
-          clearOverlay();
-          return { ...baseLayers, [activeLayer.id]: replaced };
+          clearOverlayAfterAccept();
+          return replaced === 'stood' ? getCurrentState().layers : { ...baseLayers, [activeLayer.id]: replaced };
         }
       }
       if (requestedLayerId) return null;
 
       const { editingLayerId, ...persistedArgs } = args;
       void editingLayerId;
-      const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } });
+      const layer = writeTextDraft((receipt) =>
+        createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } }, owned, receipt)
+      );
       if (!layer) return null;
       const cleared = clearTextDraftArgs(persistedArgs);
       if (setToolArgs) {
         setToolArgs(cleared);
       } else {
         setFallbackToolArgs(cleared);
+      }
+      // The writer clears the overlay itself once it answers a layer; after a fault it did not get that far.
+      if (layer === 'stood') {
+        clearOverlayAfterAccept();
+        return getCurrentState().layers;
       }
       return { ...baseLayers, [layer.id]: layer };
     }
@@ -1616,7 +1925,7 @@ export const useLayers = () => {
     // asks for a cache promotion.
     const pendingPresentations = new Map<LayerId, Layer>();
 
-    const pendingToolEdits: Array<{ layerId: LayerId; args: ToolArgs | object }> = [];
+    const pendingToolEdits: Array<{ layerId: LayerId; args: ToolArgs | object; rasterFrame?: RasterFrame }> = [];
     // A Filter Gallery draft is not a pending edit: only its Apply commits it (PEWORK-240). An
     // unscoped flush that did not discard it first (export, the autosave snapshot) leaves the
     // exact record an open gallery's draft installed out of the layers it returns and the history
@@ -1688,7 +1997,8 @@ export const useLayers = () => {
       hasPreviewLayers = true;
       if (preview.toolArgs) {
         const committedArgs = normalizeCommittedToolArgs(layer, preview.toolArgs, liveLayer);
-        if (committedArgs) pendingToolEdits.push({ layerId: id, args: committedArgs });
+        if (committedArgs)
+          pendingToolEdits.push({ layerId: id, args: committedArgs, rasterFrame: preview.rasterFrame });
       }
       if (layer.tmpCanvas) pendingPresentations.set(id, layer);
     }
@@ -1722,6 +2032,7 @@ export const useLayers = () => {
             layerId: pendingEdit.layerId,
             actionName: TOOL_ACTION,
             args: pendingEdit.args,
+            ...(pendingEdit.rasterFrame ? { rasterFrame: pendingEdit.rasterFrame } : {}),
           } as const;
           let planned: ReturnType<typeof planHistoryAppend> | undefined;
           try {
@@ -1886,7 +2197,7 @@ export const useLayers = () => {
 
   const getCurrentLayerWriteState = () => {
     const current = getCurrentState();
-    if (!isStoreMounted() || isDocumentGestureOpen()) return null;
+    if (!isStoreMounted() || refusesEdits() || isDocumentGestureOpen()) return null;
     if (!layerWriteToken || !checkDataToken(layerWriteToken, liveSessionObservation(current)).ok) return null;
     return current;
   };
@@ -2015,10 +2326,9 @@ export const useLayers = () => {
     // The runtime layer takes the DERIVED patch, not the caller's: the durable
     // entry is what the store will publish, and letting a caller reach the live
     // layer with fields legacy replay would ignore makes the layer change on
-    // commit and not revert. Falls back to the validated snapshot only when the
-    // derivation refused, which keeps the pre-derivation behaviour for a
-    // malformed rename.
-    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? snapshot;
+    // commit and not revert. When nothing could be derived it takes the named
+    // property alone, for the same reason: a rename may arrive with extra fields.
+    const runtimePatch = derivedLayerPropertyPatch(planned?.durableEntry) ?? { [key]: value };
     const newLayers = { ...current.layers, [id]: { ...layer, ...runtimePatch } } as LayersRecord;
     dispatch({
       type: 'COMMIT_DOCUMENT_EDIT',
@@ -2083,7 +2393,25 @@ export const useLayers = () => {
     moveLayerAfter(currentActiveLayerId, afterWhichLayerId);
   };
 
-  const setActiveLayer = (id?: LayerId | null) => dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
+  /** Chooses the active layer. `false` means it was refused and nothing changed, so a caller must not go on as if it had chosen. */
+  const setActiveLayer = (id?: LayerId | null): boolean => {
+    // A pending asynchronous edit (PH-03) is aimed at the layer that is active: choosing another is refused, and said, rather than
+    // retargeting what the user already asked for (PEWORK-1633). A pointer gesture does not gate this, as a tool selects layers in its own.
+    // Nor while a semantic command (a History command) holds the page: refused, and said, as the Store would refuse it unsaid.
+    // Nor while a file is being opened: the Store drops the choice then, and `true` would let a caller act on it (PEWORK-1656).
+    if (refuseWhileOperationHeld() || refuseWhilePageOperationHeld() || refuseWhileForegroundHeld() || refusesEdits())
+      return false;
+    // A caller rendered before its layer was removed or its document replaced is refused here (PEWORK-2154). A later edit of
+    // the same document does not make it stale, and a pointer gesture may choose layers of its own.
+    const target = id ?? null;
+    const current = getCurrentState();
+    if (!isStoreMounted() || isWorkspaceShell() || current.documentId !== documentId) return false;
+    if (target !== null && !getLiveLayer(current, documentId, target)) return false;
+    dispatch({ type: 'SET_ACTIVE_LAYER', payload: target });
+    // The Store decides; its answer is read rather than assumed.
+    const accepted = getCurrentState();
+    return accepted.documentId === documentId && accepted.activeLayerId === target;
+  };
 
   const toggleVisibility = (id: LayerId) => {
     const current = getCurrentLayerWriteState();
@@ -2300,15 +2628,27 @@ export const useLayers = () => {
     const rasterBoundary = commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0);
     const bakedPresentation = rasterBoundary && input !== null && input.presentationIsBaked;
     const publishedPosition = bakedPresentation && input ? input.bounds : layer.pos;
+    const rasterFrame =
+      rasterBoundary && input
+        ? rasterFrameOf(layer.grownFrame, input.bounds, input.rasterSize, hasEnabledAffine(layer))
+        : undefined;
     const previewLayer = {
       ...layer,
+      ...(rasterFrame && input
+        ? { grownFrame: grownFrameAfter(rasterFrame, input.bounds, positionPatch, toolArgsToolName) }
+        : {}),
       pos: positionPatch ? { ...publishedPosition, ...positionPatch } : { ...publishedPosition },
       ...(bakedPresentation ? { operations: operationsRetainedAfterBake(layer) } : {}),
       ...(commit === 'raster' || (isTransformArgs(toolArgs) && toolArgs.trapezoid !== 0) ? { source: undefined } : {}),
       tmpCanvas: canvas,
       presentationBounds: null,
     };
-    installPreview(id, { layer: previewLayer, baseLayer: previewBaseLayer, toolArgs });
+    installPreview(id, {
+      layer: previewLayer,
+      baseLayer: previewBaseLayer,
+      toolArgs,
+      ...(rasterFrame && commit === 'raster' ? { rasterFrame } : {}),
+    });
     releaseWorkingSurfaces(canvas);
 
     drawAllLayers();
@@ -2347,12 +2687,26 @@ export const useLayers = () => {
       const canvas = canvasRef.current;
       if (!canvas) return 'deferred';
 
-      const setDevPaintState = (source: 'pending' | 'rendering' | 'durable' | 'legacy' | 'failed', cursor: number) => {
+      const setDevPaintState = (
+        source: 'pending' | 'rendering' | 'durable' | 'legacy' | 'failed',
+        cursor: number,
+        previewLayerCount: number | null = null,
+        committedPaint: ReturnType<typeof paintedDocument> = null
+      ) => {
         if (!import.meta.env.DEV) return;
         if (canvas.dataset.presentationPaintSource !== source) canvas.dataset.presentationPaintSource = source;
         const cursorValue = String(cursor);
         if (canvas.dataset.presentationPaintCursor !== cursorValue)
           canvas.dataset.presentationPaintCursor = cursorValue;
+        if (previewLayerCount === null) delete canvas.dataset.presentationPreviewLayerCount;
+        else canvas.dataset.presentationPreviewLayerCount = String(previewLayerCount);
+        if (committedPaint) {
+          canvas.dataset.presentationPaintDocumentId = committedPaint.documentId;
+          canvas.dataset.presentationPaintSequence = String(committedPaint.paint);
+        } else {
+          delete canvas.dataset.presentationPaintDocumentId;
+          delete canvas.dataset.presentationPaintSequence;
+        }
       };
 
       // Navigation has moved logical state but no complete presentation authority
@@ -2405,7 +2759,12 @@ export const useLayers = () => {
           );
           // A preview is provisional: only committed pixels may be read back as this document's.
           if (!hasPreview) markPaintedDocument(canvas, documentId);
-          setDevPaintState(durableProjection ? 'durable' : 'legacy', durableProjection?.historyCursor ?? historyIndex);
+          setDevPaintState(
+            durableProjection ? 'durable' : 'legacy',
+            durableProjection?.historyCursor ?? historyIndex,
+            previewLayerIds.length,
+            import.meta.env.DEV && !hasPreview ? paintedDocument(canvas) : null
+          );
           return 'rendered';
         } else {
           setDevPaintState('failed', durableProjection?.historyCursor ?? historyIndex);
@@ -2449,6 +2808,12 @@ export const useLayers = () => {
     smallCapsPresentationRetryAttemptRef.current += 1;
     smallCapsPresentationRetryTimerRef.current = setTimeout(() => {
       smallCapsPresentationRetryTimerRef.current = null;
+      // An optional retry does not paint over a page that a command holds: that attempt is dropped, and nothing re-arms it. The
+      // accepted preview is painted by the next ordinary draw, which every accepted state and every request for it makes.
+      if (pageView().operationHeld()) {
+        smallCapsPresentationRetryAttemptRef.current = 0;
+        return;
+      }
       if ((drawAllLayersRef.current?.(false) ?? 'deferred') !== 'rendered') retrySmallCapsPresentation();
     }, delay);
   }, []);
@@ -2526,6 +2891,10 @@ export const useLayers = () => {
   );
 
   function publishSmallCapsTextDraftPreview(args: TextToolArgs, repaintRect: RectXY): SmallCapsDraftPreviewResult {
+    // The preview is optional, and a command that holds the page has frozen the draft: nothing is measured, allocated, rendered,
+    // installed or painted for it (PEMSG-11357, PEMSG-11386, PEMSG-11399). 'deferred' is the answer the caller already reads as no
+    // fallback layout, no retry and no layout or chrome, and it leaves the accepted preview and pixels as they are.
+    if (pageView().operationHeld()) return 'deferred';
     const editingLayer = args.editingLayerId ? layers[args.editingLayerId] : undefined;
     const clearAndReportUnavailable = (): SmallCapsDraftPreviewResult => {
       clearSmallCapsTextDraftPreview(args.editingLayerId, 'show-committed');
@@ -2801,6 +3170,7 @@ export const useLayers = () => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
+      refusesEdits() ||
       current.documentId !== documentId ||
       current.documentRevision !== documentRevision ||
       !renderSnapshotIsCurrent(current)
@@ -2885,7 +3255,11 @@ export const useLayers = () => {
    */
   const applyCanvasSize = (size: Size, anchor: CanvasAnchor): boolean => {
     const requested = getCurrentState();
-    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return false;
+    // A file being opened refuses here too: the Store would refuse the write only after the layers were made.
+    // The question that says so comes first: refusesEdits also answers for a command that holds the page, but silently.
+    if (!isStoreMounted() || refuseWhilePageOperationHeld() || refusesEdits() || refuseWhileDocumentGestureOpen())
+      return false;
+    if (!renderSnapshotIsCurrent(requested)) return false;
     if (canvasSizeRefusal(size, requested.totalSize, requested.layers) !== null) return false;
     if (size.width === requested.totalSize.width && size.height === requested.totalSize.height) return true;
     // A crop box is stored relative to the frame, so moving the frame would move it over the content.
@@ -2916,7 +3290,9 @@ export const useLayers = () => {
   const applyImageSize = (size: Size, method: ResampleMethod | null, resolution?: number): string | null => {
     const busy = 'The image could not be resized now. Finish the current edit, then try again.';
     const requested = getCurrentState();
-    if (!isStoreMounted() || isDocumentGestureOpen() || !renderSnapshotIsCurrent(requested)) return busy;
+    if (!isStoreMounted() || refuseWhilePageOperationHeld() || refusesEdits() || refuseWhileDocumentGestureOpen())
+      return busy;
+    if (!renderSnapshotIsCurrent(requested)) return busy;
     // A crop box is stored relative to the frame, and an open text box would become a text layer.
     const toolArgs = currentArgsRef.current;
     if ((toolArgs?.toolName === 'crop' || toolArgs?.toolName === 'text') && toolArgs.rect) return busy;
@@ -2962,7 +3338,7 @@ export const useLayers = () => {
   };
 
   async function mergeLayers(name: string): Promise<Layer | null> {
-    if (!isStoreMounted() || isDocumentGestureOpen()) return null;
+    if (!isStoreMounted() || refusesEdits() || isDocumentGestureOpen()) return null;
     const requestState = getCurrentState();
     if (
       requestState.documentId !== documentId ||
@@ -2972,6 +3348,14 @@ export const useLayers = () => {
     ) {
       return null;
     }
+
+    // A deferred repaint can leave the preceding photo on this same element.
+    // Check before discarding drafts, then again after the dirty tool has flushed.
+    const hasForeignPaint = (canvas: HTMLCanvasElement | null) => {
+      const paint = canvas && paintedDocument(canvas);
+      return paint !== null && paint.documentId !== requestState.documentId;
+    };
+    if (hasForeignPaint(canvasRef.current)) return null;
 
     // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
     discardFilterGalleryDraftsBeforeLayerCommand();
@@ -2990,7 +3374,7 @@ export const useLayers = () => {
     }
 
     const canvas = canvasRef.current;
-    if (!canvas) return null;
+    if (!canvas || hasForeignPaint(canvas)) return null;
     const mergeFrame = mergeState.documentFrame ?? documentFrameFromSize(mergeState.totalSize);
     const canvasBitmap = await createImageBitmap(canvas);
     let published = false;
@@ -3029,6 +3413,7 @@ export const useLayers = () => {
       const layer = createLayerSource({
         layers: latestState.layers,
         source,
+        issuedNames: namesInHistory(),
       });
 
       const newLayers = { [layer.id]: layer } as LayersRecord;
@@ -3038,6 +3423,7 @@ export const useLayers = () => {
           updates: { layers: newLayers, activeLayerId: layer.id },
           historyItem: createHistoryItem({
             layerId: layer.id,
+            layerName: layer.name,
             actionName: MERGE_ACTION,
             args: source,
           }),
@@ -3092,9 +3478,17 @@ export const useLayers = () => {
    * legacy replay and by `sourceToRuntimeLayer` in the durable one). So layers
    * above stay above it, with no second reorder entry.
    */
-  async function convertBedrockLayer(id?: LayerId | null): Promise<Layer | null> {
+  /** `edit` changes the pixels as part of the conversion, so both are one history state, named for its tool. */
+  async function convertBedrockLayer(id?: LayerId | null, edit?: BackgroundEdit): Promise<Layer | null> {
     const bedrockId = id ?? activeLayerId ?? undefined;
-    if (!bedrockId || !isStoreMounted() || isDocumentGestureOpen()) return null;
+    if (
+      !bedrockId ||
+      !isStoreMounted() ||
+      refuseWhilePageOperationHeld() ||
+      refusesEdits() ||
+      refuseWhileDocumentGestureOpen()
+    )
+      return null;
 
     // This action can await raster materialization. Admit it only from a current
     // logical snapshot; a cache-only promotion is safe, but a pending edit,
@@ -3218,6 +3612,17 @@ export const useLayers = () => {
         ownsBitmap = typeof (pixels as { close?: unknown }).close !== 'function';
       }
 
+      let editArgs: ToolArgs | undefined;
+      if (edit) {
+        const edited = edit(pixels, sourcePosition);
+        if (rasterCanvas && rasterCanvas !== edited?.canvas) retireCanvas(rasterCanvas);
+        if (!edited) return null;
+        rasterCanvas = edited.canvas;
+        pixels = edited.canvas;
+        ownsBitmap = true;
+        editArgs = edited.args;
+      }
+
       // Through `immutableRaster`, so the editable layer can never alias a
       // mutable surface. The request keeps the original pixels alive until this
       // copy settles; only a copy owned by this conversion may be closed on
@@ -3244,7 +3649,8 @@ export const useLayers = () => {
         );
       if (
         !isStoreMounted() ||
-        isDocumentGestureOpen() ||
+        // Also a file that started opening during the copy: the Store would refuse the write and the copy would be adopted.
+        refuseWhileDocumentGestureOpen() ||
         hasPendingDirtyToolState() ||
         latestState.documentId !== conversionState.documentId ||
         latestState.documentRevision !== conversionState.documentRevision ||
@@ -3265,12 +3671,23 @@ export const useLayers = () => {
         fromBackground: true,
       };
 
-      const converted = createLayerSource({ layerId: bedrockId, layers: latestState.layers, source });
+      const converted = createLayerSource({
+        layerId: bedrockId,
+        layers: latestState.layers,
+        source,
+        issuedNames: namesInHistory(),
+      });
 
       publicationHistory = latestState.history;
       _addLayer(
         converted,
-        { layerId: bedrockId, actionName: NEW_LAYER_ACTION, layerSource: source },
+        {
+          layerId: bedrockId,
+          layerName: converted.name,
+          actionName: NEW_LAYER_ACTION,
+          layerSource: source,
+          ...(editArgs ? { args: editArgs } : {}),
+        },
         undefined,
         latestState.layers
       );

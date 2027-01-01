@@ -7,6 +7,7 @@ import { MAX_CREATABLE_DOCUMENT_PIXELS } from './raster-utils.ts';
 import { checkPngHeader } from './png-header-check.ts';
 import type { DocumentResolution } from './document-resolution.ts';
 import { readRasterResolution, withRasterResolution } from './raster-density.ts';
+import { pageView } from './open-physical-scope.ts';
 import { MAX_SVG_SOURCE_BYTES } from './svg-utils.ts';
 
 const TIFF_MIME_TYPES = new Set(['image/tif', 'image/tiff', 'image/x-tiff']);
@@ -242,7 +243,16 @@ function mimeEssence(value: string): string {
   return value.split(';', 1)[0].trim().toLowerCase();
 }
 
-function createBlobHeaderReader(blob: Blob, boundary: number, pageBytes = BLOB_HEADER_PAGE_BYTES) {
+/**
+ * `isWanted` (PEWORK-1642) is asked before each page is read from the Blob: a preflight of a file nobody wants any more stops at
+ * its next read instead of walking up to tens of thousands of chunk headers. A page read that has started is not stopped.
+ */
+function createBlobHeaderReader(
+  blob: Blob,
+  boundary: number,
+  pageBytes = BLOB_HEADER_PAGE_BYTES,
+  isWanted?: () => boolean
+) {
   let pageStart = -1;
   let page = new Uint8Array();
 
@@ -260,6 +270,7 @@ function createBlobHeaderReader(blob: Blob, boundary: number, pageBytes = BLOB_H
       throw new Error('Image header exceeds its container boundary');
     }
     if (offset < pageStart || end > pageStart + page.length) {
+      checkImageRequest(isWanted);
       pageStart = offset;
       page = new Uint8Array(await blob.slice(offset, Math.min(boundary, offset + pageBytes)).arrayBuffer());
     }
@@ -389,7 +400,7 @@ async function preflightWebpAnimationFrame(
   return alphaSeen || bitstreamDimensions.alphaUsed === true;
 }
 
-async function preflightWebp(file: File): Promise<void> {
+async function preflightWebp(file: File, isWanted?: () => boolean): Promise<void> {
   const signature = new Uint8Array(await file.slice(0, 12).arrayBuffer());
   if (signature.length < 12 || asciiAt(signature, 0, 4) !== 'RIFF' || asciiAt(signature, 8, 4) !== 'WEBP') {
     throw new Error('WebP image has an invalid RIFF header');
@@ -400,7 +411,7 @@ async function preflightWebp(file: File): Promise<void> {
     throw new Error('WebP image has an invalid RIFF size');
   }
 
-  const readHeader = createBlobHeaderReader(file, riffEnd);
+  const readHeader = createBlobHeaderReader(file, riffEnd, undefined, isWanted);
   let offset = 12;
   let chunkCount = 0;
   let isExtended = false;
@@ -602,8 +613,8 @@ async function rejectJpegDnlInFirstScan(
   throw new Error('JPEG image has an unterminated first scan');
 }
 
-async function preflightJpeg(file: File): Promise<{ width: number; height: number }> {
-  const readHeader = createBlobHeaderReader(file, file.size);
+async function preflightJpeg(file: File, isWanted?: () => boolean): Promise<{ width: number; height: number }> {
+  const readHeader = createBlobHeaderReader(file, file.size, undefined, isWanted);
   let header = await readHeader(0, 2);
   if (header[0] !== 0xff || header[1] !== 0xd8) throw new Error('JPEG image has an invalid SOI marker');
 
@@ -684,7 +695,7 @@ async function preflightJpeg(file: File): Promise<{ width: number; height: numbe
   return dimensions;
 }
 
-async function rejectOversizedGif(file: File): Promise<void> {
+async function rejectOversizedGif(file: File, isWanted?: () => boolean): Promise<void> {
   const header = new Uint8Array(await file.slice(0, GIF_HEADER_BYTES).arrayBuffer());
   if (header.length < GIF_HEADER_BYTES) return;
 
@@ -699,7 +710,7 @@ async function rejectOversizedGif(file: File): Promise<void> {
     );
   }
 
-  const readHeader = createBlobHeaderReader(file, file.size, 4 * 1024);
+  const readHeader = createBlobHeaderReader(file, file.size, 4 * 1024, isWanted);
   const descriptor = await readHeader(0, GIF_HEADER_BYTES);
   let offset = GIF_HEADER_BYTES;
   let blockCount = 0;
@@ -2013,7 +2024,7 @@ function flattenedPngFromSvg(root: Element, width: number, height: number, sourc
   return new Blob([buffer], { type: 'image/png' });
 }
 
-async function rejectOversizedPng(file: File, existingHeader?: Uint8Array): Promise<void> {
+async function rejectOversizedPng(file: File, existingHeader?: Uint8Array, isWanted?: () => boolean): Promise<void> {
   const header = existingHeader ?? new Uint8Array(await file.slice(0, 33).arrayBuffer());
   const pngHeader = checkPngHeader(header);
   if (pngHeader.kind === 'invalid') throw new Error('PNG image has an invalid IHDR');
@@ -2027,6 +2038,7 @@ async function rejectOversizedPng(file: File, existingHeader?: Uint8Array): Prom
   let offset = 8;
   let chunkCount = 0;
   while (offset + 8 <= file.size && chunkCount < MAX_PNG_CHUNKS) {
+    checkImageRequest(isWanted);
     const chunkHeader = new Uint8Array(await file.slice(offset, offset + 8).arrayBuffer());
     if (chunkHeader.byteLength !== 8) throw new Error('PNG image has an invalid chunk sequence');
     const view = new DataView(chunkHeader.buffer, chunkHeader.byteOffset, chunkHeader.byteLength);
@@ -2048,11 +2060,13 @@ async function rejectOversizedPng(file: File, existingHeader?: Uint8Array): Prom
   throw new Error('PNG image has an invalid or excessive chunk sequence');
 }
 
-async function rejectOversizedSvg(file: File, mimeType: string): Promise<Blob | undefined> {
+async function rejectOversizedSvg(file: File, mimeType: string, isWanted?: () => boolean): Promise<Blob | undefined> {
   if (file.size > MAX_SVG_SOURCE_BYTES) {
     throw new Error(`SVG source exceeds the ${MAX_SVG_SOURCE_BYTES} byte import limit`);
   }
   const bytes = new Uint8Array(await file.arrayBuffer());
+  // The whole source has been read: the decode, the XML parse and the flattening are what a stale load must not start.
+  checkImageRequest(isWanted);
   const isUtf16Le = (bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0x3c && bytes[1] === 0x00);
   const isUtf16Be = (bytes[0] === 0xfe && bytes[1] === 0xff) || (bytes[0] === 0x00 && bytes[1] === 0x3c);
   const hasUtf8Bom = bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
@@ -2226,39 +2240,97 @@ function isSvgFile(file: File, signature: Uint8Array): boolean {
   );
 }
 
-export async function loadDocumentFile(file: File): Promise<ImageUploadResponse> {
+export interface LoadDocumentOptions {
+  /**
+   * False once the load is not wanted any more (the Open lane's provider was torn down): asked after each wait that comes
+   * before an expensive step, so a file whose sniff, loader import or payload read was still running spends no codec or
+   * decode on a result nobody will take. Below that, the per-format preflights of an image ask it before each further Blob read
+   * (each chunk header of a PNG, each page of a header walk, the parse of an SVG source once it is read, each chunk header of
+   * the density scan of a PNG or JPEG), and a decoded image that nobody will take is freed and the load ends as superseded.
+   * Once false it stays false. A read or decode that has already started cannot be stopped: it runs to its end and its owner
+   * frees what it made.
+   */
+  isWanted?: () => boolean;
+}
+
+const LOAD_SUPERSEDED = 'The file load was superseded before it was decoded';
+
+/** Ends a load that is not wanted any more. A read or decode already started must still settle; this only stops the next step. */
+function checkImageRequest(isWanted?: () => boolean) {
+  if (isWanted && !isWanted()) throw new Error(LOAD_SUPERSEDED);
+}
+
+export async function loadDocumentFile(file: File, options: LoadDocumentOptions = {}): Promise<ImageUploadResponse> {
+  const { isWanted } = options;
+  const stillWanted = () => checkImageRequest(isWanted);
+  // A decode that was already running cannot be stopped; its result is this load's own, so when nobody will take it any
+  // more it is freed here and the load ends as superseded.
+  const takeIfWanted = <Decoded extends { removeAttribute(name: string): void }>(image: Decoded): Decoded => {
+    try {
+      stillWanted();
+    } catch (error) {
+      image.removeAttribute('src');
+      throw error;
+    }
+    return image;
+  };
   const signatureBuffer = await file.slice(0, 64).arrayBuffer();
+  stillWanted();
   const signature = new Uint8Array(signatureBuffer);
   if (/\.psd$/i.test(file.name) || asciiAt(signature, 0, 4) === '8BPS' || file.type === 'image/vnd.adobe.photoshop') {
     const { loadPsd, validatePsdHeader } = await import('./psd-utils.ts');
+    stillWanted();
     validatePsdHeader(signatureBuffer);
-    return { fileName: file.name, document: await loadPsd(await file.arrayBuffer()) };
+    const buffer = await file.arrayBuffer();
+    stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+    return { fileName: file.name, document: await (isWanted ? loadPsd(buffer, { isWanted }) : loadPsd(buffer)) };
   }
   if (isTiffFile(file, signature)) {
     const { loadTiffFile } = await import('./tiff-utils.ts');
-    return { fileName: file.name, image: await loadTiffFile(file) };
+    stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+    const image = await (isWanted ? loadTiffFile(file, stillWanted) : loadTiffFile(file));
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isBmpFile(file, signature)) {
     const { loadBmpFile } = await import('./bmp-utils.ts');
-    return { fileName: file.name, image: await loadBmpFile(file) };
+    stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+    const image = await (isWanted ? loadBmpFile(file, stillWanted) : loadBmpFile(file)).catch((error: unknown) => {
+      stillWanted();
+      throw error;
+    });
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isAvifFile(file, signature)) {
     const { loadAvifFile } = await import('./avif-utils.ts');
-    return { fileName: file.name, image: await loadAvifFile(file) };
+    stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+    const image = await (isWanted ? loadAvifFile(file, stillWanted) : loadAvifFile(file)).catch((error: unknown) => {
+      stillWanted();
+      throw error;
+    });
+    return { fileName: file.name, image: takeIfWanted(image) };
   }
   if (isIcoFile(file, signature)) {
     const { loadIcoFile } = await import('./ico-utils.ts');
-    return { fileName: file.name, image: await loadIcoFile(file) };
+    stillWanted();
+    if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+    return { fileName: file.name, image: takeIfWanted(await loadIcoFile(file)) };
   }
   if (isGifFile(file, signature)) {
-    return { fileName: file.name, image: await loadImageFile(file, 'image/gif') };
+    return { fileName: file.name, image: takeIfWanted(await loadImageFile(file, 'image/gif', isWanted)) };
   }
   if (isSvgFile(file, signature)) {
     const mimeType = mimeEssence(file.type) === 'image/svg+xml' ? file.type : 'image/svg+xml';
-    return { fileName: file.name, image: await loadImageFile(file, mimeType) };
+    return { fileName: file.name, image: takeIfWanted(await loadImageFile(file, mimeType, isWanted)) };
   }
-  const image = await loadImageFile(file);
-  const resolution = await readRasterResolution(file);
+  const image = takeIfWanted(await loadImageFile(file, undefined, isWanted));
+  // The density scan is read-only and answers null when it is stopped; whether anyone still wants the file is asked again
+  // after it, so a request that ended meanwhile frees the decoded image once and ends as superseded.
+  const resolution = await readRasterResolution(file, isWanted);
+  takeIfWanted(image);
   return { fileName: file.name, image, ...(resolution !== null ? { resolution } : {}) };
 }
 
@@ -2354,7 +2426,11 @@ export function downloadBlob(blob: Blob, fileName: string, extension: string) {
   if (primaryFailure) throw primaryFailure.error;
 }
 
-export const loadImageFile = async (file: File, detectedMimeType?: string): Promise<HTMLImageElement> => {
+export const loadImageFile = async (
+  file: File,
+  detectedMimeType?: string,
+  isWanted?: () => boolean
+): Promise<HTMLImageElement> => {
   if (!file || (!detectedMimeType && !file.type.startsWith('image/') && !BROWSER_IMAGE_EXTENSIONS.test(file.name))) {
     throw new Error('Not an image file');
   }
@@ -2363,18 +2439,22 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
     detectedMimeType?.toLowerCase() === 'image/gif' ||
     file.type.toLowerCase() === 'image/gif' ||
     /\.gif$/i.test(file.name);
-  if (isGif) await rejectOversizedGif(file);
+  // PEWORK-1642: `isWanted` is asked before every read that follows another wait, down to each page of a header walk
+  // (the caller asked just before it entered). Nothing here stops a read that has begun; the next one is not started for a
+  // load nobody wants.
+  if (isGif) await rejectOversizedGif(file, isWanted);
   const svgMimeType = detectedMimeType ?? file.type;
   const isSvg = mimeEssence(svgMimeType) === 'image/svg+xml' || /\.svg$/i.test(file.name);
-  const flattenedPng = isSvg ? await rejectOversizedSvg(file, svgMimeType) : undefined;
+  const flattenedPng = isSvg ? await rejectOversizedSvg(file, svgMimeType, isWanted) : undefined;
   let isPng = false;
   let isWebp = false;
   let isJpeg = false;
   if (!isSvg) {
+    checkImageRequest(isWanted);
     const pngHeader = new Uint8Array(await file.slice(0, 33).arrayBuffer());
     const hasPngSignature = PNG_SIGNATURE.every((byte, index) => pngHeader[index] === byte);
     isPng = mimeEssence(svgMimeType) === 'image/png' || /\.png$/i.test(file.name) || hasPngSignature;
-    if (isPng) await rejectOversizedPng(file, pngHeader);
+    if (isPng) await rejectOversizedPng(file, pngHeader, isWanted);
     const hasJpegSignature = pngHeader[0] === 0xff && pngHeader[1] === 0xd8;
     const hasWebpSignature =
       pngHeader.length >= 12 && asciiAt(pngHeader, 0, 4) === 'RIFF' && asciiAt(pngHeader, 8, 4) === 'WEBP';
@@ -2384,11 +2464,15 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
       /\.jpe?g$/i.test(file.name) ||
       (hasJpegSignature && mimeEssence(svgMimeType) === 'image/jpeg');
     isWebp = !isPng && (hasWebpSignature || (claimsWebp && !hasJpegSignature));
-    if (isWebp) await preflightWebp(file);
+    if (isWebp) {
+      checkImageRequest(isWanted);
+      await preflightWebp(file, isWanted);
+    }
     isJpeg = !isPng && !isWebp && (hasJpegSignature || (claimsJpeg && !hasWebpSignature));
-    if (isJpeg) await preflightJpeg(file);
+    if (isJpeg) await preflightJpeg(file, isWanted);
   }
 
+  checkImageRequest(isWanted);
   const source = flattenedPng ?? (detectedMimeType ? new Blob([file], { type: detectedMimeType }) : file);
 
   // These formats stay on the native decoder path after their existing admission checks, so
@@ -2399,6 +2483,9 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
         const img = new Image();
         img.onload = () => resolve(img);
         img.onerror = () => reject(new Error('Failed to load image'));
+        if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+        checkImageRequest(isWanted);
+        if (pageView().hasUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
         img.src = url;
       });
     const url = URL.createObjectURL(source);
@@ -2414,6 +2501,7 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => {
+      if (isWanted && !isWanted()) return reject(new Error(LOAD_SUPERSEDED));
       const img = new Image();
       img.onload = () => {
         try {
@@ -2426,7 +2514,14 @@ export const loadImageFile = async (file: File, detectedMimeType?: string): Prom
       img.onerror = () => {
         reject(new Error('Failed to load image'));
       };
-      img.src = e.target?.result as string;
+      try {
+        if (pageView().retryUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+        checkImageRequest(isWanted);
+        if (pageView().hasUnsettledMemory()) throw new Error('Physical memory retirement is unsettled');
+        img.src = e.target?.result as string;
+      } catch (error) {
+        reject(error);
+      }
     };
     reader.onerror = () => {
       reject(new Error('Failed to read file'));

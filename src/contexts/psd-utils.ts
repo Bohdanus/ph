@@ -10,6 +10,7 @@ import { squareResolution, toDocumentResolution, type DocumentResolution } from 
 import { MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
 import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
 import { visitPsdRecords } from './psd-preflight.ts';
+import { putRgbaPixels, type RgbaImageData } from './raster-utils.ts';
 import { inflatePsdChannel } from './psd-zip-channel.ts';
 
 const MAX_PSD_LAYERS = 2000;
@@ -40,6 +41,22 @@ function validateSize({ width, height }: Size) {
     width * height > MAX_PSD_PIXELS
   )
     throw new Error('Unsupported PSD dimensions (1..30000 pixels per side, at most 64 megapixels)');
+}
+
+const typedArrayPrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
+const typedArrayTag = Object.getOwnPropertyDescriptor(typedArrayPrototype, Symbol.toStringTag)?.get as (
+  this: unknown
+) => string | undefined;
+const typedArrayLength = Object.getOwnPropertyDescriptor(typedArrayPrototype, 'length')?.get as (
+  this: unknown
+) => number;
+
+/** Use the intrinsic brand and length so unsigned byte views work across realms. Dimensions are already bounded. */
+function assertDecodedRgba({ width, height, data }: Size & { data: unknown }, raster: string) {
+  const tag = typedArrayTag.call(data);
+  if ((tag !== 'Uint8Array' && tag !== 'Uint8ClampedArray') || typedArrayLength.call(data) !== width * height * 4) {
+    throw new Error(`Invalid decoded PSD pixels: ${raster}`);
+  }
 }
 
 /** A canvas with its 2D context. `owned` takes the canvas before anything can fail, so the caller can retire it. */
@@ -303,19 +320,22 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       const declaredPixels = Math.max(1, width) * Math.max(1, height);
       pixels += declaredPixels;
       if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
-      const image = getLayerImageData(withInflatedChannels(source, width, height));
-      if (image) {
-        validateSize(image);
+      const decoded = getLayerImageData(withInflatedChannels(source, width, height));
+      let image: RgbaImageData | undefined;
+      if (decoded) {
+        const { width: decodedWidth, height: decodedHeight } = decoded;
+        validateSize({ width: decodedWidth, height: decodedHeight });
         // Keep the declared charge even if the decoder returns a smaller raster.
         // Charge any growth before creating the application canvas.
-        pixels += Math.max(0, image.width * image.height - declaredPixels);
+        pixels += Math.max(0, decodedWidth * decodedHeight - declaredPixels);
         if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
+        const sample = { width: decodedWidth, height: decodedHeight, data: decoded.data };
+        assertDecodedRgba(sample, `layer "${name}"`);
+        image = sample as RgbaImageData;
       }
       const { canvas, ctx } = canvas2d(image ? image.width : 1, image ? image.height : 1, owned);
       if (image) {
-        const data = ctx.createImageData(image.width, image.height);
-        data.data.set(image.data);
-        ctx.putImageData(data, 0, 0);
+        putRgbaPixels(ctx, image);
       } else {
         warn('No raster preview; kept as a transparent 1x1 layer.');
       }
@@ -376,12 +396,16 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
     // ag-psd's reader/writer preserve PSD record order: bottom layer first.
     visit(psd.children ?? []);
     if (!Object.keys(layers).length) {
-      const image = getCompositeImageData(psd);
-      if (image) {
+      const decoded = getCompositeImageData(psd);
+      if (decoded) {
+        const { width, height } = decoded;
+        if (width !== size.width || height !== size.height) {
+          throw new Error('Invalid decoded PSD pixels: composite geometry differs from the document');
+        }
+        const image = { width, height, data: decoded.data };
+        assertDecodedRgba(image, 'composite');
         const { canvas, ctx } = canvas2d(size.width, size.height, owned);
-        const data = ctx.createImageData(size.width, size.height);
-        data.data.set(image.data);
-        ctx.putImageData(data, 0, 0);
+        putRgbaPixels(ctx, image as RgbaImageData);
         const id = uuidv4();
         layers[id] = {
           id,
@@ -420,6 +444,16 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
     owned.forEach(retireCanvas);
     throw error;
   }
+}
+
+/**
+ * Whether a raster still reports a size to draw from: a released canvas and a closed bitmap report none. The same rule as
+ * the renderer's own check of a usable raster, which is not exported and which many tests replace with their own module.
+ */
+function hasRasterSize(raster: { width: number; height: number } | null | undefined): boolean {
+  return Boolean(
+    raster && Number.isFinite(raster.width) && Number.isFinite(raster.height) && raster.width > 0 && raster.height > 0
+  );
 }
 
 export async function savePsd(
@@ -489,12 +523,19 @@ export async function savePsd(
         const raster = canvas2d(source ? width : 1, source ? height : 1, scratch);
         // Rasterize fractional editor geometry inside enclosing integer PSD bounds.
         if (source) {
-          drawLayerSource(raster.ctx, layer, layer.pos, {
+          const drawn = drawLayerSource(raster.ctx, layer, layer.pos, {
             x: documentFrame.x + left,
             y: documentFrame.y + top,
             width,
             height,
           });
+          // A layer whose rasters were all retired while the codec import was awaited must not become an empty layer
+          // inside a file that reads as valid: the export refuses, and the caller keeps the record it already has.
+          // A draw that returns false while a raster is alive has nothing to draw (a baked presentation of no extent).
+          // A layer with no raster record at all is not drawn and not checked here; it exports blank, as it always did.
+          if (!drawn && !hasRasterSize(layer.tmpCanvas) && !hasRasterSize(layer.bitmap)) {
+            throw new Error(`PSD raster source unavailable: ${layer.name}`);
+          }
         }
         // PSD stores opacity in one byte; composite uses the same quantized value.
         const opacity = Math.round(layer.opacity * 255) / 255;

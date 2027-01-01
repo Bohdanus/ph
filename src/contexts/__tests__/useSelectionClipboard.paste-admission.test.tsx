@@ -14,6 +14,23 @@ vi.mock('../image-load-save-utils.ts', async (importOriginal) => ({
   loadDocumentFile: vi.fn(),
 }));
 const appendFault = vi.hoisted(() => ({ next: null as Error | null }));
+/** Thrown once, right after the store has accepted an edit and before its raster is handed over (PEWORK-1923). */
+const acceptedFault = vi.hoisted(() => ({ next: null as Error | null }));
+vi.mock('../StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
+  return {
+    ...actual,
+    wasDocumentEditAccepted: (...args: Parameters<typeof actual.wasDocumentEditAccepted>) => {
+      const accepted = actual.wasDocumentEditAccepted(...args);
+      const fault = accepted ? acceptedFault.next : null;
+      if (fault) {
+        acceptedFault.next = null;
+        throw fault;
+      }
+      return accepted;
+    },
+  };
+});
 vi.mock('../history-timeline.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../history-timeline.ts')>();
   return {
@@ -37,6 +54,7 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { createLayerSource } from '../layer-utils.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { useCommandStatus } from '../../hooks/command-status-store.ts';
 import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { crc32 } from '../../engine/memory/png-open-preflight.ts';
@@ -200,6 +218,7 @@ beforeEach(() => {
   installPixelCanvasElement();
   bitmaps = [];
   appendFault.next = null;
+  acceptedFault.next = null;
   decode = vi.fn(copyPixels);
   vi.stubGlobal('createImageBitmap', decode);
   vi.mocked(loadDocumentFile).mockReset();
@@ -449,33 +468,42 @@ describe('system PNG paste is admitted before the full decode (PEWORK-1487)', ()
     if (ledger) expect(used(ledger)).toEqual({ live: 0, pending: 0 });
   });
 
-  it('holds the charge through the decode, and closes a result for a replaced document once', async () => {
-    const harness = setup();
-    systemClipboard();
-    const ledger = installLedger(PEAK);
-    let finish!: () => void;
-    decode.mockImplementationOnce(async (source) => {
-      const bitmap = await copyPixels(source);
-      await new Promise<void>((resolve) => {
-        finish = resolve;
+  it.each([true, false])(
+    'pins the decoder, refuses independent Paste/Open, and retires a stale result (qualified=%s)',
+    async (gated) => {
+      const harness = setup();
+      const clipboard = systemClipboard();
+      const ledger = gated ? installLedger(PEAK) : null;
+      let finish!: () => void;
+      decode.mockImplementationOnce(async (source) => {
+        const bitmap = await copyPixels(source);
+        await new Promise<void>((resolve) => {
+          finish = resolve;
+        });
+        return bitmap;
       });
-      return bitmap;
-    });
-    let request!: Promise<boolean>;
-    await act(async () => {
-      request = harness.result.current.clipboard.pasteSystemClipboardImage();
-      await vi.waitFor(() => expect(finish).toBeDefined());
-    });
-    expect(used(ledger)).toEqual({ live: 0, pending: PEAK });
-    replaceDocument(harness);
-    await act(async () => {
-      finish();
-      expect(await request).toBe(false);
-    });
-    expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
-    expect(names(harness)).toHaveLength(1);
-    expect(used(ledger)).toEqual({ live: 0, pending: 0 });
-  });
+      let request!: Promise<boolean>;
+      await act(async () => {
+        request = harness.result.current.clipboard.pasteSystemClipboardImage();
+        await vi.waitFor(() => expect(finish).toBeDefined());
+      });
+      if (ledger) expect(used(ledger)).toEqual({ live: 0, pending: PEAK });
+      expect(openPhysicalScope().hold(Symbol('independent Open'))).toBe(false);
+      await act(async () => {
+        expect(await harness.result.current.clipboard.pasteSystemClipboardImage()).toBe(false);
+      });
+      expect(clipboard.read).toHaveBeenCalledTimes(1);
+      expect(decode).toHaveBeenCalledTimes(1);
+      replaceDocument(harness);
+      await act(async () => {
+        finish();
+        expect(await request).toBe(false);
+      });
+      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+      expect(names(harness)).toHaveLength(1);
+      if (ledger) expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+    }
+  );
 
   it.each(['element decode', 'bitmap decode', 'append'])('leaves nothing behind when the %s throws', async (step) => {
     const harness = setup();
@@ -501,7 +529,8 @@ describe('system PNG paste is admitted before the full decode (PEWORK-1487)', ()
 
     expect(await pasteSystem(harness)).toBe(false);
     expect(names(harness)).toHaveLength(1);
-    expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+    expect(decode).not.toHaveBeenCalled();
+    expect(bitmaps).toHaveLength(0);
     expect(used(ledger)).toEqual({ live: 0, pending: 0 });
   });
 
@@ -513,5 +542,146 @@ describe('system PNG paste is admitted before the full decode (PEWORK-1487)', ()
     expect(pasted(harness).pixels).toEqual(CLIP);
     harness.unmount();
     expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('a paste that cannot be published (PEWORK-1923)', () => {
+  beforeEach(() => {
+    decodesTo(2, 2, CLIP);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterEach(() => resetOpenPhysicalScopeForTests());
+
+  function prepare(route: 'internal' | 'system') {
+    const harness = setup();
+    if (route === 'internal') copyFromAThenOpenB(harness);
+    else systemClipboard();
+    const ledger = installLedger(PEAK);
+    const paste = () => (route === 'internal' ? pasteInternal(harness) : pasteSystem(harness));
+    return { harness, ledger, paste, before: snapshot(harness) };
+  }
+
+  /** Each takes the page, or leaves it owing memory, and returns what gives it back. */
+  const occupants: Record<string, () => () => void> = {
+    'an independent Open': () => {
+      const token = Symbol('independent Open');
+      expect(openPhysicalScope().hold(token)).toBe(true);
+      return () => openPhysicalScope().release(token);
+    },
+    'another heavy producer': () => {
+      const release = openPhysicalScope().holdHeavy('other work');
+      expect(release).not.toBeNull();
+      return release!;
+    },
+    'memory that would not retire': () => {
+      let settles = false;
+      expect(openPhysicalScope().retire({}, () => settles)).toBe(false);
+      return () => {
+        settles = true;
+        expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
+      };
+    },
+  };
+  const cases = (['internal', 'system'] as const).flatMap((route) =>
+    Object.keys(occupants).map((occupant) => [route, occupant] as const)
+  );
+
+  it.each(cases)('refuses %s Paste before it decodes beside %s, then pastes once', async (route, occupant) => {
+    const { harness, ledger, paste, before } = prepare(route);
+    const canvases = watchCanvases();
+    const release = occupants[occupant]!();
+
+    expect(await paste()).toBe(false);
+    expect(loadDocumentFile).not.toHaveBeenCalled();
+    expect(decode).not.toHaveBeenCalled();
+    expect(canvases).toEqual([]);
+    expect(snapshot(harness)).toEqual(before);
+    expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+
+    act(() => release());
+    expect(await paste()).toBe(true);
+    expect(decode).toHaveBeenCalledTimes(1);
+    expect(live(harness).history).toHaveLength(before.history.length + 1);
+    expect(pasted(harness).pixels).toEqual(CLIP);
+    expect(used(ledger)).toEqual({ live: COPY, pending: 0 });
+  });
+
+  it.each(['internal', 'system'] as const)(
+    'reports failure and keeps nothing when the store refuses the prepared %s Paste',
+    async (route) => {
+      const { harness, ledger, paste, before } = prepare(route);
+      // The copy is made and admitted; only the store's own guard on the edit says no.
+      let refusing!: ReturnType<typeof vi.spyOn>;
+      decode.mockImplementationOnce(async (source) => {
+        const bitmap = await copyPixels(source);
+        refusing = vi.spyOn(openPhysicalScope(), 'admitsWrites').mockReturnValue(false);
+        return bitmap;
+      });
+
+      expect(await paste()).toBe(false);
+      expect(decode).toHaveBeenCalledTimes(1);
+      expect(snapshot(harness)).toEqual(before);
+      expect(bitmaps).toHaveLength(1);
+      expect(bitmaps[0]!.close).toHaveBeenCalledTimes(1);
+      expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+
+      refusing.mockRestore();
+      expect(await paste()).toBe(true);
+      expect(live(harness).history).toHaveLength(before.history.length + 1);
+      expect(used(ledger)).toEqual({ live: COPY, pending: 0 });
+    }
+  );
+
+  /** The store takes the layer, and the very next step of the append throws. */
+  async function acceptThenThrow(route: 'internal' | 'system') {
+    const { harness, ledger, paste, before } = prepare(route);
+    acceptedFault.next = new Error('the step after acceptance failed');
+    const answered = await paste();
+    expect(acceptedFault.next).toBeNull();
+    expect(live(harness).history).toHaveLength(before.history.length + 1);
+    expect(pasted(harness).pixels).toEqual(CLIP);
+    expect(used(ledger)).toEqual({ live: COPY, pending: 0 });
+    return { harness, answered };
+  }
+
+  it('keeps the accepted system Paste, its raster, charge and success when what follows acceptance throws', async () => {
+    const { harness, answered } = await acceptThenThrow('system');
+    expect(pasted(harness).layer.bitmap).toBe(bitmaps[0]);
+    expect(bitmaps[0]!.close).not.toHaveBeenCalled();
+    expect(answered).toBe(true);
+  });
+
+  it('keeps the accepted internal Paste, its raster, charge and success when what follows acceptance throws', async () => {
+    const { answered } = await acceptThenThrow('internal');
+    expect(answered).toBe(true);
+  });
+
+  it('reports an accepted Layer via Copy as done when what follows acceptance throws', async () => {
+    const { harness, before } = prepare('system');
+    act(() => {
+      const composite = document.createElement('canvas');
+      composite.width = SIZE.width;
+      composite.height = SIZE.height;
+      composite.getContext('2d')!.drawImage(bitmapOf(2, 2, CLIP) as unknown as CanvasImageSource, 0, 0);
+      harness.result.current.store.canvasRef.current = composite;
+      harness.result.current.dispatch({
+        type: 'COMMIT_SELECTION',
+        payload: createCommittedRectangleSelection({
+          id: 'selection',
+          rect: { x1: 0, y1: 0, x2: 2, y2: 2 },
+          imageSize: SIZE,
+        })!,
+      });
+    });
+    const history = live(harness).history.length;
+    acceptedFault.next = new Error('the step after acceptance failed');
+    let answered: boolean | undefined;
+    await act(async () => {
+      answered = await harness.result.current.clipboard.layerViaCopy();
+    });
+    expect(acceptedFault.next).toBeNull();
+    expect(names(harness)).toHaveLength(before.layers.length + 1);
+    expect(live(harness).history).toHaveLength(history + 1);
+    expect(answered).toBe(true);
   });
 });

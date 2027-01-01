@@ -8,9 +8,24 @@ import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import type { Selection, SelectionClipboard } from '../general-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import * as selectionUtils from '../../util/selection.ts';
+import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
+import { markPaintedDocument } from '../painted-document.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
+import { setExportMemoryPolicy } from '../export-memory-gate.ts';
+import * as openAdmissionGate from '../open-admission-gate.ts';
+import { WorkspaceMemoryLedger } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 
 const dispatchMock = vi.hoisted(() => vi.fn());
+const clipboardChargeMock = vi.hoisted(() => {
+  const holds: Array<[object, { release(): void }]> = [];
+  return {
+    holds,
+    hold: (raster: object, lease: { release(): void }) => {
+      holds.push([raster, lease]);
+    },
+    borrow: (_ledger: object, _raster: object) => () => undefined,
+  };
+});
 
 type CreateLayerInput = { bitmap: unknown; name: string; pos: { x: number; y: number; width: number; height: number } };
 
@@ -55,6 +70,7 @@ vi.mock('../StoreContext.tsx', () => ({
       documentFrame: storeState.documentFrame,
       layers: storeState.layers,
       selectionClipboard: storeState.selectionClipboard,
+      selectionClipboardCharge: clipboardChargeMock,
       selections: storeState.selections,
       totalSize: storeState.totalSize,
     },
@@ -100,6 +116,11 @@ function polygonSelection(overrides: Partial<Selection> = {}): Selection {
 
 beforeEach(() => {
   dispatchMock.mockClear();
+  clipboardChargeMock.holds.length = 0;
+  dispatchMock.mockImplementation((action: { type: string; payload?: SelectionClipboard }) => {
+    if (action.type === 'SET_SELECTION_CLIPBOARD' && action.payload) storeState.selectionClipboard = action.payload;
+  });
+  setExportMemoryPolicy(null);
   createLayerFromBitmapMock.mockClear();
   storeState.documentId = 'document-1';
   storeState.documentRevision = 0;
@@ -114,7 +135,55 @@ beforeEach(() => {
   storeState.totalSize = { width: 100, height: 100 };
 });
 
+afterEach(() => {
+  setExportMemoryPolicy(null);
+});
+
 describe('useSelectionClipboard copy guards', () => {
+  it('refuses both readers until the canvas has the live photo’s paint', async () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    const canvas = storeState.canvasRef.current as HTMLCanvasElement;
+    markPaintedDocument(canvas, 'other');
+    expect(api.copyActiveSelection()).toBe(false);
+    await expect(api.layerViaCopy()).resolves.toBe(false);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+
+    markPaintedDocument(canvas, storeState.documentId);
+    expect(api.copyActiveSelection()).toBe(true);
+    await expect(api.layerViaCopy()).resolves.toBe(true);
+    expect(createLayerFromBitmapMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks Layer via Copy on both sides of Gallery discard', async () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    const canvas = storeState.canvasRef.current as HTMLCanvasElement;
+    const discard = vi.fn(() => markPaintedDocument(canvas, 'other'));
+    const unregister = registerFilterGalleryDraftOwner({ discard, preview: () => null });
+    try {
+      markPaintedDocument(canvas, 'other');
+      await expect(api.layerViaCopy()).resolves.toBe(false);
+      expect(discard).not.toHaveBeenCalled();
+      markPaintedDocument(canvas, storeState.documentId);
+      await expect(api.layerViaCopy()).resolves.toBe(false);
+      expect(discard).toHaveBeenCalledTimes(1);
+      expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('rejects a retained Copy callback even when the canvas still matches that callback', () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    markPaintedDocument(storeState.canvasRef.current as HTMLCanvasElement, storeState.documentId);
+    storeState.documentId = 'other';
+    expect(api.copyActiveSelection()).toBe(false);
+    expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
   it('reports failure without dispatching when the requested selection is null', () => {
     const api = renderProbe();
 
@@ -169,6 +238,62 @@ describe('useSelectionClipboard copy guards', () => {
 
     expect(api.copyActiveSelection()).toBe(false);
     expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('refuses a same-id selection replacement that happens while the snapshot is drawn', () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    const original = selectionUtils.copySelectionToCanvas;
+    const spy = vi.spyOn(selectionUtils, 'copySelectionToCanvas').mockImplementation((...args) => {
+      const snapshot = original(...args);
+      storeState.selections = [polygonSelection({ id: 'selection-1', pos: { x: 2, y: 3, width: 20, height: 21 } })];
+      return snapshot;
+    });
+    try {
+      expect(api.copyActiveSelection()).toBe(false);
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(storeState.selectionClipboard).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('keeps an accepted clipboard when dispatch observers change policy and then throw', () => {
+    stubPixelOffscreenCanvas();
+    const ledger = new WorkspaceMemoryLedger(1_000_000);
+    setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
+    const api = renderProbe();
+    const observerFailure = new Error('clipboard observer failed');
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    let restoreLedgerGetter: (() => void) | undefined;
+    dispatchMock.mockImplementationOnce((action: { type: string; payload?: SelectionClipboard }) => {
+      if (action.type === 'SET_SELECTION_CLIPBOARD' && action.payload) {
+        storeState.selectionClipboard = action.payload;
+        const ledgerSpy = vi.spyOn(openAdmissionGate, 'getWorkspaceLedger').mockReturnValue(null);
+        restoreLedgerGetter = () => ledgerSpy.mockRestore();
+        throw observerFailure;
+      }
+    });
+    try {
+      expect(api.copyActiveSelection()).toBe(true);
+      const accepted = storeState.selectionClipboard;
+      expect(accepted).not.toBeNull();
+      expect((accepted!.bitmap as HTMLCanvasElement).width).toBeGreaterThan(0);
+      expect(clipboardChargeMock.holds).toHaveLength(1);
+      expect(clipboardChargeMock.holds[0]![0]).toBe(accepted!.bitmap);
+      expect(logged).toHaveBeenCalledWith('Clipboard was accepted before an observer failed', observerFailure);
+    } finally {
+      restoreLedgerGetter?.();
+      const held = clipboardChargeMock.holds.pop();
+      held?.[1].release();
+      setExportMemoryPolicy(null);
+      if (storeState.selectionClipboard?.bitmap) {
+        const bitmap = storeState.selectionClipboard.bitmap as HTMLCanvasElement;
+        bitmap.width = 0;
+        bitmap.height = 0;
+      }
+      logged.mockRestore();
+    }
   });
 
   it('copies an explicitly passed selection even when a different one is active', () => {
@@ -267,19 +392,24 @@ describe('useSelectionClipboard copy guards', () => {
         geometry: 'rectangle',
         pos: { x: 10, y: 20, width: 10, height: 10 },
       });
+      // Both paths use the scoped allocator; only Copy carries a composite ledger reservation.
       expect(copy).toHaveBeenNthCalledWith(
         1,
         sourceCanvas,
         expectedSelection,
         { width: 100, height: 100 },
-        { x: 2, y: 2 }
+        { x: 2, y: 2 },
+        undefined,
+        expect.any(Function)
       );
       expect(copy).toHaveBeenNthCalledWith(
         2,
         sourceCanvas,
         expectedSelection,
         { width: 100, height: 100 },
-        { x: 2, y: 2 }
+        { x: 2, y: 2 },
+        undefined,
+        expect.any(Function)
       );
     } finally {
       copy.mockRestore();
@@ -314,7 +444,16 @@ describe('useSelectionClipboard copy guards', () => {
     dispatchMock.mockClear();
     await expect(api.layerViaCopy()).resolves.toBe(true);
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pos: { x: 94, y: 94, width: 6, height: 6 } })
+      expect.objectContaining({ pos: { x: 94, y: 94, width: 6, height: 6 } }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -353,7 +492,16 @@ describe('useSelectionClipboard copy guards', () => {
     dispatchMock.mockClear();
     await expect(api.layerViaCopy()).resolves.toBe(true);
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pos: { x: 89, y: 89, width: 12, height: 12 } })
+      expect.objectContaining({ pos: { x: 89, y: 89, width: 12, height: 12 } }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function)
     );
   });
 });
@@ -404,7 +552,16 @@ describe('useSelectionClipboard layerViaCopy', () => {
     await expect(api.layerViaCopy()).resolves.toBe(true);
 
     expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ pos: { x: 10, y: 20, width: 31, height: 41 } })
+      expect.objectContaining({ pos: { x: 10, y: 20, width: 31, height: 41 } }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function)
     );
   });
 
@@ -415,7 +572,18 @@ describe('useSelectionClipboard layerViaCopy', () => {
 
     await expect(api.layerViaCopy()).resolves.toBe(true);
 
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 4' }));
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Layer 4' }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   it('does not repeat or overflow the copied layer number after an extreme rename', async () => {
@@ -429,7 +597,18 @@ describe('useSelectionClipboard layerViaCopy', () => {
 
     await expect(api.layerViaCopy()).resolves.toBe(true);
 
-    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ name: 'Layer 4' }));
+    expect(createLayerFromBitmapMock).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ name: 'Layer 4' }),
+      false,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      expect.any(Function),
+      undefined,
+      undefined,
+      expect.any(Function)
+    );
   });
 
   it('falls back to the first selection flagged active when no id points at one', async () => {

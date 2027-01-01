@@ -349,6 +349,42 @@ describe('the job’s own accounting', () => {
   });
 });
 
+describe('the job’s pinned filter parameters', () => {
+  it.each([
+    ['surface-blur', 'radius'],
+    ['surface-blur', 'threshold'],
+    ['dust-and-scratches', 'radius'],
+    ['dust-and-scratches', 'threshold'],
+  ] as const)('keeps %s %s across units', (kind, parameter) => {
+    const image = structuredImage(12, 8);
+    const spec = { kind, radius: 2, threshold: 45 };
+    const expected = studioFilterWhole(image, { ...spec }).data;
+    const changed = { ...spec, ...(parameter === 'radius' ? { radius: 1 } : { threshold: 200 }) };
+    expect(firstDifference(expected, studioFilterWhole(image, changed).data)).not.toBe(-1);
+    const job = createStudioFilterJob(image, spec, { unitWidth: 6, unitHeight: 4 });
+    expect(job.unitCount).toBe(4);
+    job.runUnit(0);
+    spec.radius = changed.radius;
+    spec.threshold = changed.threshold;
+    for (let index = 1; index < job.unitCount; index++) job.runUnit(index);
+    expect(firstDifference(job.result(), expected)).toBe(-1);
+    job.dispose();
+  });
+
+  it('pins the median radius too', () => {
+    const image = structuredImage(12, 8);
+    const spec = { kind: 'median' as const, radius: 2 };
+    const expected = studioFilterWhole(image, { ...spec }).data;
+    const job = createStudioFilterJob(image, spec, { unitWidth: 6, unitHeight: 4 });
+    job.runUnit(0);
+    spec.radius = 1;
+    expect(firstDifference(expected, studioFilterWhole(image, spec).data)).not.toBe(-1);
+    for (let index = 1; index < job.unitCount; index++) job.runUnit(index);
+    expect(firstDifference(job.result(), expected)).toBe(-1);
+    job.dispose();
+  });
+});
+
 describe('specs and sizes are refused as the util refuses them', () => {
   const image = randomImage(1, 4, 4);
   const invalid: readonly StudioFilterSpec[] = [

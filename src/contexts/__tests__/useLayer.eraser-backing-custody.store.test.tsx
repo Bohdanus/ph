@@ -2,14 +2,14 @@
  * What a live Eraser stroke on a layer with a physical backing leaves behind, driven through the real hook, the real
  * Eraser and tracked canvases: previews, a commit, an undo and a redo.
  *
- * The books for the two scratch canvases the backing restoration makes (the opaque input and the Eraser's coverage): an
- * accepted call gives both back, each side once, and a refused call gives back every canvas it made before the Eraser's
+ * The books for the one scratch canvas the backing restoration makes (the Eraser's coverage): an
+ * accepted call gives it back, each side once, and a refused call gives back every canvas it made before the Eraser's
  * own, so a pointer move leaves no scratch behind; nothing the layer or its preview holds is ever reset; and a size
  * setter that refuses changes neither the answer nor one pixel. A layer with no backing, and a tool with no coverage,
  * make no scratch at all.
  *
  * An accepted preview also gives back its staged raster and the processor output that the backing replaces
- * (PEWORK-1572). What this file does NOT claim: the same for a redo, whose replay gives back only the two scratch
+ * (PEWORK-1572). What this file does NOT claim: the same for a redo, whose replay gives back only its scratch
  * canvases.
  * The preview count is 120 by default; set ERASER_BACKING_SWEEP_MOVES for a long run.
  */
@@ -283,9 +283,9 @@ describe('an accepted Eraser preview', () => {
       const call = preview(handle, stroke(0));
 
       expect(call.answer).toBe(true);
-      // The staged raster, the Eraser's output, the opaque input and the coverage.
-      expect(call.given).toHaveLength(4);
-      expect(call.given.map((canvas) => canvas.constructedAs)).toEqual(Array(4).fill(SCRATCH_SIZE[config]));
+      // The staged raster, the Eraser's output and the coverage.
+      expect(call.given).toHaveLength(3);
+      expect(call.given.map((canvas) => canvas.constructedAs)).toEqual(Array(3).fill(SCRATCH_SIZE[config]));
       expect(call.left).toEqual([]);
       expect(call.heldReset).toEqual([]);
       const state = shown(handle);
@@ -349,8 +349,8 @@ describe('an accepted Eraser preview', () => {
     const fresh = made.slice(mark);
     const after = held(handle.result.current.store);
 
-    expect(given).toBe(4 * MOVES);
-    expect(fresh.filter((canvas) => zeroings(canvas) === '1w/1h')).toHaveLength(4 * MOVES);
+    expect(given).toBe(3 * MOVES);
+    expect(fresh.filter((canvas) => zeroings(canvas) === '1w/1h')).toHaveLength(3 * MOVES);
     expect(fresh.filter((canvas) => zeroings(canvas) !== '0w/0h' && zeroings(canvas) !== '1w/1h')).toEqual([]);
     expect([...after].filter((canvas) => zeroings(canvas) !== '0w/0h')).toEqual([]);
     handle.unmount();
@@ -361,7 +361,7 @@ describe('an accepted Eraser preview', () => {
     const withEraser = preview(handle, stroke(0));
     const invert = preview(handle, { toolName: 'invert' } as ToolArgs);
 
-    expect(withEraser.given).toHaveLength(4);
+    expect(withEraser.given).toHaveLength(3);
     expect(invert.answer).toBe(true);
     expect(invert.given).toHaveLength(2);
     expect(invert.left).toEqual([]);
@@ -370,7 +370,7 @@ describe('an accepted Eraser preview', () => {
 });
 
 describe('a refused Eraser preview on a dense layer', () => {
-  /** A clean call first, to learn how many canvases a preview makes: the last two are the opaque input and the coverage. */
+  /** A clean call first, to learn how many canvases a preview makes: the last one is the coverage. */
   async function cleanCount(config: Config) {
     const handle = await open(config);
     const call = preview(handle, stroke(0));
@@ -378,11 +378,11 @@ describe('a refused Eraser preview on a dense layer', () => {
     return call.fresh.length;
   }
 
-  it('gives back the opaque input and every staged surface when the 2d context of the opaque input is missing', async () => {
+  it('gives back the coverage and every staged surface when the 2d context of the coverage is missing', async () => {
     const total = await cleanCount('dense');
     const handle = await open('dense');
     const before = shown(handle);
-    const call = preview(handle, stroke(0), { nullContext: new Set([total - 2]) });
+    const call = preview(handle, stroke(0), { nullContext: new Set([total - 1]) });
 
     expect(call.answer).toBe(false);
     expect(call.errors).toBe(1);
@@ -394,7 +394,7 @@ describe('a refused Eraser preview on a dense layer', () => {
     handle.unmount();
   });
 
-  it('gives back the opaque input and the staged surfaces when the restoration cannot read the coverage', async () => {
+  it('gives back the coverage and the staged surfaces when the restoration cannot read the coverage', async () => {
     const total = await cleanCount('dense');
     const handle = await open('dense');
     const before = shown(handle);
@@ -428,7 +428,7 @@ describe('a refused Eraser preview on a dense layer', () => {
 });
 
 describe('a committed Eraser stroke and its replay on a dense layer', () => {
-  it('gives back the two scratch canvases on the commit, the undo and the redo, and replays the same picture', async () => {
+  it('gives back staging, output and coverage scratch while replaying the same picture', async () => {
     const handle = await open('dense');
     const base = shown(handle);
 
@@ -451,15 +451,18 @@ describe('a committed Eraser stroke and its replay on a dense layer', () => {
       await handle.result.current.history.undo();
     });
     expect(shown(handle).committed).toBe(base.committed);
+    const redoMark = made.length;
     await act(async () => {
       await handle.result.current.history.redo();
     });
     expect(shown(handle).committed).toBe(live);
 
     const after = held(handle.result.current.store);
-    const scratch = made.slice(mark).filter((canvas) => !after.has(canvas) && zeroings(canvas) === '1w/1h');
-    // The commit: staged raster, output and the two scratch canvases. The redo: the two scratch canvases.
-    expect(scratch).toHaveLength(6);
+    const releasedScratch = (from: number, to?: number) =>
+      made.slice(from, to).filter((canvas) => !after.has(canvas) && zeroings(canvas) === '1w/1h');
+    // Both paths retire the staged raster, the logical output and the coverage.
+    expect(releasedScratch(mark, redoMark)).toHaveLength(3);
+    expect(releasedScratch(redoMark)).toHaveLength(3);
     expect([...after].filter((canvas) => zeroings(canvas) !== '0w/0h')).toEqual([]);
     handle.unmount();
   });

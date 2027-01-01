@@ -285,8 +285,10 @@ describe('the compositing boundary', () => {
           }),
           request(registry)
         );
+        // Read before release: without createImageBitmap the surface is the composite, and releasing it resets it.
+        const draws = documentSurface(canvases)?.draws ?? [];
         result.release();
-        return documentSurface(canvases)?.draws ?? [];
+        return draws;
       } finally {
         registry.shutdown();
       }

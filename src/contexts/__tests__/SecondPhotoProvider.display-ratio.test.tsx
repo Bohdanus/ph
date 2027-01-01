@@ -39,10 +39,15 @@ import {
 import { useSecondPhotoOpen } from '../second-photo-open-context.ts';
 import { SecondPhotoProvider } from '../SecondPhotoProvider.tsx';
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
-import { WorkspaceProvider } from '../WorkspaceContext.tsx';
+import { useEditorWorkspace, WorkspaceProvider } from '../WorkspaceContext.tsx';
+import { getAssetRegistry } from '../asset-registry.ts';
+import { takeOutgoingPhotoCensus } from '../outgoing-photo-census.ts';
+import { releaseWorkspaceCharge, workspaceChargeFor } from '../workspace-memory-charge.ts';
 
 const SMALL = makeSyntheticPng({ width: 12, height: 9, pattern: 'gradient' });
 const PHOTO_B = makeSyntheticPng({ width: 24, height: 18, pattern: 'noise', seed: 7 });
+let photoASequence = 0;
+let photoAId = 'photo-a-0';
 /** The size of B after a quarter turn. */
 const TALL = makeSyntheticPng({ width: 18, height: 24, pattern: 'noise', seed: 7 });
 const PIXELS = PHOTO_B.width * PHOTO_B.height;
@@ -148,7 +153,7 @@ function photoA() {
   const layer = createMockLayer({ id: 'a-base', name: 'a.png', order: 0, isBedrock: true, pos: frame });
   const layers = { [layer.id]: layer };
   return {
-    documentId: 'photo-a',
+    documentId: photoAId,
     history: [
       {
         id: 'a-open',
@@ -171,17 +176,24 @@ function photoA() {
 
 let store: ReturnType<typeof useStore>[0];
 let beforeSurfaces: (documentId: string) => void;
+let openDocumentIds: () => readonly string[] = () => [];
+let outgoingAtPick = { photoBytes: 0, workspaceBytes: 0, totalBytes: 0 };
+let budgetAtPick = PEAK;
 /** Whether the Editor puts the staged canvases on screen; a layout effect that never runs is simulated by turning it off. */
 let publishSurfaces = true;
 
 /** The part of Main that owns the display canvases: the same surfaces, published from the same effect. */
 function Editor() {
   const [current, dispatch] = useStore();
+  const owner = useEditorWorkspace();
   const secondPhoto = useSecondPhotoOpen();
   const { canvasRef, toolOverlayRef, rectOverlayRef, documentId } = current;
   const [surfacesMounted, setSurfacesMounted] = useState(true);
   useLayoutEffect(() => {
     store = current;
+  });
+  useLayoutEffect(() => {
+    openDocumentIds = () => owner.workspace.getSnapshot().sessions.map((session) => session.data.documentId);
   });
   useLayoutEffect(() => {
     beforeSurfaces(documentId);
@@ -231,6 +243,21 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
     setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
   }
 
+  function censusOpenPhoto() {
+    const census = takeOutgoingPhotoCensus({ store, registry: getAssetRegistry(), openDocumentIds });
+    if (!census.ok) throw new Error(`The test photo could not be counted: ${census.reason} ${census.detail}`);
+    const sum = (bytes: Readonly<Record<string, number>>) =>
+      Object.values(bytes).reduce((total, size) => total + size, 0);
+    const photoBytes = sum(census.totals.photo);
+    const workspaceBytes = sum(census.totals.workspace);
+    return { photoBytes, workspaceBytes, totalBytes: photoBytes + workspaceBytes + census.displayBytes };
+  }
+
+  function availableAfterPublishedPhoto() {
+    const displayBytes = workspaceChargeFor({ store }, ledger).displayBytes;
+    return budgetAtPick - outgoingAtPick.photoBytes - outgoingAtPick.workspaceBytes - RETAINED - displayBytes;
+  }
+
   function fileB(header?: Promise<void>) {
     const file = new File([new Uint8Array(PHOTO_B.bytes)], 'b.png', { type: 'image/png' });
     if (header) {
@@ -265,11 +292,14 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Mark A dirty' }));
     const live = store.getCurrentState();
     before = { history: live.history, layers: live.layers, canvas: store.canvasRef.current };
+    outgoingAtPick = censusOpenPhoto();
+    budgetAtPick = outgoingAtPick.totalBytes + PEAK;
+    install(budgetAtPick);
   }
 
   function expectAUntouched() {
     const live = store.getCurrentState();
-    expect(live.documentId).toBe('photo-a');
+    expect(live.documentId).toBe(photoAId);
     expect(live.hasUnsavedChanges).toBe(true);
     expect(live.history).toBe(before.history);
     expect(live.layers).toBe(before.layers);
@@ -285,6 +315,7 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
   }
 
   beforeEach(() => {
+    photoAId = `photo-a-${++photoASequence}`;
     vi.stubEnv('VITE_ENABLE_SECOND_PHOTO_OPEN', 'true');
     setRatio(2);
     publishSurfaces = true;
@@ -302,6 +333,14 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
   });
 
   afterEach(() => {
+    cleanup();
+    const registry = getAssetRegistry();
+    const documents = new Set(openDocumentIds());
+    if (store) documents.add(store.getCurrentState().documentId);
+    for (const documentId of documents) registry.disposeDocument(documentId);
+    if (store) releaseWorkspaceCharge({ store });
+    openDocumentIds = () => [];
+    setExportMemoryPolicy(null);
     vi.restoreAllMocks();
     installSecondPhotoDecodeEvidence(null);
     setRatio(1);
@@ -319,7 +358,7 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
 
     await act(async () => decode.resolve(decodedB()));
     await screen.findByRole('tab', { name: 'b.png' });
-    expect(free()).toBe(PEAK - RETAINED);
+    expect(free()).toBe(availableAfterPublishedPhoto());
     // The three display canvases hold two backing pixels each way per photo pixel: what the 48 bytes of the profile are.
     for (const canvas of [store.canvasRef.current, store.toolOverlayRef.current, store.rectOverlayRef.current]) {
       expect(canvas).toMatchObject({ width: 2 * PHOTO_B.width, height: 2 * PHOTO_B.height });
@@ -363,11 +402,11 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
     expect(create.mock.calls.filter(([tag]) => tag === 'canvas')).toEqual([]);
     expectAUntouched();
     expect(bitmapClose).toHaveBeenCalledTimes(1);
-    expect(free()).toBe(PEAK);
+    expect(free()).toBe(budgetAtPick);
 
     pick();
     await screen.findByRole('tab', { name: 'b.png' });
-    expect(free()).toBe(PEAK - RETAINED);
+    expect(free()).toBe(availableAfterPublishedPhoto());
   });
 
   it('admits a photo that decodes turned but stays inside the reviewed envelope', async () => {
@@ -377,7 +416,7 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
     pick();
     await screen.findByRole('tab', { name: 'b.png' });
     expect(store.canvasRef.current).toMatchObject({ width: 2 * TALL.width, height: 2 * TALL.height });
-    expect(free()).toBe(PEAK - RETAINED);
+    expect(free()).toBe(availableAfterPublishedPhoto());
   });
 
   it('publishes the canvases it staged even when the ratio changes before the layout effect, and keeps the charge it made', async () => {
@@ -387,7 +426,7 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
     await screen.findByRole('tab', { name: 'b.png' });
     // Nothing is resized to the new ratio here, so nothing is charged beyond what was reserved.
     expect(store.canvasRef.current).toMatchObject({ width: 2 * PHOTO_B.width, height: 2 * PHOTO_B.height });
-    expect(free()).toBe(PEAK - RETAINED);
+    expect(free()).toBe(availableAfterPublishedPhoto());
   });
 
   it('keeps the scratch charged while the staged canvases are not on screen, and frees it when their owners are removed', async () => {
@@ -398,7 +437,7 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
     // The photo is published but its canvases never were: the transient charge is still held.
     expect(free()).toBe(0);
     fireEvent.click(screen.getByRole('button', { name: 'Remove surfaces' }));
-    await waitFor(() => expect(free()).toBe(PEAK - RETAINED));
+    await waitFor(() => expect(free()).toBe(availableAfterPublishedPhoto()));
   });
 
   it('frees the scratch and the staged canvases at once when the workspace refuses the photo, and admits a retry', async () => {
@@ -414,12 +453,12 @@ describe('Add Photo reviewed at a display ratio of 2', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Finish the current edit');
     expectAUntouched();
     expect(bitmapClose).toHaveBeenCalledTimes(1);
-    expect(free()).toBe(PEAK);
+    expect(free()).toBe(budgetAtPick);
 
     resetDocumentGestures();
     pick();
     await screen.findByRole('tab', { name: 'b.png' });
-    expect(free()).toBe(PEAK - RETAINED);
+    expect(free()).toBe(availableAfterPublishedPhoto());
     expect(store.canvasRef.current).toMatchObject({ width: 2 * PHOTO_B.width, height: 2 * PHOTO_B.height });
   });
 });

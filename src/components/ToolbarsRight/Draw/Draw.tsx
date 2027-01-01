@@ -1,4 +1,5 @@
 import React, { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { TOOLBAR_NUMERIC_READOUT_BOLD_CLASS } from '../numeric-readout.ts';
 import { isEqual } from 'lodash-es';
 import { draw, type DrawToolArgs, type DrawToolSettings, type PenType } from '../../../tools/draw.ts';
 import { savedDrawPerPen } from '../../../tools/settings.ts';
@@ -12,6 +13,7 @@ import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
 import { isLightColor } from '../../../util/color.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useStore } from '../../../contexts/StoreContext.tsx';
+import { drawToolPreview, previewLineDash } from '../tool-preview.ts';
 import type { Point } from '../../../contexts/general-types.ts';
 import {
   AIRBRUSH_INTERVAL_MS,
@@ -162,20 +164,7 @@ const Draw: React.FC<{}> = () => {
   useEffect(() => {
     if (!previewRef.current || !brushScale) return;
 
-    const canvas = previewRef.current;
-    const ctx = canvas.getContext('2d')!;
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'low'; // For better performance and sharpness
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-
-    // `brushScale` is the workspace contain fit (CSS px per document px), so the thumbnail is a
-    // miniature of the stroke at the size it will actually have on the canvas. `dpr` multiplies
-    // every length below: the raster is rendered at DEVICE resolution and then drawn 1:1 into a
-    // dpr-sized backing store. Drawing it scaled instead would put back exactly the softness this
-    // removes, because the source would be a low-resolution bitmap blown up.
-    const scaledWidth = (PREVIEW_WIDTH * dpr) / brushScale;
-    const scaledHeight = (PREVIEW_HEIGHT * dpr) / brushScale;
-
+    // Every length below is in document units times `dpr`; `drawToolPreview` scales them by the contain fit.
     const arcPoints: Point[] = [];
     const radius = (PREVIEW_HEIGHT / 2.2 / brushScale) * dpr; // Adjust radius based on brush scale
     const centerX = (PREVIEW_WIDTH / 2.1 / brushScale) * dpr;
@@ -193,14 +182,15 @@ const Draw: React.FC<{}> = () => {
       color,
       points: arcPoints,
       lineWidth: args.lineWidth * dpr,
+      lineDash: previewLineDash(args.lineDash, dpr),
       ...(penType === 'spray' ? { pointTimes: arcPoints.map((_, index) => index * AIRBRUSH_INTERVAL_MS) } : {}),
     };
 
-    // Draw the toolCanvas into previewCanvas with scaling and centering
-    const [toolCanvas] = draw({ size: { width: scaledWidth, height: scaledHeight } })(previewArgs);
-
-    // 1:1, because `scaledWidth`/`scaledHeight` were already multiplied by `dpr` above.
-    ctx.drawImage(toolCanvas, 0, 0, PREVIEW_WIDTH * dpr, PREVIEW_HEIGHT * dpr);
+    drawToolPreview(
+      previewRef.current,
+      { width: PREVIEW_WIDTH, height: PREVIEW_HEIGHT, dpr, brushScale },
+      (params) => draw(params)(previewArgs)[0]
+    );
   }, [args, brushScale, color, dpr, penType]);
 
   return (
@@ -227,7 +217,7 @@ const Draw: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Size
-          <span className="font-bold text-gray-900 dark:text-gray-200">{brushSize}px</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{brushSize}px</span>
         </label>
         <TouchSlider
           id="size-slider"
@@ -248,7 +238,7 @@ const Draw: React.FC<{}> = () => {
               className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
             >
               Dash
-              <span className="font-bold text-gray-900 dark:text-gray-200">{lineDash[0]}px</span>
+              <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineDash[0]}px</span>
             </label>
             <TouchSlider
               id="dash-size"
@@ -266,7 +256,7 @@ const Draw: React.FC<{}> = () => {
               className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
             >
               Gap
-              <span className="font-bold text-gray-900 dark:text-gray-200">{lineDash[1]}px</span>
+              <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{lineDash[1]}px</span>
             </label>
             <TouchSlider
               id="gap-size"
@@ -286,7 +276,7 @@ const Draw: React.FC<{}> = () => {
           className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
         >
           Opacity
-          <span className="font-bold text-gray-900 dark:text-gray-200">{Math.round(alpha * 100)}%</span>
+          <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{Math.round(alpha * 100)}%</span>
         </label>
         <TouchSlider
           id="alpha-slider"
@@ -306,9 +296,7 @@ const Draw: React.FC<{}> = () => {
             className="flex justify-between mb-1 text-[10px] font-medium text-gray-700 dark:text-gray-300"
           >
             Flow
-            <span className="font-bold text-gray-900 dark:text-gray-200">
-              {Math.round(args.flow ?? PAINT_FLOW_DEFAULT)}%
-            </span>
+            <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>{Math.round(args.flow ?? PAINT_FLOW_DEFAULT)}%</span>
           </label>
           <TouchSlider
             id="flow-slider"

@@ -336,15 +336,33 @@ const distanceToSegmentSquared = (x: number, y: number, ax: number, ay: number, 
  * a soft disc of radius `lineWidth` swept along the polyline, unioned across the segments by
  * `Math.max` so an overlapping stamp cannot compound the way a `source-over` accumulation would.
  */
-export const createStrokeCoverage = (
+export const createStrokeCoverage = (width: number, height: number, points: Point[], lineWidth: number): Float32Array =>
+  strokeCoverageWithin({ x: 0, y: 0, width, height }, width, height, points, lineWidth);
+
+/** A rectangle of the raster, in whole pixels. */
+type PlanWindow = { x: number; y: number; width: number; height: number };
+
+const strokeRadius = (lineWidth: number): number =>
+  Math.max(1, Math.min(Number.isFinite(lineWidth) ? lineWidth : 1, 1024));
+
+/** The raster index of a window's own pixel. */
+const rasterIndex = (window: PlanWindow, rasterWidth: number, index: number): number =>
+  (window.y + Math.floor(index / window.width)) * rasterWidth + window.x + (index % window.width);
+
+/**
+ * `createStrokeCoverage`, stored for one window only. The window must hold every pixel of the `width` x `height` raster
+ * that the stroke reaches.
+ */
+const strokeCoverageWithin = (
+  window: PlanWindow,
   width: number,
   height: number,
   points: Point[],
   lineWidth: number
 ): Float32Array => {
-  const coverage = new Float32Array(width * height);
+  const coverage = new Float32Array(window.width * window.height);
 
-  const radius = Math.max(1, Math.min(Number.isFinite(lineWidth) ? lineWidth : 1, 1024));
+  const radius = strokeRadius(lineWidth);
   const core = radius * COVERAGE_CORE_RATIO;
   const coreSquared = core * core;
   const outerSquared = radius * radius;
@@ -362,7 +380,7 @@ export const createStrokeCoverage = (
         if (distanceSquared > outerSquared) continue;
 
         const strength = distanceSquared <= coreSquared ? 1 : 1 - (Math.sqrt(distanceSquared) - core) / (falloff || 1);
-        const index = y * width + x;
+        const index = (y - window.y) * window.width + (x - window.x);
         if (strength > coverage[index]) coverage[index] = strength;
       }
     }
@@ -381,7 +399,39 @@ export const createStrokeCoverage = (
   return coverage;
 };
 
+/**
+ * What a Discontinuous stroke and its Smoothness can read or write: the brush's bounds, widened by the blur's radius and
+ * clipped to the raster. The blur then clamps at a window edge only where the raster ends, or outside the brush. The
+ * whole raster when this is not materially smaller, or when a point gives no bounds.
+ */
+const brushWindow = (width: number, height: number, points: Point[], lineWidth: number, halo: number): PlanWindow => {
+  const whole = { x: 0, y: 0, width, height };
+  const reach = strokeRadius(lineWidth);
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  // `for...of` also visits the holes of a sparse list.
+  for (const point of points) {
+    if (!point || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return whole;
+    minX = Math.min(minX, point.x);
+    minY = Math.min(minY, point.y);
+    maxX = Math.max(maxX, point.x);
+    maxY = Math.max(maxY, point.y);
+  }
+
+  const left = Math.max(0, Math.floor(minX - reach) - halo);
+  const top = Math.max(0, Math.floor(minY - reach) - halo);
+  const windowWidth = Math.max(0, Math.min(width - 1, Math.ceil(maxX + reach) + halo) - left + 1);
+  const windowHeight = Math.max(0, Math.min(height - 1, Math.ceil(maxY + reach) + halo) - top + 1);
+  if (windowWidth * windowHeight * 2 > width * height) return whole;
+
+  return { x: left, y: top, width: windowWidth, height: windowHeight };
+};
+
 export type ColorReplacementPlan = {
+  /** Where `strength` lies in the raster. Absent means it covers all of it. */
+  window?: PlanWindow;
   /**
    * Replacement strength, 0..1, per pixel. Pixels outside the replaced region and pixels inside it
    * that the Smoothness pass feathered to nothing are both 0.
@@ -404,6 +454,21 @@ export type ColorReplacementPlan = {
 export const createColorReplacementPlan = (
   imageData: ImageData,
   args: ColorReplacementToolArgs
+): ColorReplacementPlan | null => planColorReplacement(imageData, args, false);
+
+/**
+ * The same answer as `createColorReplacementPlan`, except that a Discontinuous stroke's plan may hold only its `window`.
+ * Contiguous follows connected colour wherever it leads, so it always covers the raster.
+ */
+export const createBoundedColorReplacementPlan = (
+  imageData: ImageData,
+  args: ColorReplacementToolArgs
+): ColorReplacementPlan | null => planColorReplacement(imageData, args, true);
+
+const planColorReplacement = (
+  imageData: ImageData,
+  args: ColorReplacementToolArgs,
+  bounded: boolean
 ): ColorReplacementPlan | null => {
   const alpha = normalizedOpacity(args.alpha);
   if (alpha === 0) return null;
@@ -424,7 +489,10 @@ export const createColorReplacementPlan = (
   if (!sampleColor || points.length === 0) return null;
 
   const contiguous = args.limits !== 'discontinuous';
-  const coverage = createStrokeCoverage(width, height, points, args.lineWidth);
+  const radius = smoothnessRadius(args.smoothness);
+  const window =
+    bounded && !contiguous ? brushWindow(width, height, points, args.lineWidth, radius) : { x: 0, y: 0, width, height };
+  const coverage = strokeCoverageWithin(window, width, height, points, args.lineWidth);
   const distanceSquared = toleranceDistanceSquared(args.tolerance);
   /**
    * Which pixels are ELIGIBLE to be substituted at all: a colour match, and for Discontinuous also
@@ -433,14 +501,14 @@ export const createColorReplacementPlan = (
    * replace — a 10-pixel Match would bleed onto the 12th. The gate is what makes Smoothness a
    * feather of the edge the user can see rather than an expansion of the region.
    */
-  const eligible = new Uint8Array(width * height);
+  const eligible = new Uint8Array(window.width * window.height);
   let hasSeed = false;
 
   if (!contiguous) {
     // Discontinuous: exactly the matching pixels under the brush, at the brush's own falloff.
     for (let index = 0; index < coverage.length; index++) {
       if (coverage[index] <= 0) continue;
-      if (!matchesSampleColor(data, index, sampleColor, distanceSquared)) {
+      if (!matchesSampleColor(data, rasterIndex(window, width, index), sampleColor, distanceSquared)) {
         coverage[index] = 0;
         continue;
       }
@@ -510,7 +578,7 @@ export const createColorReplacementPlan = (
 
   // Smoothness over whatever each mode produced, so it feathers the edge the user can actually
   // see: the brush's rim under Discontinuous, the region's boundary under Contiguous.
-  const blurred = blurStrength(coverage, width, height, smoothnessRadius(args.smoothness));
+  const blurred = blurStrength(coverage, window.width, window.height, radius);
 
   let changedPixelCount = 0;
   const next: [number, number, number] = [0, 0, 0];
@@ -520,7 +588,7 @@ export const createColorReplacementPlan = (
     const effectiveStrength = blurred[index];
     if (effectiveStrength <= 0) continue;
 
-    const dataIndex = index * 4;
+    const dataIndex = rasterIndex(window, width, index) * 4;
     blendReplacementPixel(
       data[dataIndex],
       data[dataIndex + 1],
@@ -536,7 +604,8 @@ export const createColorReplacementPlan = (
 
   if (changedPixelCount === 0) return null;
 
-  return { strength: blurred, changedPixelCount };
+  const wholeRaster = window.width === width && window.height === height;
+  return { strength: blurred, changedPixelCount, ...(wholeRaster ? {} : { window }) };
 };
 
 /**
@@ -547,7 +616,8 @@ export const createColorReplacementPlan = (
 export const readLayerImageData = (
   bitmap: BitmapSource,
   size: Size,
-  region: { x: number; y: number; width: number; height: number } = { x: 0, y: 0, ...size }
+  region: { x: number; y: number; width: number; height: number } = { x: 0, y: 0, ...size },
+  retire: (canvas: OffscreenCanvas) => void = releaseCanvas
 ): ImageData | null => {
   if (size.width <= 0 || size.height <= 0) return null;
 
@@ -567,7 +637,7 @@ export const readLayerImageData = (
     return null;
   } finally {
     // Scratch for this one read, given back now and not at some later collection; the ImageData does not borrow it.
-    if (sourceCanvas) releaseCanvas(sourceCanvas);
+    if (sourceCanvas) retire(sourceCanvas);
   }
 };
 
@@ -610,7 +680,7 @@ export const applyColorReplacementPlan = (
     const strength = plan.strength[index];
     if (strength <= 0) continue;
 
-    const dataIndex = index * 4;
+    const dataIndex = (plan.window ? rasterIndex(plan.window, imageData.width, index) : index) * 4;
     blendReplacementPixel(data[dataIndex], data[dataIndex + 1], data[dataIndex + 2], substitute, strength, alpha, next);
     data[dataIndex] = next[0];
     data[dataIndex + 1] = next[1];
@@ -651,7 +721,7 @@ export const colorReplacement =
     }
 
     const imageData = readLayerImageData(params.bitmap, size);
-    const plan = imageData ? createColorReplacementPlan(imageData, replacementArgs) : null;
+    const plan = imageData ? createBoundedColorReplacementPlan(imageData, replacementArgs) : null;
     if (imageData && plan) applyColorReplacementPlan(imageData, plan, replacementArgs);
 
     // Made only now, so the output never coexists with the readback's own surface.

@@ -103,7 +103,16 @@ function harness(): Harness {
   };
 }
 
-const testInfo = () => ({ attach: vi.fn() }) as unknown as TestInfo;
+const testInfo = (scope: { file?: string; title?: string } = {}) =>
+  ({ attach: vi.fn(), ...scope }) as unknown as TestInfo;
+const AVIF_RETRY_FILE = '/repo/e2e/avif-startup-retry.spec.ts';
+const AVIF_RETRY_TITLE = 'a failed encoder startup keeps the dirty document and permits an explicit retry';
+const AVIF_WASM_URL = 'http://localhost:5173/@fs/repo/node_modules/@jsquash/avif/codec/enc/avif_enc.wasm';
+const AVIF_WASM_ERROR = 'Failed to load resource: net::ERR_FAILED';
+const AVIF_SAVE_ERROR =
+  'Failed to save file: TypeError: Failed to fetch\n' +
+  '    at async encodeAvif (http://localhost:5173/src/contexts/avif-utils.ts:100:2)\n' +
+  '    at async handleSave (http://localhost:5173/src/components/SaveDialog/SaveDialog.tsx:19:19)';
 
 beforeEach(() => {
   failures.length = 0;
@@ -197,6 +206,60 @@ describe('ACCEPTED_CONSOLE_ERRORS', () => {
 });
 
 describe('ConsolePolice.assertClean', () => {
+  describe('PEWORK-1609 native provider abort exception', () => {
+    const message = 'AutoSave: Failed to serialize or store document Error: Autosave save transaction aborted';
+    const namedSpec = () =>
+      ({
+        attach: vi.fn(),
+        file: '/checkout/e2e/autosave-provider-native-abort.spec.ts',
+        title: 'native provider abort preserves A across two recoveries',
+      }) as unknown as TestInfo;
+
+    it('accepts one exact abort in the centrally named test', () => {
+      const { police, emitConsole } = harness();
+      emitConsole('error', message, APP_JS);
+      police.assertClean(namedSpec());
+    });
+
+    it('allows Chromium stack frames but rejects a second diagnostic in the same message', () => {
+      const stack = harness();
+      stack.emitConsole('error', message + '\n    at save (http://localhost/app.js:1:2)', APP_JS);
+      stack.police.assertClean(namedSpec());
+      const extra = harness();
+      extra.emitConsole('error', message + '\nQuota exceeded', APP_JS);
+      expect(() => extra.police.assertClean(namedSpec())).toThrow(/console error/);
+    });
+
+    it('rejects the identical abort outside the named test', () => {
+      const { police, emitConsole } = harness();
+      emitConsole('error', message, APP_JS);
+      expect(() => police.assertClean(testInfo())).toThrow(/console error/);
+      expect(() => police.assertClean({ ...namedSpec(), title: 'unrelated test' } as TestInfo)).toThrow(
+        /console error/
+      );
+    });
+
+    it('rejects duplicate aborts, including across log locations', () => {
+      const { police, emitConsole } = harness();
+      emitConsole('error', message, APP_JS);
+      emitConsole('error', message, APP_JS);
+      expect(() => police.assertClean(namedSpec())).toThrow(/console error/);
+      const other = harness();
+      other.emitConsole('error', message, APP_JS);
+      other.emitConsole('error', message, { ...APP_JS, lineNumber: 1 });
+      expect(() => other.police.assertClean(namedSpec())).toThrow(/console error/);
+    });
+
+    it('still rejects an unrelated storage error and any uncaught exception', () => {
+      const { police, emitConsole } = harness();
+      emitConsole('error', 'AutoSave: Failed to serialize or store document Error: Quota exceeded', APP_JS);
+      expect(() => police.assertClean(namedSpec())).toThrow(/console error/);
+      const other = harness();
+      other.emitPageError(new Error(message));
+      expect(() => other.police.assertClean(namedSpec())).toThrow(/uncaught exception/);
+    });
+  });
+
   it('FAILS a 404 on an application URL, and names it in the message', () => {
     const { police, emitConsole } = harness();
     emitConsole('error', NOT_FOUND_TEXT, APP_JS);
@@ -260,6 +323,128 @@ describe('ConsolePolice.assertClean', () => {
     police.assertClean(testInfo());
 
     expect(failures).toEqual([]);
+  });
+
+  it('passes only the complete exact AVIF prewarm and failed-save pair in the named retry test', () => {
+    const { police, emitConsole } = harness();
+    const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+    const viteClient = { url: 'http://localhost:5173/@vite/client', lineNumber: 363 };
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_SAVE_ERROR, viteClient);
+
+    police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }));
+
+    expect(failures).toEqual([]);
+  });
+
+  it('passes the same pair when the failed Save is reported at SaveDialog itself, as without console forwarding', () => {
+    const { police, emitConsole } = harness();
+    const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_SAVE_ERROR, {
+      url: 'http://localhost:5173/src/components/SaveDialog/SaveDialog.tsx',
+      lineNumber: 30,
+    });
+
+    police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }));
+
+    expect(failures).toEqual([]);
+  });
+
+  it('does not waive a missing, duplicated, mislocated, or unrelated AVIF retry console error', () => {
+    const scope = { file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE };
+    const makeCompletePair = (emitConsole: Harness['emitConsole']) => {
+      const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+      emitConsole('error', AVIF_WASM_ERROR, wasm);
+      emitConsole('error', AVIF_WASM_ERROR, wasm);
+      emitConsole('error', AVIF_SAVE_ERROR, { url: 'http://localhost:5173/@vite/client', lineNumber: 363 });
+    };
+
+    const { police: missingPolice, emitConsole: emitMissing } = harness();
+    emitMissing('error', AVIF_WASM_ERROR, { url: AVIF_WASM_URL, lineNumber: 0 });
+    emitMissing('error', AVIF_WASM_ERROR, { url: AVIF_WASM_URL, lineNumber: 0 });
+    expect(() => missingPolice.assertClean(testInfo(scope))).toThrow();
+
+    const { police: wrongFilePolice, emitConsole: emitWrongFile } = harness();
+    makeCompletePair(emitWrongFile);
+    expect(() => wrongFilePolice.assertClean(testInfo({ ...scope, file: '/repo/e2e/other.spec.ts' }))).toThrow();
+
+    const { police: wrongTitlePolice, emitConsole: emitWrongTitle } = harness();
+    makeCompletePair(emitWrongTitle);
+    expect(() => wrongTitlePolice.assertClean(testInfo({ ...scope, title: 'another AVIF test' }))).toThrow();
+
+    const { police: wrongLocationPolice, emitConsole: emitWrongLocation } = harness();
+    makeCompletePair(emitWrongLocation);
+    emitWrongLocation('error', AVIF_WASM_ERROR, { url: 'http://localhost:5173/src/other.wasm', lineNumber: 0 });
+    expect(() => wrongLocationPolice.assertClean(testInfo(scope))).toThrow();
+
+    const { police: duplicatePolice, emitConsole: emitDuplicate } = harness();
+    makeCompletePair(emitDuplicate);
+    emitDuplicate('error', AVIF_SAVE_ERROR, { url: 'http://localhost:5173/@vite/client', lineNumber: 363 });
+    expect(() => duplicatePolice.assertClean(testInfo(scope))).toThrow();
+
+    const { police: unrelatedPolice, emitConsole: emitUnrelated } = harness();
+    makeCompletePair(emitUnrelated);
+    emitUnrelated('error', 'Unrelated application defect', APP_JS);
+    expect(() => unrelatedPolice.assertClean(testInfo(scope))).toThrow();
+  });
+
+  it('accepts the failed Save when the recorder cut its stack inside a frame', () => {
+    const { police, emitConsole } = harness();
+    const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    const head = `${AVIF_SAVE_ERROR}\n    at `;
+    const long = `${AVIF_SAVE_ERROR}${' '.repeat(300 - head.length)}\n    at cutOff (x:1:1)`;
+    emitConsole('error', long, { url: 'http://localhost:5173/@vite/client', lineNumber: 363 });
+
+    police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }));
+
+    expect(failures).toEqual([]);
+  });
+
+  it.each([
+    ['another message', 'Failed to save file: Error: Disk full\n    at handleSave (x:1:1)', '/@vite/client'],
+    ['another location', AVIF_SAVE_ERROR, '/src/app.js'],
+    ['another component', AVIF_SAVE_ERROR, '/src/components/Other/SaveDialog.tsx'],
+    ['no stack', 'Failed to save file: TypeError: Failed to fetch', '/@vite/client'],
+    ['appended text', `${AVIF_SAVE_ERROR}\nand something else broke`, '/@vite/client'],
+  ])('does not waive a single error with %s beside the refused startup requests', (_label, text, path) => {
+    const { police, emitConsole } = harness();
+    const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', text, { url: `http://localhost:5173${path}`, lineNumber: 363 });
+
+    expect(() => police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }))).toThrow();
+  });
+
+  it.each([
+    ['one', 1, AVIF_WASM_URL],
+    ['three', 3, AVIF_WASM_URL],
+    ['two misplaced', 2, 'http://localhost:5173/src/other.wasm'],
+  ])('does not waive %s refused startup requests beside the failed Save', (_label, count, url) => {
+    const { police, emitConsole } = harness();
+    for (let index = 0; index < count; index += 1) emitConsole('error', AVIF_WASM_ERROR, { url, lineNumber: 0 });
+    emitConsole('error', AVIF_SAVE_ERROR, { url: 'http://localhost:5173/@vite/client', lineNumber: 363 });
+
+    expect(() => police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }))).toThrow();
+  });
+
+  it('does not waive a page error alongside the AVIF retry console pair', () => {
+    const { police, emitConsole, emitPageError } = harness();
+    const wasm = { url: AVIF_WASM_URL, lineNumber: 0 };
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_WASM_ERROR, wasm);
+    emitConsole('error', AVIF_SAVE_ERROR, { url: 'http://localhost:5173/@vite/client', lineNumber: 363 });
+    emitPageError(new Error('uncaught AVIF page failure'));
+
+    expect(() => police.assertClean(testInfo({ file: AVIF_RETRY_FILE, title: AVIF_RETRY_TITLE }))).toThrow(
+      /uncaught exception/
+    );
+    expect(failures.join('\n')).toContain('uncaught AVIF page failure');
   });
 
   it('does not fail on warnings or failed requests, and still reports them', () => {

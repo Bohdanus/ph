@@ -14,6 +14,7 @@ type MockResizeObserverInstance = {
 
 function createMockResizeObserver() {
   let instance: MockResizeObserverInstance | null = null;
+  const instances: MockResizeObserverInstance[] = [];
 
   class MockResizeObserver implements MockResizeObserverInstance {
     callback: ResizeObserverCallback;
@@ -27,10 +28,11 @@ function createMockResizeObserver() {
       this.unobserve = vi.fn();
       this.disconnect = vi.fn();
       instance = this;
+      instances.push(this);
     }
   }
 
-  return { MockResizeObserver, getInstance: () => instance };
+  return { MockResizeObserver, getInstance: () => instance, getInstances: () => instances };
 }
 
 function makeElement(rect: Partial<DOMRect> = {}) {
@@ -72,11 +74,13 @@ function makeEntry(width: number, height: number, contentWidth = width, contentH
 
 describe('useResizeObserverRAF', () => {
   let getInstance: () => MockResizeObserverInstance | null;
+  let getInstances: () => MockResizeObserverInstance[];
 
   beforeEach(() => {
     vi.useFakeTimers();
-    const { MockResizeObserver, getInstance: getInst } = createMockResizeObserver();
+    const { MockResizeObserver, getInstance: getInst, getInstances: getInsts } = createMockResizeObserver();
     getInstance = getInst;
+    getInstances = getInsts;
     vi.spyOn(globalThis, 'ResizeObserver').mockImplementation(MockResizeObserver as unknown as typeof ResizeObserver);
   });
 
@@ -417,7 +421,8 @@ describe('useResizeObserverRAF', () => {
     it('observes the BORDER box, so a border-only or padding-only change notifies', () => {
       mount();
 
-      expect(getInstance()!.observe).toHaveBeenCalledWith(expect.anything(), { box: 'border-box' });
+      expect(getInstances()).toHaveLength(2);
+      expect(getInstances()[0].observe).toHaveBeenCalledExactlyOnceWith(expect.anything(), { box: 'border-box' });
     });
 
     it('also observes the CONTENT box, so a border added to a fixed-size element still notifies', () => {
@@ -425,8 +430,8 @@ describe('useResizeObserverRAF', () => {
 
       // A border or padding added inside a fixed border box shrinks the client area without changing the border
       // box, so only a content-box observation reports it, and the fit scale is measured from the client area.
-      expect(getInstance()!.observe).toHaveBeenCalledWith(expect.anything(), { box: 'content-box' });
-      expect(getInstance()!.observe).toHaveBeenCalledTimes(2);
+      expect(getInstances()[1].observe).toHaveBeenCalledExactlyOnceWith(expect.anything(), { box: 'content-box' });
+      expect(getInstances()[0].observe.mock.calls[0][0]).toBe(getInstances()[1].observe.mock.calls[0][0]);
     });
 
     it('reports the latest entry when several arrive in one callback', () => {
@@ -506,6 +511,7 @@ describe('useResizeObserverRAF', () => {
 
       expect(onResize).not.toHaveBeenCalled();
       expect(instance.disconnect).toHaveBeenCalledTimes(1);
+      expect(getInstances()[0].disconnect).toHaveBeenCalledTimes(1);
     });
 
     it('uses the measured rect when the border box size is infinite', () => {
@@ -578,7 +584,8 @@ describe('useResizeObserverRAF', () => {
       fire([makeEntry(10, 10)]);
       fire([makeEntry(20, 20)]);
 
-      expect(observedAtMount).toBe(2);
+      expect(getInstances()).toHaveLength(2);
+      expect(observedAtMount).toBe(1);
       expect(instance.observe).toHaveBeenCalledTimes(observedAtMount);
       expect(instance.unobserve).not.toHaveBeenCalled();
     });
@@ -601,7 +608,8 @@ describe('useResizeObserverRAF', () => {
 
       expect(getInstance()).toBe(first);
       expect(first.disconnect).not.toHaveBeenCalled();
-      expect(first.observe).toHaveBeenCalledTimes(2);
+      expect(getInstances()).toHaveLength(2);
+      expect(first.observe).toHaveBeenCalledTimes(1);
     });
 
     it('sets up nothing, and does not throw, when the platform has no ResizeObserver at all', () => {
@@ -684,6 +692,14 @@ describe('useResizeObserverRAF', () => {
       return { el, onResize };
     };
 
+    it('coalesces both box notifications into one frame with the latest border geometry', () => {
+      const { el, onResize } = mountObserved();
+      layout(el, { border: [110, 105], content: [95, 95] });
+      layout(el, { border: [120, 110], content: [100, 100] });
+      vi.advanceTimersByTime(16);
+      expect(onResize).toHaveBeenCalledExactlyOnceWith({ x: 5, y: 6, width: 120, height: 110 });
+    });
+
     it('does not notify when neither box changed (the model is not a notify-always stub)', () => {
       const { el, onResize } = mountObserved();
 
@@ -693,13 +709,8 @@ describe('useResizeObserverRAF', () => {
       expect(onResize).not.toHaveBeenCalled();
     });
 
-    // OPEN DEFECT (PEWORK-570): the hook calls observe(el, border-box) and then observe(el, content-box) on the SAME
-    // observer, and the second call replaces the first, so a border or padding added to a fixed content width is not
-    // delivered. Confirmed in a real engine (Chromium 156, one observer, one element 100x50 content-box gaining a 10px
-    // border: border-box 100x50 -> 120x70, content box unchanged): one observer with both calls got 0 notifications, two
-    // observers (one per box) got 1 on the border observer, one border-box-only observer got 1, the default got 0. A fix
-    // is two observers sharing the one frame throttle; flip this to `it` when it lands.
-    it.fails('notifies when only the border box changes: padding or border added to a fixed CONTENT width', () => {
+    // Each observed box needs its own observer.
+    it('notifies when only the border box changes: padding or border added to a fixed CONTENT width', () => {
       const { el, onResize } = mountObserved();
 
       layout(el, { border: [108, 108], content: [100, 100] });

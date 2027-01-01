@@ -1,6 +1,6 @@
 /**
  * WHERE: src/contexts/__tests__/store-workspace.addphoto-dirty.review1044.test.tsx (new file; pure jsdom, real
- * StoreProvider, real UnsavedChangesProvider, real createStoreWorkspace; touches no git, no hooks, no files).
+ * StoreProvider, real UnsavedChangesProvider, real mounted WorkspaceProvider; touches no git, no hooks, no files).
  *
  * PEWORK-1044 independent review. These tests pass at HEAD 77b23dff8 and each pin a behaviour of the changed
  * addPhoto line (`hasUnsavedChanges: request.payload.updates.hasUnsavedChanges ?? false`) that the landed tests
@@ -14,13 +14,13 @@
  *  - the prompt and unload guard against the real provider when the payload OMITS the flag (the landed 948
  *    tests give every payload an explicit `hasUnsavedChanges: false`, so none of them exercises the default).
  */
-import { act, renderHook } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-
 import { StoreProvider, useStore, type Action } from '../StoreContext.tsx';
 import { UnsavedChangesProvider, useUnsavedChanges } from '../UnsavedChangesContext.tsx';
-import { createStoreWorkspace, type StoreWorkspaceHost } from '../store-workspace.ts';
+import { WorkspaceProvider, useEditorWorkspace } from '../WorkspaceContext.tsx';
+import { pageView } from '../open-physical-scope.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import { useLayers } from '../useLayer.ts';
@@ -78,16 +78,25 @@ function payloadWith(documentId: string, tag: string, flag: Flag): Payload {
 
 function useHarness() {
   const [store, dispatch] = useStore();
-  return { store, dispatch, layers: useLayers() };
+  return { store, dispatch, layers: useLayers(), owner: useEditorWorkspace(), unsaved: useUnsavedChanges() };
+}
+
+function GuardBridge({ children }: { children: ReactNode }) {
+  const owner = useEditorWorkspace();
+  return <UnsavedChangesProvider workspace={owner.workspace}>{children}</UnsavedChangesProvider>;
 }
 
 function setup() {
-  const { result } = renderHook(useHarness, { wrapper: StoreProvider });
-  const host: StoreWorkspaceHost = {
-    getCurrentState: () => result.current.store.getCurrentState(),
-    dispatch: (action: Action) => result.current.dispatch(action),
-  };
-  return { result, binding: createStoreWorkspace(host) };
+  const view = renderHook(useHarness, {
+    wrapper: ({ children }: { children: ReactNode }) => (
+      <StoreProvider>
+        <WorkspaceProvider>
+          <GuardBridge>{children}</GuardBridge>
+        </WorkspaceProvider>
+      </StoreProvider>
+    ),
+  });
+  return { ...view, binding: view.result.current.owner };
 }
 
 type Env = ReturnType<typeof setup>;
@@ -95,18 +104,30 @@ const live = (env: Env) => env.result.current.store.getCurrentState();
 const sessionFlag = (env: Env, sessionId: string) =>
   env.binding.workspace.getSnapshot().sessions.find((s) => s.id === sessionId)!.data.hasUnsavedChanges;
 
+async function edit(env: Env) {
+  const cursor = live(env).historyIndex;
+  await act(async () => {
+    env.result.current.layers.removeLayer('target');
+  });
+  expect(live(env).historyIndex).toBe(cursor + 1);
+  expect(live(env).hasUnsavedChanges).toBe(true);
+  await waitFor(() => {
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+}
+
 /** Photo A is open (the payload's flag is explicit) and, when `dirty`, has a real committed edit. */
-function openA(dirty: boolean): Env & { a: string } {
+async function openA(dirty: boolean): Promise<Env & { a: string }> {
   const env = setup();
   act(() => {
     env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payloadWith('photo-a', 'A', false) });
   });
-  const a = env.binding.adoptLive('photo.jpg')!;
-  if (dirty) {
-    act(() => {
-      env.result.current.layers.removeLayer('target');
-    });
-  }
+  const initial = env.binding.workspace.getSnapshot();
+  expect(initial.sessions).toHaveLength(1);
+  const a = initial.activeId!;
+  expect(initial.sessions[0]?.data.documentId).toBe('photo-a');
+  if (dirty) await edit(env);
   expect(live(env).hasUnsavedChanges).toBe(dirty);
   return { ...env, a };
 }
@@ -115,13 +136,23 @@ function addPhoto(env: Env, documentId: string, tag: string, flag: Flag): string
   let sessionId = '';
   act(() => {
     const outcome = env.binding.addPhoto({ label: 'photo.jpg', payload: payloadWith(documentId, tag, flag) });
+    expect(outcome).toMatchObject({ ok: true });
     if (outcome.ok) sessionId = outcome.sessionId;
   });
   expect(sessionId).not.toBe('');
+  expect(live(env).documentId).toBe(documentId);
+  expect(env.binding.workspace.getSnapshot().activeId).toBe(sessionId);
   return sessionId;
 }
 
-const switchTo = (env: Env, id: string) => act(async () => void (await env.binding.workspace.switchTo(id)));
+const switchTo = async (env: Env, id: string) => {
+  await act(async () => {
+    expect(await env.binding.workspace.switchTo(id)).toEqual({ ok: true });
+  });
+  const snapshot = env.binding.workspace.getSnapshot();
+  expect(snapshot.activeId).toBe(id);
+  expect(snapshot.sessions.find((session) => session.id === id)?.data.documentId).toBe(live(env).documentId);
+};
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -134,7 +165,7 @@ describe('addPhoto dirty flag: payload flag x outgoing flag, real store (PEWORK-
   it.each(cases)(
     'outgoing dirty=$dirtyOutgoing, payload flag=$flag: the new photo is dirty=$expected, the parked one keeps dirty=$dirtyOutgoing',
     async ({ dirtyOutgoing, flag, expected }) => {
-      const env = openA(dirtyOutgoing);
+      const env = await openA(dirtyOutgoing);
       const b = addPhoto(env, 'photo-b', 'B', flag);
 
       // Strict equality: `undefined` (a key that overrode the state with nothing) is not `false`.
@@ -156,7 +187,7 @@ describe('addPhoto dirty flag: payload flag x outgoing flag, real store (PEWORK-
   );
 
   it('three photos: a later photo flag never leaks back into a parked one, and each returns with its own', async () => {
-    const env = openA(true); // A dirty
+    const env = await openA(true); // A dirty
     const b = addPhoto(env, 'photo-b', 'B', 'omit'); // B clean (default)
     const c = addPhoto(env, 'photo-c', 'C', true); // C dirty (explicit), added over CLEAN B
 
@@ -182,8 +213,37 @@ describe('addPhoto dirty flag: payload flag x outgoing flag, real store (PEWORK-
     ]);
   });
 
-  it('a refused add (a document id already registered) leaves the outgoing flag exactly as it was', () => {
-    const env = openA(true);
+  it('a held independent producer refuses Add without changing dirty A, then fresh Add defaults B clean', async () => {
+    const env = await openA(true);
+    const before = live(env);
+    const roster = env.binding.workspace.getSnapshot();
+    const release = pageView().holdHeavy('add-photo flag controlled independent producer');
+    expect(release).not.toBeNull();
+    try {
+      act(() => {
+        expect(env.binding.addPhoto({ label: 'photo.jpg', payload: payloadWith('photo-b', 'B', 'omit') })).toEqual({
+          ok: false,
+          reason: 'busy',
+        });
+      });
+      expect(live(env)).toBe(before);
+      expect(env.binding.workspace.getSnapshot()).toEqual(roster);
+      expect(live(env).hasUnsavedChanges).toBe(true);
+    } finally {
+      release?.();
+    }
+    const b = addPhoto(env, 'photo-b', 'B', 'omit');
+    expect(live(env).hasUnsavedChanges).toBe(false);
+    expect(sessionFlag(env, env.a)).toBe(true);
+    expect(sessionFlag(env, b)).toBe(false);
+    await switchTo(env, env.a);
+    expect(live(env).hasUnsavedChanges).toBe(true);
+    expect(live(env).history).toEqual(before.history);
+    expect(live(env).historyIndex).toBe(before.historyIndex);
+  });
+
+  it('a refused add (a document id already registered) leaves the outgoing flag exactly as it was', async () => {
+    const env = await openA(true);
     let outcome: unknown;
     act(() => {
       outcome = env.binding.addPhoto({ label: 'photo.jpg', payload: payloadWith('photo-a', 'A2', 'omit') });
@@ -197,40 +257,17 @@ describe('addPhoto dirty flag: payload flag x outgoing flag, real store (PEWORK-
 });
 
 describe('addPhoto default against the real unload guard and discard prompt (PEWORK-1044 review)', () => {
-  function mount() {
-    const useCapture = () => {
-      const [store, dispatch] = useStore();
-      return { store, dispatch, layers: useLayers(), unsaved: useUnsavedChanges() };
-    };
-    const binding = createStoreWorkspace({
-      getCurrentState: () => view.result.current.store.getCurrentState(),
-      dispatch: (action) => view.result.current.dispatch(action),
-    });
-    const view = renderHook(useCapture, {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <StoreProvider>
-          <UnsavedChangesProvider workspace={binding.workspace}>{children}</UnsavedChangesProvider>
-        </StoreProvider>
-      ),
-    });
-    act(() => view.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: payloadWith('photo-a', 'A', false) }));
-    const a = binding.adoptLive('photo.jpg')!;
+  async function mount() {
+    const env = await openA(false);
     return {
-      view,
-      binding,
-      a,
-      liveState: () => view.result.current.store.getCurrentState(),
-      confirm: (reason: 'new-document' | 'open-document') => view.result.current.unsaved.confirmDiscard(reason),
-      edit: () => act(() => view.result.current.layers.removeLayer('target')),
-      add: (flag: Flag) => {
-        let id = '';
-        act(() => {
-          const outcome = binding.addPhoto({ label: 'photo.jpg', payload: payloadWith('photo-b', 'B', flag) });
-          if (outcome.ok) id = outcome.sessionId;
-        });
-        return id;
-      },
-      switchTo: (id: string) => act(async () => void (await binding.workspace.switchTo(id))),
+      view: env,
+      binding: env.binding,
+      a: env.a,
+      liveState: () => live(env),
+      confirm: (reason: 'new-document' | 'open-document') => env.result.current.unsaved.confirmDiscard(reason),
+      edit: () => edit(env),
+      add: (flag: Flag) => addPhoto(env, 'photo-b', 'B', flag),
+      switchTo: (id: string) => switchTo(env, id),
     };
   }
 
@@ -241,8 +278,8 @@ describe('addPhoto default against the real unload guard and discard prompt (PEW
   };
 
   it('B added with the flag OMITTED over dirty A: no discard prompt for B, the unload guard still guards A, and editing B raises the prompt', async () => {
-    const env = mount();
-    env.edit();
+    const env = await mount();
+    await env.edit();
     expect(beforeUnloadPrevented()).toBe(true);
     const b = env.add('omit');
     expect(env.liveState().documentId).toBe('photo-b');
@@ -255,7 +292,7 @@ describe('addPhoto default against the real unload guard and discard prompt (PEW
     expect(beforeUnloadPrevented()).toBe(true);
 
     // B gets a real edit: now the prompt for B is raised and stays pending.
-    env.edit();
+    await env.edit();
     let settled: boolean | undefined;
     const pending = env.confirm('new-document').then((value) => (settled = value));
     await act(async () => {});
@@ -267,8 +304,8 @@ describe('addPhoto default against the real unload guard and discard prompt (PEW
   });
 
   it('B added OMITTED over dirty A, then A discarded as a parked photo: nothing is left to guard', async () => {
-    const env = mount();
-    env.edit();
+    const env = await mount();
+    await env.edit();
     const b = env.add('omit');
     expect(beforeUnloadPrevented()).toBe(true);
     let outcome: unknown;
@@ -281,13 +318,13 @@ describe('addPhoto default against the real unload guard and discard prompt (PEW
   });
 
   it('B added OMITTED over CLEAN A: nothing is guarded until B is edited, and B parked dirty keeps guarding with A live and clean', async () => {
-    const env = mount();
+    const env = await mount();
     const b = env.add('omit');
     expect(beforeUnloadPrevented()).toBe(false);
     await env.switchTo(env.a);
     await env.switchTo(b);
     expect(beforeUnloadPrevented()).toBe(false);
-    env.edit();
+    await env.edit();
     expect(beforeUnloadPrevented()).toBe(true);
     await env.switchTo(env.a);
     // B left dirty: it is parked dirty, so the guard holds with A live and clean.

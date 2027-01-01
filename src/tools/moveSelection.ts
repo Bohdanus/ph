@@ -94,15 +94,15 @@ const rasterScale = ({ raster, size }: SelectionMoveSource): Point => ({
   y: raster.height / size.height,
 });
 
-/**
- * Cut the selected pixels out of the source without changing it, or `null` when the selection covers
- * no visible pixel. A partly selected pixel is divided: the alpha that moves and the alpha that
- * stays always add up to the original.
- */
-export function liftSelectionPixels(
+/** The share of a pixel's alpha that moves. */
+const movedShare = (present: number, coverage: number): number => Math.round((present * coverage) / 255);
+
+/** The selected area's pixels, in raster coordinates, and the selection's coverage of each. The source is only read. */
+function readSelectedRegion(
   source: SelectionMoveSource,
-  selection: SelectionProcessorSnapshot
-): SelectionLift | null {
+  selection: SelectionProcessorSnapshot,
+  retire: (surface: OffscreenCanvas) => void
+) {
   const mask = createSelectionRegionMask(selection, source.size);
   if (!mask) return null;
   const { bounds, alpha } = mask;
@@ -133,8 +133,44 @@ export function liftSelectionPixels(
     ctx.drawImage(raster, -region.x, -region.y);
     rest = ctx.getImageData(0, 0, region.width, region.height);
   } finally {
-    releaseCanvas(read);
+    retire(read);
   }
+  return { region, rest, coverageAt };
+}
+
+/**
+ * Whether `liftSelectionPixels` would find anything, answered without cutting: no surface is made for the pixels that
+ * would move. `retire` receives the one private surface the question needs.
+ */
+export function hasSelectedPixels(
+  source: SelectionMoveSource,
+  selection: SelectionProcessorSnapshot,
+  retire: (surface: OffscreenCanvas) => void = releaseCanvas
+): boolean {
+  const selected = readSelectedRegion(source, selection, retire);
+  if (!selected) return false;
+  const { region, rest, coverageAt } = selected;
+  for (let y = 0, pixel = 0; y < region.height; y += 1) {
+    for (let x = 0; x < region.width; x += 1, pixel += 1) {
+      const present = rest.data[pixel * 4 + 3];
+      if (present !== 0 && movedShare(present, coverageAt(x, y)) !== 0) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Cut the selected pixels out of the source without changing it, or `null` when the selection covers
+ * no visible pixel. A partly selected pixel is divided: the alpha that moves and the alpha that
+ * stays always add up to the original.
+ */
+export function liftSelectionPixels(
+  source: SelectionMoveSource,
+  selection: SelectionProcessorSnapshot
+): SelectionLift | null {
+  const selected = readSelectedRegion(source, selection, releaseCanvas);
+  if (!selected) return null;
+  const { region, rest, coverageAt } = selected;
   const movedAlpha = new Uint8Array(region.width * region.height);
   let left = region.width;
   let top = region.height;
@@ -144,7 +180,7 @@ export function liftSelectionPixels(
     for (let x = 0; x < region.width; x += 1, pixel += 1) {
       const present = rest.data[pixel * 4 + 3];
       if (present === 0) continue;
-      const share = Math.round((present * coverageAt(x, y)) / 255);
+      const share = movedShare(present, coverageAt(x, y));
       if (share === 0) continue;
       movedAlpha[pixel] = share;
       left = Math.min(left, x);
@@ -186,12 +222,13 @@ export function liftSelectionPixels(
 }
 
 /**
- * The layer's own extent on one axis: the recorded one, which can be a fraction smaller than its
- * raster, unless a replay with an earlier entry disabled reached a layer of another size. Growing the
- * recorded size there would stretch the raster over it.
+ * Growth belongs to the staged logical bounds. Callers without those bounds retain the older
+ * inference from the recorded size and the logical raster grid.
  */
-const logicalExtent = (recorded: number, raster: number): number =>
-  Math.ceil(recorded) === raster ? recorded : raster;
+const logicalExtent = (staged: number | undefined, recorded: number, grid: number): number => {
+  if (staged !== undefined && Number.isFinite(staged) && staged > 0) return staged;
+  return Math.ceil(recorded) === grid ? recorded : grid;
+};
 
 /**
  * Draw the lifted pixels at `delta` over what they left behind. Pixels that land outside the layer
@@ -201,7 +238,7 @@ const logicalExtent = (recorded: number, raster: number): number =>
 export function placeSelectionLift(
   source: SelectionMoveSource,
   { region, rest, moved, box }: SelectionLift,
-  { delta, layerBounds }: Pick<SelectionMove, 'delta' | 'layerBounds'>
+  { delta, layerBounds, layerExtent }: Pick<SelectionMove, 'delta' | 'layerBounds'> & { layerExtent?: Size }
 ): ToolResult {
   const { raster, size } = source;
   const scale = rasterScale(source);
@@ -238,8 +275,8 @@ export function placeSelectionLift(
     {
       x: layerBounds.x - growLeft,
       y: layerBounds.y - growTop,
-      width: logicalExtent(layerBounds.width, size.width) + growLeft + growRight,
-      height: logicalExtent(layerBounds.height, size.height) + growTop + growBottom,
+      width: logicalExtent(layerExtent?.width, layerBounds.width, size.width) + growLeft + growRight,
+      height: logicalExtent(layerExtent?.height, layerBounds.height, size.height) + growTop + growBottom,
     },
   ];
 }
@@ -256,7 +293,8 @@ export function moveSelectionPixels(
     backing,
     liftOnce,
     layerOrigin,
-  }: Pick<ProcessorToolParams, 'bitmap' | 'size' | 'backing' | 'liftOnce' | 'layerOrigin'>,
+    layerExtent,
+  }: Pick<ProcessorToolParams, 'bitmap' | 'size' | 'backing' | 'liftOnce' | 'layerOrigin' | 'layerExtent'>,
   move: SelectionMove
 ): ToolResult {
   const source = { raster: backing ?? bitmap, size };
@@ -267,7 +305,7 @@ export function moveSelectionPixels(
   const layerBounds = layerOrigin ? { ...move.layerBounds, x: layerOrigin.x, y: layerOrigin.y } : move.layerBounds;
   if (!lift) return [source.raster];
   try {
-    return placeSelectionLift(source, lift, { delta: move.delta, layerBounds });
+    return placeSelectionLift(source, lift, { delta: move.delta, layerBounds, layerExtent });
   } finally {
     // A cut made for this call alone has been drawn into the result. A held one belongs to whoever holds it.
     if (!liftOnce) releaseCanvas(lift.moved);

@@ -5,6 +5,7 @@ import { COLOR_SAMPLER_READBACK_UNAVAILABLE } from '../../../tools/color-sampler
 import { addColorSampler, resetColorSamplersForTest, useColorSamplers } from '../../../tools/color-sampler-store.ts';
 import { COLOR_SAMPLER_HIT_RADIUS, type ColorSampler } from '../../../tools/colorSampler.ts';
 import { ColorSamplerToolArea } from '../ColorSamplerToolArea.tsx';
+import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 
 const h = vi.hoisted(() => ({
   dispatch: vi.fn(),
@@ -247,6 +248,23 @@ describe('ColorSamplerToolArea document identity (PEWORK-587)', () => {
     overlay.getContext = originalGetContext;
     storeState.documentId = 'doc-A';
     storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
+  });
+
+  // PEWORK-1781: the canvas element is reused from photo to photo, so it can still hold the previous one's pixels.
+  it('reads nothing from a canvas another document painted, and samples once this one has', () => {
+    const { container } = renderArea();
+    markPaintedDocument(workspace, 'doc-B');
+
+    click(container, { x: 1, y: 1 });
+
+    expect(readbackStub.getImageData).not.toHaveBeenCalled();
+    expect(samplersAt(container)).toEqual([]);
+
+    markPaintedDocument(workspace, storeState.documentId);
+    click(container, { x: 1, y: 1 });
+    forgetPaintedDocument(workspace);
+
+    expect(samplersAt(container)).toHaveLength(1);
   });
 
   const fillFour = (el: HTMLElement) => {

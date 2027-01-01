@@ -1,9 +1,10 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { describe, expect, it } from 'vitest';
-import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
+import { StoreProvider, useStore, type Action, type StoreData } from '../../../contexts/StoreContext.tsx';
 import { WorkspaceProvider, useEditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { acceptedSave } from '../../../__tests__/fixtures/accepted-save.ts';
 import { createMockLayer } from '../../../__tests__/fixtures/layer.ts';
 import { useApp } from '../../../hooks/useApp.ts';
 import { OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
@@ -26,12 +27,14 @@ function payload(id: string): Extract<Action, { type: 'REPLACE_DOCUMENT' }>['pay
 
 let workspaceOwner: ReturnType<typeof useEditorWorkspace>;
 let acknowledgeSave: ReturnType<typeof useApp>['handleImageSave'];
+let liveState: () => StoreData;
 function Harness() {
   const [store, dispatch] = useStore();
   const owner = useEditorWorkspace();
   const { handleImageSave } = useApp();
   useLayoutEffect(() => {
     acknowledgeSave = handleImageSave;
+    liveState = () => store.getCurrentState();
     workspaceOwner = owner;
   });
   return (
@@ -103,7 +106,7 @@ describe('workspace carousel', () => {
   });
 
   const saved = (response: Omit<Parameters<typeof acknowledgeSave>[0], 'format'>) =>
-    act(() => acknowledgeSave({ format: 'image/png', ...response }));
+    act(() => acknowledgeSave(acceptedSave(liveState(), { format: 'image/png', ...response })));
   const captions = () =>
     screen.getAllByRole('tab').map((tab) => within(tab).getByTestId('photo-carousel-caption').textContent);
   const switchTo = async (name: string, documentId: string) => {

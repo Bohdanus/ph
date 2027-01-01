@@ -92,6 +92,10 @@ describe('gaussianPsf', () => {
 
   it('honours truncate and rejects bad parameters', () => {
     expect(gaussianPsf(1, { truncate: 2 }).width).toBe(5);
+    const atLimit = gaussianPsf(32, { truncate: 16 });
+    expect(atLimit.width).toBe(PSF_MAX_DIMENSION);
+    expect(validatePsf(atLimit).ok).toBe(true);
+    expect(code(() => gaussianPsf(64, { truncate: 16 }))).toBe('invalid-parameter');
     for (const bad of [0, 0.05, -1, NaN, Infinity, 65]) expect(code(() => gaussianPsf(bad))).toBe('invalid-parameter');
     expect(code(() => gaussianPsf(1, { truncate: 0 }))).toBe('invalid-parameter');
   });
@@ -222,6 +226,10 @@ describe('motionPsf', () => {
   it('validates parameters', () => {
     for (const bad of [-1, NaN, Infinity, 5000]) expect(code(() => motionPsf(bad, 0))).toBe('invalid-parameter');
     expect(code(() => motionPsf(3, NaN))).toBe('invalid-parameter');
+    const atLimit = motionPsf(PSF_MAX_DIMENSION - 1, 0);
+    expect(atLimit.width).toBe(PSF_MAX_DIMENSION);
+    expect(validatePsf(atLimit).ok).toBe(true);
+    expect(code(() => motionPsf(PSF_MAX_DIMENSION, 0))).toBe('invalid-parameter');
   });
 });
 
@@ -296,6 +304,37 @@ describe('normalizePsf', () => {
     expect(psfSum(p)).toBeCloseTo(1, 6);
     expect(p.data[3] / p.data[0]).toBeCloseTo(4, 6);
     expect(validatePsf(p).ok).toBe(true);
+  });
+
+  it('rejects invalid dimensions before accessing taps', () => {
+    let tapAccesses = 0;
+    const taps = new Proxy({ length: PSF_MAX_DIMENSION + 1 } as ArrayLike<number>, {
+      get(target, property, receiver) {
+        if (property === 'length' || (typeof property === 'string' && /^\d+$/.test(property))) tapAccesses++;
+        return Reflect.get(target, property, receiver);
+      },
+    });
+
+    expect(code(() => normalizePsf(PSF_MAX_DIMENSION + 1, 1, taps))).toBe('invalid-size');
+    expect(code(() => normalizePsf(1, PSF_MAX_DIMENSION + 1, taps))).toBe('invalid-size');
+    expect(code(() => normalizePsf(-1, 1, taps))).toBe('invalid-size');
+    expect(code(() => normalizePsf(1.5, 1, taps))).toBe('invalid-size');
+    expect(code(() => normalizePsf(Number.MAX_SAFE_INTEGER, 1, taps))).toBe('invalid-size');
+    expect(tapAccesses).toBe(0);
+  });
+
+  it('accepts the dimension limit and valid even rectangular kernels', () => {
+    const atLimit = normalizePsf(PSF_MAX_DIMENSION, 1, new Float64Array(PSF_MAX_DIMENSION).fill(1));
+    expect(atLimit.width).toBe(PSF_MAX_DIMENSION);
+    expect(atLimit.height).toBe(1);
+    expect(validatePsf(atLimit).ok).toBe(true);
+
+    const evenRectangular = normalizePsf(2, 4, new Float64Array(8).fill(1));
+    expect(evenRectangular.width).toBe(2);
+    expect(evenRectangular.height).toBe(4);
+    expect(validatePsf(evenRectangular).ok).toBe(true);
+    expect(psfOrigin(evenRectangular.width)).toBe(1);
+    expect(psfOrigin(evenRectangular.height)).toBe(2);
   });
 
   it('refuses to guess on bad input', () => {
