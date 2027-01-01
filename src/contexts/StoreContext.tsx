@@ -656,11 +656,11 @@ export type HistoryReplayFailure = 'anchor-missing' | 'raster-changed' | 'raster
 /**
  * Why a plan was not published: the command no longer holds the page ready ('operation'), the accepted document moved or the Store
  * went away ('stale'), its durable conversion was refused ('conversion'), memory owed by an earlier command is not settled
- * ('memory': at the start or, asked again after the drawing, at the commit), the visible canvas could not be drawn ('paint'), the
- * replay the accepted rows lead to could not be made ('replay', with why), or the plan is not one the accepted rows lead to,
- * cannot be read, or does not reduce over the state it names ('incoherent': the same plan over the same state will be refused
- * again, which a race is not). In every case nothing was published and nothing of what the command took is owed; the canvas is the
- * exception, see `publishHistoryPlan`.
+ * ('memory': before any private replay, before the drawing and, asked again after it, at the commit, whatever the presentation),
+ * the visible canvas could not be drawn ('paint'), the replay the accepted rows lead to could not be made ('replay', with why), or
+ * the plan is not one the accepted rows lead to, cannot be read, or does not reduce over the state it names ('incoherent': the same
+ * plan over the same state will be refused again, which a race is not). In every case nothing was published and nothing of what
+ * the command took is owed; the canvas is the exception, see `publishHistoryPlan`.
  */
 export type HistoryPlanOutcome =
   | Readonly<{ status: 'published'; presentation: 'durable' | 'legacy' }>
@@ -3285,13 +3285,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return;
       }
       const { holdings, paint } = context;
-      // A presentation is installed only if the scope can take what it keeps, and only when nothing an earlier command owes is
-      // unsettled. A timeline that keeps no bitmap of its own (a legacy presentation) owes nothing to either. Asked again after
-      // the drawing, which is the host's code: a backing it let retire, or a debt it left, is not one the transfer may meet.
+      // Nothing is drawn or installed while an earlier command still owes memory, whatever the presentation: the drawing itself
+      // allocates (its staging, the snapshot of the backing it replaces, the resize of the target), so a legacy presentation that
+      // keeps no bitmap of its own is no exception. And a presentation is installed only if the scope can take what it keeps.
+      // Asked again after the drawing, which is the host's code: a backing it let retire, or a debt it left, is not one the
+      // transfer may meet.
       const holdingsAdmitted = () =>
-        holdings.length === 0 ||
-        (!pageView().hasUnsettledMemory() &&
-          holdings.every(({ bitmap }) => presentationScope.canTrackPublished(bitmap)));
+        !pageView().hasUnsettledMemory() && holdings.every(({ bitmap }) => presentationScope.canTrackPublished(bitmap));
       if (!holdingsAdmitted()) {
         context.refusal = 'memory';
         return;
@@ -3717,6 +3717,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     const timeline = deriveHistoryTimeline(plan.base, plan.request);
     if (!timeline) return refused('incoherent');
 
+    // Memory an earlier command still owes ends this one before it allocates anything: the replay makes private canvases, and so does
+    // the drawing after it. Asked here, before the builder, and again before the drawing and where the commit is accepted.
+    if (pageView().hasUnsettledMemory()) return refused('memory');
     // The replay is the Store's own, made in the same synchronous step that judged the plan, from the accepted state that step read:
     // the builder the hook's navigation calls, over the rows this Store holds. Nothing a caller could offer enters it.
     const accepted = latestStateRef.current;

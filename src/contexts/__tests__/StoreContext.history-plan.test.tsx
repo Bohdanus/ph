@@ -56,6 +56,8 @@ const replayProbe = vi.hoisted(() => ({
   calls: [] as { accepted: unknown; entries: unknown; targetIndex: number; switched: boolean; dpr: number }[],
   fail: undefined as unknown,
   diagnostics: undefined as unknown,
+  /** Runs once the real replay has been made, before the Store goes on: what happens between the replay and the drawing. */
+  after: undefined as (() => void) | undefined,
 }));
 vi.mock('../history-replay-build.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../history-replay-build.ts')>();
@@ -65,6 +67,7 @@ vi.mock('../history-replay-build.ts', async (importOriginal) => {
       replayProbe.calls.push(input);
       if (replayProbe.fail !== undefined) throw replayProbe.fail;
       const built = actual.buildHistoryReplay(input);
+      replayProbe.after?.();
       return replayProbe.diagnostics ? { ...built, diagnostics: replayProbe.diagnostics as never } : built;
     },
   };
@@ -235,6 +238,29 @@ function insideRelease() {
   };
 }
 
+/**
+ * Memory an earlier command owes, as the page knows it: a real retirement receipt whose attempt does not succeed until `settle` says
+ * so. Not a stubbed answer: the page's own ledger of outstanding receipts is what the Store asks.
+ */
+/** What a test that failed before it settled its debt leaves to be forgiven, so that the failure does not spread to the tests after it. */
+const forgiven: (() => void)[] = [];
+
+function oweMemory() {
+  let settled = false;
+  forgiven.push(() => {
+    settled = true;
+  });
+  pageView().retire({ receipt: 'an earlier command' }, () => settled);
+  expect(pageView().hasUnsettledMemory(), 'the page owes memory').toBe(true);
+  return {
+    settle() {
+      settled = true;
+      pageView().retryUnsettledMemory();
+      expect(pageView().hasUnsettledMemory(), 'the debt is settled').toBe(false);
+    },
+  };
+}
+
 /** Makes the next durable conversion fail, as an unreadable row does: the sidecar is then withheld and the timeline is published through the legacy layers. */
 function unreadableRow() {
   return vi.spyOn(historyAdapter, 'convertLegacyHistorySafely').mockImplementationOnce(() => {
@@ -326,10 +352,12 @@ beforeEach(() => {
   replayProbe.calls.length = 0;
   replayProbe.fail = undefined;
   replayProbe.diagnostics = undefined;
+  replayProbe.after = undefined;
 });
 
 afterEach(() => {
   cleanup();
+  for (const forgive of forgiven.splice(0)) forgive();
   for (let i = 0; i < 3 && pageView().hasUnsettledMemory(); i++) pageView().retryUnsettledMemory();
   vi.restoreAllMocks();
   resetOpenPhysicalScopeForTests();
@@ -614,14 +642,87 @@ describe('a plan whose presentation is the legacy layers', () => {
     mounted.unmount();
   });
 
-  it('is published although an earlier command still owes memory: it keeps no bitmap of its own', async () => {
-    vi.spyOn(pageView(), 'hasUnsettledMemory').mockReturnValue(true);
+  it('is refused while an earlier command owes memory, before any replay, conversion or drawing: the legacy presentation is no exception', async () => {
+    const compose = vi.spyOn(durableCompositor, 'composeDurableDocument');
+    const convert = vi.spyOn(historyAdapter, 'convertLegacyHistorySafely');
     const mounted = mountOpen();
     const operation = hold(mounted);
+    const before = mounted.store();
+    const owed = oweMemory();
+    convert.mockClear();
+    const paint = vi.fn(() => true);
+    expect(await publish(mounted, planTo(mounted, 0), operation, paint)).toEqual({
+      status: 'refused',
+      reason: 'memory',
+    });
+    expect(replayProbe.calls, 'no private replay').toHaveLength(0);
+    expect(convert).not.toHaveBeenCalled();
+    expect(compose).not.toHaveBeenCalled();
+    expect(paint).not.toHaveBeenCalled();
+    expect(mounted.store(), 'the accepted document is as it was').toBe(before);
+    expect(pageView().hasUnsettledMemory(), 'and the debt is still held').toBe(true);
+    // Once it is settled the same command asks again and is published.
+    owed.settle();
     unreadableRow();
-    const outcome = await publish(mounted, planTo(mounted, 0), operation);
-    expect(outcome).toEqual({ status: 'published', presentation: 'legacy' });
-    vi.restoreAllMocks();
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      status: 'published',
+      presentation: 'legacy',
+    });
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('is refused when the debt appears between the replay and the drawing: nothing is drawn, and the replay made is dropped', async () => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const before = mounted.store();
+    let owed: ReturnType<typeof oweMemory> | undefined;
+    replayProbe.after = () => {
+      owed = oweMemory();
+    };
+    unreadableRow();
+    const paint = vi.fn(() => true);
+    expect(await publish(mounted, planTo(mounted, 0), operation, paint)).toEqual({
+      status: 'refused',
+      reason: 'memory',
+    });
+    expect(replayProbe.calls).toHaveLength(1);
+    expect(paint, 'not drawn: the drawing allocates').not.toHaveBeenCalled();
+    expect(mounted.store()).toBe(before);
+    replayProbe.after = undefined;
+    owed!.settle();
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      status: 'published',
+      presentation: 'legacy',
+    });
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('is refused when the drawing leaves a debt, with no bitmap of its own to transfer: it has drawn, so the host restores, and nothing is installed', async () => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const before = mounted.store();
+    let owed: ReturnType<typeof oweMemory> | undefined;
+    const paint = vi.fn(() => {
+      owed = oweMemory();
+      return true;
+    });
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, 0), operation, paint)).toEqual({
+      status: 'refused',
+      reason: 'memory',
+    });
+    expect(paint, 'it has drawn').toHaveBeenCalledTimes(1);
+    expect(mounted.store(), 'nothing is installed').toBe(before);
+    expect(pageView().hasUnsettledMemory(), 'the debt the drawing left is still held').toBe(true);
+    owed!.settle();
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      status: 'published',
+      presentation: 'legacy',
+    });
     operation.release();
     mounted.unmount();
   });
