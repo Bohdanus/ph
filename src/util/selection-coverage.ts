@@ -61,6 +61,20 @@ export function rectangleSelectionRegion(
 }
 
 /**
+ * `rectangleSelectionRegion` for a processor that indexes its pixels by `size` and replays stored snapshots as they are:
+ * only a complete one, over a raster of whole pixels, is read by region.
+ */
+export function completeRectangleRegion(
+  selection: CoverageSelection,
+  size: Size
+): RegionalSelectionMask | null | undefined {
+  const { points, featherRadius, antiAlias } = selection;
+  if (!Array.isArray(points) || typeof antiAlias !== 'boolean' || !Number.isFinite(featherRadius)) return undefined;
+  if (!Number.isInteger(size.width) || !Number.isInteger(size.height)) return undefined;
+  return rectangleSelectionRegion(selection, size);
+}
+
+/**
  * The selection's coverage of a `size` raster, `null` when it reaches no pixel of it. A packed selection, or one
  * rectangle on whole pixels, is computed only where it can reach, if that is within the selection pixel limit, however
  * large the raster; anything else keeps the whole-raster mask. Both give the same alpha at every pixel.

@@ -3,6 +3,7 @@ import type { Point, Pos, Size } from '../contexts/general-types.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { blendPixel, forEachPixelInSize, fromHex, type Rgba } from '../util/pixels.ts';
 import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from '../util/selection-mask.ts';
+import { completeRectangleRegion } from '../util/selection-coverage.ts';
 import {
   createSelectionAlphaMask,
   createSelectionRegionMask,
@@ -130,8 +131,8 @@ const FEATHER_LIMIT = 1_000_000;
 
 /**
  * Whether `createSelectionRegionMask` gives exactly the whole-raster mask's coverage: a readable packed mask on whole
- * pixels whose padded region is within the helper's limit. Polygons, fractional origins and malformed or incomplete
- * snapshots (old history) keep the whole-raster path.
+ * pixels whose padded region is within the helper's limit. Fractional origins and malformed or incomplete snapshots (old
+ * history) keep the whole-raster path, as does every outline but one rectangle on whole pixels.
  *
  * Not `regionalSelectionMask`, which accepts fractional origins and snapshots without `points` or flags; this path
  * keeps the whole-raster mask for those.
@@ -149,15 +150,13 @@ const qualifiesForRegion = (selection: SelectionProcessorSnapshot, { width, heig
 
 /** The selection's coverage, and the part of the raster that `alpha` describes row by row. */
 const readCoverage = (selection: SelectionProcessorSnapshot, size: Size): { alpha: Uint8Array; bounds: Pos } => {
-  if (!qualifiesForRegion(selection, size)) {
+  const region = qualifiesForRegion(selection, size)
+    ? createSelectionRegionMask(selection, size)
+    : completeRectangleRegion(selection, size);
+  if (region === undefined) {
     return { alpha: createSelectionAlphaMask(selection, size, selection), bounds: { x: 0, y: 0, ...size } };
   }
-  return (
-    createSelectionRegionMask(selection, size) ?? {
-      alpha: new Uint8Array(0),
-      bounds: { x: 0, y: 0, width: 0, height: 0 },
-    }
-  );
+  return region ?? { alpha: new Uint8Array(0), bounds: { x: 0, y: 0, width: 0, height: 0 } };
 };
 
 /**

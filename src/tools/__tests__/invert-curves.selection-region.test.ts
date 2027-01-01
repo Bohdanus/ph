@@ -231,6 +231,58 @@ describe.each(tools)('$name inside a packed selection', (tool) => {
   });
 });
 
+/** One rectangle on whole pixels, as the marquee commits it, 20 by 14 unless told. */
+const rectangle = (x: number, y: number, featherRadius = 0, antiAlias = true, width = 20, height = 14): Selection => ({
+  points: [
+    [
+      { x, y },
+      { x: x + width, y },
+      { x: x + width, y: y + height },
+      { x, y: y + height },
+    ],
+  ],
+  featherRadius,
+  antiAlias,
+});
+
+// PEWORK-2117: the ordinary marquee is read only where it can reach.
+describe.each(tools)('$name inside one rectangle on whole pixels', (tool) => {
+  const size = { width: 61, height: 47 };
+  const source = pattern(size);
+
+  it.each([
+    ['inside', 9, 11, true],
+    ['off the top left', -7, -5, true],
+    ['off the bottom right', 50, 40, true],
+    ['far outside', 100, 100, false],
+  ])('gives the whole-raster bytes for one %s', (_name, x, y, reaches) => {
+    for (const featherRadius of [0, 0.4, 2.5, 7, 250]) {
+      for (const antiAlias of [true, false]) {
+        const used = compare(tool, size, source, rectangle(x, y, featherRadius, antiAlias));
+        expect(used.whole).toBe(0);
+        expect(used.region).toBe(reaches ? 1 : 0);
+        if (!reaches) expect(used.changed).toBe(false);
+        else if (featherRadius < 7) expect(used.changed).toBe(true);
+      }
+    }
+  });
+
+  const slanted = rectangle(9, 11, 2);
+  slanted.points[0]![2] = { x: 40, y: 39 };
+
+  it.each<[string, Selection]>([
+    ['a corner between pixels', rectangle(9.5, 11, 2)],
+    ['an outline that is not a rectangle', slanted],
+    ['no anti-alias flag', { ...rectangle(9, 11, 2), antiAlias: undefined as unknown as boolean }],
+    ['no feather radius', { ...rectangle(9, 11), featherRadius: undefined as unknown as number }],
+    ['a negative feather', rectangle(9, 11, -1)],
+    ['a feather past the distance transform', rectangle(9, 11, 2_000_000)],
+  ])('keeps the whole-raster mask for %s', (_name, selection) => {
+    const used = compare(tool, size, source, selection);
+    expect([used.region, used.whole]).toEqual([0, 1]);
+  });
+});
+
 describe('the memory a small selection on a large raster takes', () => {
   /** The longest byte or float array allocated while `work` runs. */
   const longestAllocation = (work: () => void) => {

@@ -296,6 +296,63 @@ describe('PEWORK-2074 the Gradient under a small packed selection', () => {
   });
 });
 
+// PEWORK-2117: the ordinary marquee, one rectangle on whole pixels.
+describe('the Gradient inside one rectangle on whole pixels', () => {
+  const rectangle = (x: number, y: number, featherRadius = 0, antiAlias = true): SelectionProcessorSnapshot => ({
+    points: [
+      [
+        { x, y },
+        { x: x + 20, y },
+        { x: x + 20, y: y + 14 },
+        { x, y: y + 14 },
+      ],
+    ],
+    featherRadius,
+    antiAlias,
+  });
+
+  describe.each(ALL_TYPES)('%s', (type) => {
+    it.each([
+      ['inside', 21, 17, true],
+      ['off the top left', -7, -5, true],
+      ['off the bottom right', 55, 40, true],
+      ['far outside', 100, 100, false],
+    ])('gives the whole-raster bytes for one %s, walking only its reach', (_name, x, y, reaches) => {
+      for (const featherRadius of [0, 2.25, 250]) {
+        for (const antiAlias of [true, false]) {
+          for (const reverse of [undefined, true] as const) {
+            const selection = rectangle(x, y, featherRadius, antiAlias);
+            const taken = check(SIZE, { ...baseArgs, type, reverse, selection });
+            expect(taken).toMatchObject({ region: reaches ? 1 : 0, whole: 0 });
+            if (reaches) expect(taken.changed).toBeGreaterThan(0);
+            else expect(taken.changed).toBe(0);
+          }
+        }
+      }
+    });
+  });
+
+  it('walks the rectangle and nothing else', () => {
+    const taken = check(SIZE, { ...baseArgs, selection: rectangle(21, 17) });
+    expect(taken.walked).toEqual({ x: 21, y: 17, width: 20, height: 14 });
+  });
+
+  const slanted = rectangle(9, 11, 2);
+  slanted.points[0]![2] = { x: 40, y: 39 };
+
+  it.each<[string, SelectionProcessorSnapshot]>([
+    ['a corner between pixels', rectangle(9.5, 11, 2)],
+    ['an outline that is not a rectangle', slanted],
+    ['no anti-alias flag', { ...rectangle(9, 11, 2), antiAlias: undefined as unknown as boolean }],
+    ['no feather radius', { ...rectangle(9, 11), featherRadius: undefined as unknown as number }],
+    ['a negative feather', rectangle(9, 11, -3)],
+    ['a feather past any distance', rectangle(9, 11, 3_000_000)],
+  ])('builds the whole mask for %s', (_name, selection) => {
+    const taken = check(SIZE, { ...baseArgs, selection });
+    expect(taken).toMatchObject({ region: 0, whole: 1, walked: { x: 0, y: 0, ...SIZE } });
+  });
+});
+
 describe('PEWORK-2074 selections that keep the whole-raster path', () => {
   const triangle = [
     [
