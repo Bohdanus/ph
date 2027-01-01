@@ -159,6 +159,36 @@ describe('Healing Brush donor custody', () => {
     expect(expectSameAsOverACopy(pixels, size, args({ points, samplingOffset }), label)).toBe(clones);
   });
 
+  it('keeps the copy when clamping at the edge moves the donor into the stroke', () => {
+    const stroke = args({ points: [{ x: 93, y: 20 }], samplingOffset: { x: 500, y: 0 } });
+
+    expect(expectSameAsOverACopy(pixels, size, stroke, 'clamped into the stroke')).toBe(1);
+  });
+
+  it.each<[string, Point[]]>([
+    ['drawn right to left', [...points].reverse()],
+    [
+      'that turns back',
+      [
+        { x: 52, y: 20 },
+        { x: 40, y: 20 },
+        { x: 46, y: 20 },
+      ],
+    ],
+  ])('bounds every dab of a stroke %s', (label, stroke) => {
+    for (const x of [-17, 17]) {
+      const ring = args({ points: stroke, samplingOffset: { x, y: 0 } });
+
+      expect(expectSameAsOverACopy(pixels, size, ring, `${label} at ${x}`)).toBe(1);
+    }
+  });
+
+  it('judges the tip by the size the brush paints with, not the recorded one', () => {
+    const stroke = args({ size: -3, points, samplingOffset: { x: -18, y: 0 } });
+
+    expect(expectSameAsOverACopy(pixels, size, stroke, 'an out-of-range tip')).toBe(0);
+  });
+
   it('keeps the private copy when the legacy offset is not a number', () => {
     const stroke = args({ points, source: { x: Number.NaN, y: 0 } });
 
