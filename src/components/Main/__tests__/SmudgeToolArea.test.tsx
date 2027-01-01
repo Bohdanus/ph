@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SmudgeToolArea } from '../SmudgeToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { SmudgeToolArgs } from '../../../tools/smudge.ts';
@@ -31,7 +31,9 @@ const storeState = vi.hoisted(
     activeLayerId: string | null;
     containerRef: { current: HTMLDivElement };
     previewLayers: { current: Record<string, unknown> };
+    color: string;
   } => ({
+    color: '#112233',
     documentFrame: null,
     layers: {},
     activeLayerId: null,
@@ -49,7 +51,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       // out a different div on every render would move that listener under each event.
       containerRef: storeState.containerRef,
       totalSize: { width: 200, height: 120 },
-      color: '#112233',
+      get color() {
+        return storeState.color;
+      },
       get layers() {
         return storeState.layers;
       },
@@ -276,6 +280,7 @@ describe('SmudgeToolArea', () => {
     pointerState.activePointer = null;
     pointerState.hookOptions = null;
     storeState.documentFrame = null;
+    storeState.color = '#112233';
     storeState.containerRef = { current: document.createElement('div') };
     storeState.previewLayers = { current: {} };
     storeState.layers = { base: makeLayer('base') };
@@ -810,6 +815,64 @@ describe('SmudgeToolArea', () => {
     // cropped document.
     expect(pointerState.hookOptions?.ref).toBe(storeState.containerRef);
     expect(pointerState.hookOptions?.imageSize).toEqual({ width: 200, height: 120 });
+  });
+
+  describe('a second stroke that starts before the first commit has resolved', () => {
+    const at = (pointerId: number, clientX: number) => ({ button: 0, pointerId, clientX, clientY: 20 });
+
+    /** Commits one stroke with its promise pending, then starts another. Returns the first one's resolver. */
+    const overlapStrokes = (toolArea: HTMLDivElement) => {
+      let resolveFirst!: (value: boolean) => void;
+      updateLayerByToolMock.mockReturnValueOnce(
+        new Promise<boolean>((resolve) => {
+          resolveFirst = resolve;
+        })
+      );
+      stroke(toolArea, [10, 20], [30, 20]);
+      fireEvent.pointerDown(toolArea, at(2, 50));
+      return resolveFirst;
+    };
+
+    it.each([true, false])('can still cancel it after the first commit resolves %s', async (accepted) => {
+      const { toolArea } = renderArea();
+      const resolveFirst = overlapStrokes(toolArea);
+      fireEvent.pointerMove(toolArea, at(2, 70));
+
+      await act(async () => resolveFirst(accepted));
+      fireEvent.pointerLeave(toolArea, at(2, 70));
+
+      expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+      expect(cancelLayerPreviewMock).toHaveBeenCalledExactlyOnceWith('base');
+    });
+
+    it('keeps the settings latched at its pointer-down', async () => {
+      const { toolArea, view } = renderArea();
+      const resolveFirst = overlapStrokes(toolArea);
+      toolState.toolArgs = { ...smudgeArgs(), size: 99, strength: 10 };
+      storeState.color = '#445566';
+      view.rerender(<SmudgeToolArea className="test-smudge-area" overlayCtxRef={{ current: null }} />);
+
+      await act(async () => resolveFirst(true));
+      fireEvent.pointerMove(toolArea, at(2, 70));
+      fireEvent.pointerUp(toolArea, at(2, 70));
+
+      const latched = { size: 24, strength: 60, color: '#112233' };
+      expect(previewCalls().at(-1)!.toolArgs).toMatchObject(latched);
+      expect(commitCalls()).toHaveLength(2);
+      expect(commitCalls()[1].toolArgs).toMatchObject(latched);
+    });
+  });
+
+  it('commits a refused single stroke once and accepts the next one', async () => {
+    updateLayerByToolMock.mockResolvedValueOnce(false);
+    const { toolArea } = renderArea();
+
+    await act(async () => stroke(toolArea, [20, 20], [100, 60]));
+
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+    stroke(toolArea, [30, 30], [60, 30]);
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(2);
   });
 
   describe('a huge stroke', () => {

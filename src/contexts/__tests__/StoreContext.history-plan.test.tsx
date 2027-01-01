@@ -301,6 +301,28 @@ async function publish(
 }
 
 /**
+ * A command is one offer, whatever the offer came to: the intent a refusal (a debt, a failed replay, a drawing that left memory owing)
+ * ended is not offered again under the same owner. The same operation is refused before any producer starts, and is then released; a
+ * fresh command has an operation of its own.
+ */
+async function expectEnded(mounted: Mounted, operation: EditorOperation) {
+  const replays = replayProbe.calls.length;
+  expect(
+    await publish(
+      mounted,
+      planTo(mounted, 0),
+      operation,
+      vi.fn(() => true)
+    )
+  ).toEqual({
+    status: 'refused',
+    reason: 'operation',
+  });
+  expect(replayProbe.calls, 'the second offer started nothing').toHaveLength(replays);
+  operation.release();
+}
+
+/**
  * What the two writes of today leave for a replay to the first row, from a scratch Store that runs them one after the other: the
  * navigation's replay and then the publisher's presentation, over the same composite.
  */
@@ -674,14 +696,16 @@ describe('a plan whose presentation is the legacy layers', () => {
     expect(paint).not.toHaveBeenCalled();
     expect(mounted.store(), 'the accepted document is as it was').toBe(before);
     expect(pageView().hasUnsettledMemory(), 'and the debt is still held').toBe(true);
-    // Once it is settled the same command asks again and is published.
+    // The intent this refusal ended is not offered again under the same owner; a fresh command is published.
+    await expectEnded(mounted, operation);
     owed.settle();
     unreadableRow();
-    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+    const fresh = hold(mounted);
+    expect(await publish(mounted, planTo(mounted, 0), fresh)).toEqual({
       status: 'published',
       presentation: 'legacy',
     });
-    operation.release();
+    fresh.release();
     mounted.unmount();
   });
 
@@ -707,14 +731,17 @@ describe('a plan whose presentation is the legacy layers', () => {
     expect(compose).not.toHaveBeenCalled();
     expect(paint, 'not drawn: the drawing allocates').not.toHaveBeenCalled();
     expect(mounted.store()).toBe(before);
+    // The intent this refusal ended is not offered again under the same owner; a fresh command is published.
+    await expectEnded(mounted, operation);
     replayProbe.after = undefined;
     owed!.settle();
     unreadableRow();
-    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+    const fresh = hold(mounted);
+    expect(await publish(mounted, planTo(mounted, 0), fresh)).toEqual({
       status: 'published',
       presentation: 'legacy',
     });
-    operation.release();
+    fresh.release();
     mounted.unmount();
   });
 
@@ -744,15 +771,19 @@ describe('a plan whose presentation is the legacy layers', () => {
     expect(paint, 'the canvas in front of the user is not touched').not.toHaveBeenCalled();
     expect(mounted.store(), 'the accepted state, and with it the backing it shows, is as it was').toBe(before);
     expect(pageView().hasUnsettledMemory(), 'the debt the give-back left is still held').toBe(true);
-    // Once it is settled the same operation asks again and publishes through the legacy layers.
+    // The intent this refusal ended is not offered again under the same owner; once the debt is settled a fresh command publishes
+    // through the legacy layers.
+    await expectEnded(mounted, operation);
+    expect(paint, 'and the second offer drew nothing').not.toHaveBeenCalled();
     made.releaseDetached.mockImplementation(() => undefined);
     owed!.settle();
-    expect(await publish(mounted, planTo(mounted, 0), operation, paint)).toEqual({
+    const fresh = hold(mounted);
+    expect(await publish(mounted, planTo(mounted, 0), fresh, paint)).toEqual({
       status: 'published',
       presentation: 'legacy',
     });
     expect(paint).toHaveBeenCalledTimes(1);
-    operation.release();
+    fresh.release();
     mounted.unmount();
   });
 
@@ -773,13 +804,16 @@ describe('a plan whose presentation is the legacy layers', () => {
     expect(paint, 'it has drawn').toHaveBeenCalledTimes(1);
     expect(mounted.store(), 'nothing is installed').toBe(before);
     expect(pageView().hasUnsettledMemory(), 'the debt the drawing left is still held').toBe(true);
+    // The intent this refusal ended is not offered again under the same owner; a fresh command is published.
+    await expectEnded(mounted, operation);
     owed!.settle();
     unreadableRow();
-    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+    const fresh = hold(mounted);
+    expect(await publish(mounted, planTo(mounted, 0), fresh)).toEqual({
       status: 'published',
       presentation: 'legacy',
     });
-    operation.release();
+    fresh.release();
     mounted.unmount();
   });
 });
@@ -1786,17 +1820,53 @@ describe('a plan is a request, and the replay is the Store’s own: it is not th
     });
   });
 
-  it('is one publication per command: a refused attempt does not use it up, a published one does', async () => {
+  it('is one offer per command: a refused attempt uses it up before any producer starts again, and so does a published one', async () => {
     const made = composed();
-    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
+    const compose = vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
     const mounted = mountOpen();
     const operation = hold(mounted);
     const refusedFirst = await publish(mounted, planTo(mounted, 0), operation, () => false);
     expect(refusedFirst).toEqual({ status: 'refused', reason: 'paint' });
+    const composed1 = compose.mock.calls.length;
     const second = await publish(mounted, planTo(mounted, 0), operation);
-    expect(second.status).toBe('published');
-    const third = await publish(mounted, planTo(mounted, 0), operation);
-    expect(third).toEqual({ status: 'refused', reason: 'operation' });
+    expect(second, 'the intent that was refused is ended: not offered again under the same owner').toEqual({
+      status: 'refused',
+      reason: 'operation',
+    });
+    expect(compose, 'and nothing was composed for it').toHaveBeenCalledTimes(composed1);
+    operation.release();
+
+    const fresh = hold(mounted);
+    expect((await publish(mounted, planTo(mounted, 0), fresh)).status, 'a fresh command has its own').toBe('published');
+    expect(await publish(mounted, planTo(mounted, 0), fresh)).toEqual({ status: 'refused', reason: 'operation' });
+    fresh.release();
+    mounted.unmount();
+  });
+
+  it("refuses an operation that is not this Store's, or not ready, before any producer, and asking too early does not end the intent", async () => {
+    const compose = vi.spyOn(durableCompositor, 'composeDurableDocument');
+    const mounted = mountOpen();
+    const other = mountOpen('other-doc');
+    const foreign = hold(other);
+    expect(await publish(mounted, planTo(mounted, 0), foreign)).toEqual({ status: 'refused', reason: 'operation' });
+    foreign.release();
+    other.unmount();
+
+    const earlier = pageView().holdHeavy('a background presentation', { optional: true })!;
+    const operation = hold(mounted);
+    expect(operation.pending(), 'it waits for the earlier holder').toBe(true);
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({ status: 'refused', reason: 'operation' });
+    expect(compose, 'no producer for either').not.toHaveBeenCalled();
+
+    earlier();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(composed().composite);
+    expect(
+      (await publish(mounted, planTo(mounted, 0), operation)).status,
+      'the offer made before it was ready did not use its one up'
+    ).toBe('published');
     operation.release();
     mounted.unmount();
   });
@@ -1850,22 +1920,30 @@ describe('the replay is made by the Store, in the step that judged the plan', ()
     ended.release();
     expect(await publish(mounted, planTo(mounted, 0), ended)).toEqual({ status: 'refused', reason: 'operation' });
 
-    const operation = hold(mounted);
+    // Each offer is a command of its own: a refusal ends the intent, and the same operation is not offered a second plan.
+    const staleOperation = hold(mounted);
     const stale = planTo(mounted, 0);
-    ownEdit(mounted, operation);
-    expect(await publish(mounted, stale, operation)).toEqual({ status: 'refused', reason: 'stale' });
+    ownEdit(mounted, staleOperation);
+    expect(await publish(mounted, stale, staleOperation)).toEqual({ status: 'refused', reason: 'stale' });
+    staleOperation.release();
+    const elsewhere = hold(mounted);
     expect(
-      await publish(mounted, planTo(mounted, 0, { request: { kind: 'jump', historyId: 'elsewhere' } }), operation)
+      await publish(mounted, planTo(mounted, 0, { request: { kind: 'jump', historyId: 'elsewhere' } }), elsewhere)
     ).toEqual({ status: 'refused', reason: 'incoherent' });
+    elsewhere.release();
+    const unreadableOperation = hold(mounted);
     const unreadable = planTo(mounted, 0);
     Object.defineProperty(unreadable, 'request', {
       get() {
         throw new Error('unreadable');
       },
     });
-    expect(await publish(mounted, unreadable, operation)).toEqual({ status: 'refused', reason: 'incoherent' });
+    expect(await publish(mounted, unreadable, unreadableOperation)).toEqual({
+      status: 'refused',
+      reason: 'incoherent',
+    });
     expect(replayProbe.calls, 'nothing was replayed for any of them').toHaveLength(0);
-    operation.release();
+    unreadableOperation.release();
     mounted.unmount();
   });
 
@@ -1905,7 +1983,7 @@ describe('the replay is made by the Store, in the step that judged the plan', ()
     ['a thing that is not an error', 'refused', 'failed'],
     ['a cause chain that leads back to itself', selfReferential(), 'failed'],
   ] as const)(
-    'when replay fails with %s: refused as a replay and why, nothing converted, composed or drawn, nothing published, the operation not used up',
+    'when replay fails with %s: refused as a replay and why, nothing converted, composed or drawn, nothing published, and the intent is ended',
     async (_name, failure, why) => {
       const compose = vi.spyOn(durableCompositor, 'composeDurableDocument');
       const convert = vi.spyOn(historyAdapter, 'convertLegacyHistorySafely');
@@ -1925,14 +2003,16 @@ describe('the replay is made by the Store, in the step that judged the plan', ()
       expect(convert).not.toHaveBeenCalled();
       expect(paint).not.toHaveBeenCalled();
       expect(mounted.store(), 'the accepted document is as it was').toBe(before);
-      // A refused attempt does not use the operation up: the same command can ask again once the cause is gone.
+      // The intent a refusal ended is not offered again under the same owner, even once the cause is gone; a fresh command is.
       replayProbe.fail = undefined;
+      await expectEnded(mounted, operation);
       unreadableRow();
-      expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      const fresh = hold(mounted);
+      expect(await publish(mounted, planTo(mounted, 0), fresh)).toEqual({
         status: 'published',
         presentation: 'legacy',
       });
-      operation.release();
+      fresh.release();
       mounted.unmount();
     }
   );

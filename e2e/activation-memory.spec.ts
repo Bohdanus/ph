@@ -149,6 +149,10 @@ const CASES = [
   { name: 'larger', active: [500, 400], parked: [1000, 800] },
   { name: 'smaller', active: [1000, 800], parked: [500, 400] },
   { name: 'turned a quarter', active: [400, 1000], parked: [1000, 400] },
+  // Opposite shapes, each way: the height is written first on one and the width on the other, and neither passes through
+  // a backing larger than the two photos (PEWORK-2226).
+  { name: 'from tall to wide', active: [100, 2000], parked: [2000, 100] },
+  { name: 'from wide to tall', active: [2000, 100], parked: [100, 2000] },
   { name: 'the same size with a text layer', active: [1000, 800], parked: [1000, 800], layers: 'text' },
   // The layer is made by hand and then repeated, half of the copies hidden.
   { name: 'full of large text layers', active: [1000, 800], parked: [1000, 800], layers: 'text', copies: 8 },
