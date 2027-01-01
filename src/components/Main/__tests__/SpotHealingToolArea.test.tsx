@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SpotHealingToolArea } from '../SpotHealingToolArea.tsx';
 import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
@@ -147,5 +147,51 @@ describe('SpotHealingToolArea pointer cancellation', () => {
     fireEvent.pointerUp(toolArea, { button: 0, pointerId: 7, clientX: 30, clientY: 40 });
     expect(state.updateLayerByTool).not.toHaveBeenCalled();
     expect(state.cancelLayerPreview).toHaveBeenCalledOnce();
+  });
+
+  it.each([true, false])('can still cancel the second stroke after the first commit resolves %s', async (accepted) => {
+    let resolveFirst!: (value: boolean) => void;
+    state.updateLayerByTool.mockReturnValueOnce(
+      new Promise<boolean>((resolve) => {
+        resolveFirst = resolve;
+      })
+    );
+    const { container, toolArea } = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 7, clientX: 10, clientY: 20 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 7, clientX: 10, clientY: 20 });
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 8, clientX: 50, clientY: 60 });
+    fireEvent.pointerMove(toolArea, { pointerId: 8, clientX: 70, clientY: 80 });
+    await act(async () => resolveFirst(accepted));
+    fireEvent.pointerCancel(container, { pointerId: 8 });
+
+    expect(state.updateLayerByTool).toHaveBeenCalledOnce();
+    expect(state.cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('base');
+  });
+
+  it('commits a refused single stroke once and accepts the next one', async () => {
+    state.updateLayerByTool.mockResolvedValueOnce(false);
+    const { toolArea } = renderArea();
+
+    await act(async () => {
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 7, clientX: 10, clientY: 20 });
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 7, clientX: 30, clientY: 40 });
+    });
+
+    expect(state.updateLayerByTool).toHaveBeenCalledExactlyOnceWith({
+      id: 'base',
+      toolArgs: {
+        toolName: 'spot-healing',
+        points: [
+          { x: 10, y: 20 },
+          { x: 30, y: 40 },
+        ],
+      },
+    });
+    expect(state.cancelLayerPreview).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 8, clientX: 50, clientY: 60 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 8, clientX: 50, clientY: 60 });
+    expect(state.updateLayerByTool).toHaveBeenCalledTimes(2);
   });
 });
