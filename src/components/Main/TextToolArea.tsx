@@ -475,5 +475,15 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     smallCapsDraftRetryCallbackRef.current = redrawDraftChrome;
   });
 
-  return <div className={`${className} cursor-text`} data-rotation={args.angle ?? 0} {...trackedPointerHandlers} />;
+  return (
+    <div
+      className={`${className} cursor-text`}
+      data-rotation={args.angle ?? 0}
+      {...trackedPointerHandlers}
+      // A drag here is a gesture of the tool. The browser's own drag of a selection left on the page (a press refused while a
+      // command held the editor leaves one) would cancel the pointer and the box would not move, as it did on Linux and
+      // Windows (PEWORK-2096). The Crop surface does the same.
+      onDragStart={(event) => event.preventDefault()}
+    />
+  );
 };

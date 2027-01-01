@@ -293,6 +293,13 @@ describe('TextToolArea', () => {
     expect(el.className).toBe('my-text cursor-text');
   });
 
+  it('refuses the browser’s own drag, which would cancel the pointer in the middle of a handle drag', () => {
+    const { container } = renderArea();
+
+    // `false` is a cancelled event.
+    expect(fireEvent.dragStart(container.firstElementChild as HTMLElement)).toBe(false);
+  });
+
   describe('useRect wiring', () => {
     it('passes the document size, container, tool overlay and text rect to useRect', () => {
       toolArgs = makeTextArgs({ rect: { x1: 10, y1: 20, x2: 90, y2: 60 } });

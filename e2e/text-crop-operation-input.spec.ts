@@ -92,9 +92,20 @@ async function drag(page: Page, from: Point, to: Point) {
 }
 
 /**
- * Notes what the next drag meets, for the message of the assertion after it. Hosted Linux and Windows runs have left the
- * Text box unmoved by a drag on the rotation handle (CI 1401) while local runs turn it, and their log held only the box.
+ * A drag that rests on the press before it moves. Linux and Windows drag a selection under the pointer at once; macOS only
+ * after such a rest, so without it a local run cannot show what the hosted ones did (PEWORK-2096).
  */
+async function restingDrag(page: Page, from: Point, to: Point) {
+  const start = await onCanvas(page, from);
+  const end = await onCanvas(page, to);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  await page.waitForTimeout(500);
+  await page.mouse.move(end.x, end.y, { steps: 6 });
+  await page.mouse.up();
+}
+
+/** Notes what the next drag meets, for the message of the assertion after it. */
 async function watchPress(page: Page, from: Point) {
   const at = await onCanvas(page, from);
   // Taken before the drag: afterwards the turned draft covers the point.
@@ -233,7 +244,7 @@ for (const command of ['ready', 'waiting'] as const) {
 
         await finishCommand(page);
         const pressReport = await watchPress(page, from);
-        await drag(page, from, to);
+        await restingDrag(page, from, to);
         const message = await pressReport();
         await expect.poll(async () => (await draftShape(page))?.box, { message }).not.toEqual(before.draft!.box);
         await expect(historyRows(page)).toHaveCount(rowsAfter);
