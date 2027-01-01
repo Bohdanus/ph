@@ -16,8 +16,10 @@ import type { Layer, LayerOperation, LayerSource, LayersRecord } from './layer-t
  * by structure and never takes an identity from the caller.
  *
  * The cache holds one entry per bitmap, and the state's own layer (drawn by an ordinary redraw) and the detached one (drawn by a
- * paint) share that bitmap. `sourceIdentity` names the state's source object for both, so the two read the one entry instead of
- * replacing each other's. The link from a detached source to the one it stands for is made here and nowhere else.
+ * paint) share that bitmap. `sourceIdentity` gives both the same OPAQUE token, so the two read the one entry instead of replacing
+ * each other's. The token is a frozen empty object: it is not the source, it leads to no source, and a host that is handed the
+ * detached source and calls the helper learns nothing of the state's own mutable source object. The link from a source to its
+ * token is made here and nowhere else, and is never taken from a caller.
  */
 
 function isPlain(value: object): boolean {
@@ -44,12 +46,17 @@ function detachOperation(operation: LayerOperation): LayerOperation {
 
 /** The detached form of each source object a paint has been shown, so that one source object has one detached source. */
 const detachedSources = new WeakMap<object, LayerSource>();
-/** The source object a detached source stands for; what a comparison of sources by identity should see in its place. */
-const standsFor = new WeakMap<object, object>();
+/** The opaque token of a source object, and of every detached view of it: what a comparison by identity sees in its place. */
+const sourceKeys = new WeakMap<object, object>();
 
-/** The source object itself, or, for a source this module detached, the source object it was detached from. */
+/** The token of a source object, issued on first ask; a source this module detached has the token of the one it stands for. */
 export function sourceIdentity(source: object): object {
-  return standsFor.get(source) ?? source;
+  let key = sourceKeys.get(source);
+  if (!key) {
+    key = Object.freeze({});
+    sourceKeys.set(source, key);
+  }
+  return key;
 }
 
 function detachSource(source: LayerSource): LayerSource {
@@ -64,7 +71,7 @@ function detachSource(source: LayerSource): LayerSource {
     detached = freezePlain(detach(source));
   }
   detachedSources.set(source, detached);
-  standsFor.set(detached, sourceIdentity(source));
+  sourceKeys.set(detached, sourceIdentity(source));
   return detached;
 }
 
