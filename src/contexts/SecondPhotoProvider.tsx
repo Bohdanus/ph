@@ -230,6 +230,13 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
   }, []);
   /** The user must not start another large image yet. */
   const reportMemoryUnconfirmed = useCallback(() => appendStatus(MEMORY_UNCONFIRMED_REASON), [appendStatus]);
+  /** Set once an add keeps memory that nothing left can give back: only a reload ends that, so the warning stays up. */
+  const [terminalCustodyUnknown, setTerminalCustodyUnknown] = useState(false);
+  /** For an exit with no release or retry left. Any other unconfirmed memory is reported as a passing message. */
+  const reportTerminalCustody = useCallback(() => {
+    setTerminalCustodyUnknown(true);
+    reportMemoryUnconfirmed();
+  }, [reportMemoryUnconfirmed]);
   /** Set while an accepted photo's custody waits for its memory to settle. It outlives the status: it carries the retry. */
   const [displayOwed, setDisplayOwed] = useState(false);
   const displayOwedRef = useRef(false);
@@ -681,7 +688,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             const outcome = handBackScratch(scratch, (retried) => {
               if (retried === 'returned') return endOwedCustody(custody);
               // The message first: it is what the user must read, and a failing setter after it changes nothing they need.
-              reportMemoryUnconfirmed();
+              reportTerminalCustody();
               markDisplayOwed(false);
             });
             if (outcome === 'owed') {
@@ -724,8 +731,8 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           }
           if (drained) custody?.();
           else {
+            reportTerminalCustody();
             markDisplayOwed(false);
-            reportMemoryUnconfirmed();
           }
         };
         // The scratch also covers the staged canvases, which a layout effect puts on screen after the photo is published.
@@ -743,7 +750,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             return;
           }
           if (retriable) custody?.();
-          reportMemoryUnconfirmed();
+          // Once in doubt, the custody never goes back: a run of `drain` still to come keeps it too.
+          if (cleanupUncertain || outgoingCommitUncertain) reportTerminalCustody();
+          else reportMemoryUnconfirmed();
         };
         if (returnOnReset) {
           // Everything stays charged, and the custody goes back as it does for staged canvases: a later command retries the
@@ -758,15 +767,15 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             // It may have taken `drain` before it threw: that run must find the memory in doubt.
             cleanupUncertain = true;
             console.error('Scratch stays charged: waiting for the staged canvases failed', fault);
-            reportMemoryUnconfirmed();
+            reportTerminalCustody();
           }
         } else if (failedSurfacePreparation) {
           if (whenFailedDocumentSurfacesSettled(failedSurfacePreparation, drain)) reportStagedDebt();
-          else reportMemoryUnconfirmed();
+          else reportTerminalCustody();
         } else drain();
       }
     },
-    [endOwedCustody, finish, markDisplayOwed, owner, reportMemoryUnconfirmed, store]
+    [endOwedCustody, finish, markDisplayOwed, owner, reportMemoryUnconfirmed, reportTerminalCustody, store]
   );
 
   const openIncoming = useCallback(
@@ -936,6 +945,15 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     [dismissPicker]
   );
 
+  // The terminal warning does not lapse with the message, and keeps in front of it whatever the add itself said.
+  const notice = terminalCustodyUnknown
+    ? status.includes(MEMORY_UNCONFIRMED_REASON)
+      ? status
+      : `${status} ${MEMORY_UNCONFIRMED_REASON}`.trim()
+    : displayOwed
+      ? `${DISPLAY_OWED_REASON} ${status}`.trim()
+      : status;
+
   const value = useMemo<SecondPhotoOpenContextValue>(
     () => ({ enabled, available, busy, unavailableReason: SECOND_PHOTO_UNAVAILABLE_REASON, openPicker, newPhoto }),
     [enabled, available, busy, openPicker, newPhoto]
@@ -946,13 +964,16 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       {children}
       {/* After the app, so the app stays its container's first element. */}
       <span ref={hostRef} hidden />
-      {(status || displayOwed) && (
-        // At the top, clear of the footer's photo carousel.
-        <div className="fixed top-14 left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">
+      {notice && (
+        // At the top, clear of the footer's photo carousel. The terminal warning cannot be dismissed, so it sits above the
+        // carousel and footer instead, where it covers no menu for the rest of the page's life, and lets the pointer through.
+        <div
+          className={`fixed ${terminalCustodyUnknown ? 'pointer-events-none bottom-36' : 'top-14'} left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg`}
+        >
           <span role="status" aria-live="polite">
-            {displayOwed ? `${DISPLAY_OWED_REASON} ${status}`.trim() : status}
+            {notice}
           </span>
-          {displayOwed ? (
+          {terminalCustodyUnknown ? null : displayOwed ? (
             // No dismiss: the held custody keeps ordinary commands out, and this is the way to the retry. (An Add or a Switch step also
             // retries the page's receipts before it asks for the custody; a retry that succeeds there leaves the custody to end in the
             // next microtask, so that one click is refused.)

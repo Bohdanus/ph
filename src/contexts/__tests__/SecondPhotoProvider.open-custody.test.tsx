@@ -23,7 +23,7 @@
  * a drain that failed gives the custody back; a late event of an old chooser consumes the hold, starts a decode or frees the busy
  * flag; or an add that is no longer wanted still starts a native image.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { StrictMode, useLayoutEffect, useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { asDecodingOwner } from '../../__tests__/fixtures/foreground-owner.ts';
@@ -340,6 +340,16 @@ function holdBitmap() {
   return () => act(async () => finish());
 }
 
+/** Past the life of a passing message, which must be on fake timers before the message is made. */
+const outliveMessage = () => act(async () => void (await vi.advanceTimersByTimeAsync(8_100)));
+
+/** Nothing is left that could give the custody back, so the warning to reload stays, with no button to put it away. */
+async function expectReloadWarningToStay() {
+  await outliveMessage();
+  const warning = screen.getByText(/could not be confirmed freed/).parentElement!;
+  expect(within(warning).queryByRole('button')).toBeNull();
+}
+
 const liveDocumentId = () => handle.store.getCurrentState().documentId;
 const busy = () => screen.getByTestId('add-busy');
 
@@ -392,6 +402,7 @@ afterEach(() => {
   disposeDisplayBacking();
   setExportMemoryPolicy(null);
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -673,6 +684,7 @@ describe('the custody is physical: it ends when the decode has settled, not when
 
   it('keeps open custody when outgoing commit and staged-surface settlement are both uncertain', async () => {
     mount();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     stubChooser();
     staging.hold = true;
     staging.doubt = true;
@@ -698,6 +710,7 @@ describe('the custody is physical: it ends when the decode has settled, not when
     await expect(handle.open.openLoadImageDialog()).resolves.toBeNull();
     addPhoto();
     expect(liveInput()).toBeNull();
+    await expectReloadWarningToStay();
   });
 });
 
@@ -769,6 +782,7 @@ describe('the custody ends with the physical drain, not with the published photo
 
   it('keeps the custody and tells the user when the scratch cannot be handed back, without undoing the accepted photo', async () => {
     mount();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     stubChooser();
     staging.hold = true;
     admissionMock.reserve.mockImplementationOnce(async () =>
@@ -787,6 +801,7 @@ describe('the custody ends with the physical drain, not with the published photo
     await expect(handle.open.openLoadImageDialog()).resolves.toBeNull();
     addPhoto();
     expect(liveInput()).toBeNull();
+    await expectReloadWarningToStay();
   });
 
   it('keeps the custody and tells the user when the staged canvases cannot be confirmed freed, without undoing the accepted photo', async () => {
@@ -808,6 +823,31 @@ describe('the custody ends with the physical drain, not with the published photo
     expect(isFree()).toBe(false);
   });
 
+  it('lets the warning pass like any message when a later command can still free the staged canvases', async () => {
+    mount();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    stubChooser();
+    staging.hold = true;
+    staging.doubt = true;
+    // Refused once its canvases are staged, which then report themselves unfreed with their retirement still on the page.
+    staging.afterStaged = () => {
+      admission.current = false;
+    };
+    const finishDecode = holdDecode();
+    addPhoto();
+    choose();
+    await waitFor(() => expect(loadDocumentFile).toHaveBeenCalledOnce());
+    await finishDecode();
+    await waitFor(() => expect(staging.waiting).toHaveLength(1));
+    vi.spyOn(pageView(), 'hasUnsettledMemory').mockReturnValue(true);
+    await settleLayout();
+
+    expect(await screen.findByRole('status')).toHaveTextContent(/could not be confirmed freed/);
+    expect(isFree()).toBe(true);
+    await outliveMessage();
+    expect(screen.queryByRole('status')).toBeNull();
+  });
+
   it('does not let a failed display-backing retry decide the custody: the scratch was handed back and the canvases are freed', async () => {
     mount();
     stubChooser();
@@ -827,6 +867,7 @@ describe('the custody ends with the physical drain, not with the published photo
 
   it('keeps the custody when a bitmap that was never adopted will not close, and says why next to the refusal', async () => {
     mount();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     stubChooser();
     const finishDecode = holdDecode();
     vi.mocked(globalThis.createImageBitmap).mockResolvedValueOnce({
@@ -847,10 +888,12 @@ describe('the custody ends with the physical drain, not with the published photo
     expect(status).toHaveTextContent(/could not be confirmed freed/);
     expect(liveDocumentId()).toBe('custody-a');
     expect(isFree()).toBe(false);
+    await expectReloadWarningToStay();
   });
 
   it('keeps the custody when staging fails and a staged canvas cannot be freed', async () => {
     mount();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     stubChooser();
     staging.fail = true;
     staging.unfreed = true;
@@ -864,6 +907,7 @@ describe('the custody ends with the physical drain, not with the published photo
     expect(status).toHaveTextContent(/no second canvas/);
     expect(status).toHaveTextContent(/could not be confirmed freed/);
     expect(isFree()).toBe(false);
+    await expectReloadWarningToStay();
   });
 
   it('gives the custody back when staging fails but nothing it staged is left', async () => {
@@ -920,6 +964,7 @@ describe('a fault after the work began is memory not known to be gone, not "noth
 
   it('keeps the custody and the accepted photo when asking to be told of the canvases throws', async () => {
     mount();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     stubChooser();
     staging.hold = true;
     staging.throwOnRegister = true;
@@ -929,6 +974,7 @@ describe('a fault after the work began is memory not known to be gone, not "noth
     await addUntilPublished();
 
     await expectHeldAfterAccepted(drained);
+    await expectReloadWarningToStay();
   });
 
   it('gives the custody back when only the first detach throws, since the final one then succeeds and the refusal is complete', async () => {
