@@ -134,6 +134,37 @@ describe('view toolbar', () => {
     expect(slider).toHaveValue('0');
   });
 
+  it.each(['first', 'second'] as const)('refuses a press whose capture fails, on the %s interaction', (turn) => {
+    const { rerender } = render(<Zoom />);
+    const slider = screen.getByRole('slider', { name: /Zoom/ });
+    const setPointerCapture = vi.fn();
+    Object.defineProperty(slider, 'setPointerCapture', { configurable: true, value: setPointerCapture });
+    if (turn === 'second') {
+      fireEvent.pointerDown(slider, { pointerId: 1 });
+      fireEvent.pointerUp(slider, { pointerId: 1 });
+    }
+    setPointerCapture.mockImplementationOnce(() => {
+      throw new DOMException('no such pointer', 'NotFoundError');
+    });
+
+    expect(fireEvent.pointerDown(slider, { pointerId: 3 })).toBe(false);
+    viewHarness.fitScale = 1;
+    rerender(<Zoom />);
+    // Nothing froze the floor for a press that no ending may ever reach.
+    expect(slider).toHaveValue('0');
+
+    // The next pointer owns the slider: its floor holds while the view changes and goes when it lifts.
+    viewHarness.fitScale = 0.1;
+    rerender(<Zoom />);
+    expect(fireEvent.pointerDown(slider, { pointerId: 2 })).toBe(true);
+    viewHarness.fitScale = 1;
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('399');
+    fireEvent.pointerUp(slider, { pointerId: 2 });
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('0');
+  });
+
   it('keeps keyboard endings from releasing a pointer-owned floor and clears it on owner cancel', () => {
     const { rerender } = render(<Zoom />);
     const slider = screen.getByRole('slider', { name: /Zoom/ });

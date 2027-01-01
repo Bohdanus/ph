@@ -152,7 +152,18 @@ function PhotoZoom() {
     sliderPointerIdRef.current = event.pointerId;
     // Range inputs have optional implicit capture. Pin the owner explicitly so
     // dragging off the control cannot strand the frozen zoom floor after blur.
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Capture is refused for a detached slider or a pointer the browser no longer has. No ending may then reach this
+      // control, so the press is refused instead of being left as the slider's owner.
+      if (sliderPointerIdRef.current === event.pointerId) {
+        sliderPointerIdRef.current = null;
+        endSliderInteraction();
+      }
+      event.preventDefault();
+      return;
+    }
     beginSliderInteraction();
   };
   const endPointerInteraction = (event: ReactPointerEvent<HTMLInputElement>) => {
