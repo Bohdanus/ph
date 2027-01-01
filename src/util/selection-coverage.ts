@@ -1,4 +1,9 @@
-import { createSelectionAlphaMask, createSelectionRegionMask, type SelectionProcessorSnapshot } from './selection.ts';
+import {
+  createSelectionAlphaMask,
+  createSelectionRegionMask,
+  rasterSelectionRegionBounds,
+  type SelectionProcessorSnapshot,
+} from './selection.ts';
 import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from './selection-mask.ts';
 import type { Pos, SelectionPointPaths, Size } from '../contexts/general-types.ts';
 
@@ -8,12 +13,16 @@ export type CoverageSelection = Omit<SelectionProcessorSnapshot, 'points'> & { p
 /** The selection's alpha over `bounds`; a pixel outside them has none. */
 export type RegionalSelectionMask = { alpha: Uint8Array; bounds: Pos };
 
+/** From here the distance transform reads a feather as unbounded, and a region no longer holds all the whole raster would. */
+const UNBOUNDED_FEATHER = 1_000_000;
+
 /**
  * The selection's coverage of a `size` raster, `null` when it reaches no pixel of it. A packed selection is computed
- * only where it can reach; anything else keeps the whole-raster mask. Both give the same alpha at every pixel.
+ * only where it can reach, if that is within the selection pixel limit, however large the raster; anything else keeps
+ * the whole-raster mask. Both give the same alpha at every pixel.
  */
 export function regionalSelectionMask(selection: CoverageSelection, size: Size): RegionalSelectionMask | null {
-  const { rasterMask } = selection;
+  const { rasterMask, featherRadius = 0, antiAlias = true } = selection;
   // Whole pixels, as the whole-raster mask counts them: a fractional size would index the alpha between pixels.
   const whole = { width: Math.floor(size.width), height: Math.floor(size.height) };
   if (
@@ -21,11 +30,16 @@ export function regionalSelectionMask(selection: CoverageSelection, size: Size):
     // A mask placed nowhere (a position that is not a number) reaches nothing on the whole raster and has no region.
     Number.isFinite(rasterMask.x) &&
     Number.isFinite(rasterMask.y) &&
-    whole.width * whole.height <= MAX_RASTER_SELECTION_PIXELS &&
+    featherRadius >= 0 &&
+    featherRadius < UNBOUNDED_FEATHER &&
     readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
   ) {
-    const { featherRadius = 0, antiAlias = true } = selection;
-    return createSelectionRegionMask({ points: [], rasterMask, featherRadius, antiAlias }, whole);
+    // Sized before anything is allocated: the limit counts the pixels the selection reaches, not those of the raster.
+    const reach = rasterSelectionRegionBounds(rasterMask, featherRadius, whole);
+    if (!reach) return null;
+    if (reach.width * reach.height <= MAX_RASTER_SELECTION_PIXELS) {
+      return createSelectionRegionMask({ points: [], rasterMask, featherRadius, antiAlias }, whole);
+    }
   }
   return {
     alpha: createSelectionAlphaMask(selection, size, selection),
