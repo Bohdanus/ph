@@ -499,7 +499,9 @@ Undo is **a full replay from index zero**:
 `src/contexts/history-replay.ts`'s `replayHistory()` walks
 `for (let index = 0; index <= targetIndex; index += 1)`
 from an empty accumulator, re-running each entry's processor through the
-`applyRasterTool` dependency that `useHistory.ts`'s `resetHistoryTo()` injects.
+`applyRasterTool` dependency that `src/contexts/history-replay-build.ts`'s `buildHistoryReplay()` injects:
+the one pure step (accepted state and timeline in, the eight fields of a navigation out) that
+`useHistory.ts`'s `resetHistoryTo()` calls.
 Tool-created layer sources retain their original backing scale for this replay; older
 entries without it fall back to the current device pixel ratio.
 `undo()` is `resetHistoryTo(historyIndex - 1)`;
