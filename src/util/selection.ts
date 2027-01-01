@@ -1001,6 +1001,18 @@ function rasterizePackedMaskCoverage(
   const maxX = Math.min(width, Math.ceil(origin.x + mask.width));
   const maxY = Math.min(height, Math.ceil(origin.y + mask.height));
 
+  // On a whole-pixel origin each destination cell is exactly one source cell: fully covered or not at all.
+  if (Number.isSafeInteger(origin.x) && Number.isSafeInteger(origin.y)) {
+    for (let y = minY; y < maxY; y += 1) {
+      const row = y * width;
+      const sourceY = y - origin.y;
+      for (let x = minX; x < maxX; x += 1) {
+        if (isSelected(x - origin.x, sourceY)) values[row + x] = 255;
+      }
+    }
+    return { values, preservesCoverage: true };
+  }
+
   for (let y = minY; y < maxY; y += 1) {
     const sourceTop = y - origin.y;
     const sourceBottom = sourceTop + 1;
