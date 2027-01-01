@@ -18,7 +18,7 @@ import {
   type CanvasPixelPredicate,
 } from './helpers/canvas-helpers';
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
 import {
   acceptDiscardPrompt,
@@ -525,12 +525,29 @@ async function verifyPngRoundTrip(page: Page, testInfo: TestInfo, expectedDpr: n
  * event fires, and `setInputFiles` on the same input is an equivalent second route.
  */
 async function openDocumentViaFileMenu(page: Page, filePath: string): Promise<void> {
+  const store = page.getByTestId('dev-status-strip');
+  const previousDocumentId = await store.getAttribute('data-document-id');
   const chooser = page.waitForEvent('filechooser');
   await page.getByTestId('header-file-menu-button').click();
   await page.getByTestId('header-file-open-button').click();
   await acceptDiscardPromptIfPresent(page);
   const fileChooser = await chooser;
   await fileChooser.setFiles(filePath);
+  // The chooser resolves long before the file is decoded, and until then the app refuses a tool switch: a Zoom click made
+  // here on a slow runner was declined and its toggle never appeared (PEWORK-2112). Wait for the accepted, painted document.
+  await expect
+    .poll(
+      () =>
+        page.evaluate((previous) => {
+          const id = document.querySelector<HTMLElement>('[data-testid="dev-status-strip"]')?.dataset.documentId;
+          const painted = document.querySelector<HTMLElement>('[data-testid="workspace-canvas"]')?.dataset
+            .presentationPaintDocumentId;
+          return Boolean(id) && id !== previous && painted === id;
+        }, previousDocumentId),
+      // Longer than the default: a decode slow enough to need this wait can outlast it.
+      { message: 'the opened file should become the painted document', timeout: 30_000 }
+    )
+    .toBe(true);
 }
 
 /**
@@ -556,6 +573,7 @@ async function openDocumentViaFileMenu(page: Page, filePath: string): Promise<vo
  */
 async function hidePixelGrid(page: Page): Promise<void> {
   await clickToolButton(page, 'zoom');
+  await expectToolSelected(page, 'zoom');
   await hidePixelGridOnSelectedZoom(page);
 }
 
