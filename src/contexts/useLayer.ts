@@ -1503,8 +1503,8 @@ export const useLayers = () => {
     // Recheck the live record at the publication boundary. This protects the layer set independently
     // of the render closure used to stage the tool preview.
     if (!latestState.layers[id]) return refuse();
-    dispatch({
-      type: 'COMMIT_DOCUMENT_EDIT',
+    const action = {
+      type: 'COMMIT_DOCUMENT_EDIT' as const,
       payload: {
         updates: {
           layers: outgoingLayers,
@@ -1514,8 +1514,10 @@ export const useLayers = () => {
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
-    });
-    return true;
+    };
+    dispatch(action);
+    // The Store can turn a write down without throwing, so only its receipt is acceptance (PEWORK-1255).
+    return wasDocumentEditAccepted(action) || refuse();
   };
 
   /**
