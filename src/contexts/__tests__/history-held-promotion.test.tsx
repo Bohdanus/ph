@@ -350,6 +350,7 @@ describe('a promotion published while an Undo is held', () => {
     await photo.stroke(30);
     expect(closesOf(rollbackCaches)).toEqual(rollbackCaches.map(() => 1));
     await resume();
+    await composed(); // the stroke's composition was queued behind the held Undo and starts only now
     expect(photo.pending()).toBe(false);
     expect(bytesOf(photo.layer().tmpCanvas ?? photo.layer().bitmap)).toEqual(paint(30));
     photo.unmount();
@@ -439,6 +440,7 @@ async function undoneWhileAppending(photo: Photo, refusedFirst: boolean) {
         for (const { go } of append) go();
       });
       await settle();
+      await composed();
     },
   };
 }
