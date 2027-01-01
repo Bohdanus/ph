@@ -854,6 +854,11 @@ const REVIEWED = {
     scope: 'Git and filesystem fixtures use temporary repositories and directories.',
     patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=5 filesystem-write:mkdtempSync=5 filesystem-write:rmSync=8 filesystem-write:symlinkSync=2 filesystem-write:writeFileSync=55 subprocess:execFileSync=2 subprocess:spawnSync=7`,
   },
+  'recovery-bundle.test.mjs': {
+    scope:
+      'Disposable old linked worktree, canonical and mirror endpoints, private bundle and verifier scratch, shallow clone and independent target under a unique temporary directory; Git mutations are confined to those fixtures and teardown removes the fixture.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=11 subprocess:execFileSync=1 subprocess:spawnSync=3`,
+  },
   'repo-state-directed-landing.test.mjs': {
     scope:
       'Creates and removes unique OS temporary Git fleets, freezes and thaws only the fixture main, and alters only fixture private Git metadata and index entries to exercise selected-path reports. Git setup and CLI children use isolated Git routing; no real repository or network is accessed. Further fixtures add a second repository with one linked worktree, a space-padded linked worktree, a whole fleet whose designated main checkout is itself space-padded, and directory, oversize and corrupt-reference variants of fixture metadata; each lives under the same temporary root and is removed with it.',
