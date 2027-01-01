@@ -4,7 +4,7 @@
 // What is measured: every canvas, every read-back, every typed array made with `new` or by `slice`, `map` or `filter`, and
 // the string `atob` makes. They are summed, which is at least the most that is live at once, so a figure at or above the sum
 // is safe whenever the memory is not yet collected. A packed mask is measured twice: with the decode cache emptied of it (a
-// miss, which makes all three decode buffers) and straight after (a hit, which only hands out the copy). The figure does not
+// miss, which makes both decode buffers) and straight after (a hit, which makes neither). The figure does not
 // depend on the cache, so it has to cover the miss, and may be above the hit.
 //
 // The mask is decoded at whatever size it has, the snapshot at whatever the document leaves of it, so both are swept.
@@ -244,7 +244,7 @@ function emptyDecodeCache() {
 }
 const isRaster = (kind: Kind) => kind === 'raster' || kind === 'raster-feathered';
 const decodeOf = (selection: Selection) =>
-  3 * Math.ceil((selection.rasterMask!.width * selection.rasterMask!.height) / 8);
+  2 * Math.ceil((selection.rasterMask!.width * selection.rasterMask!.height) / 8);
 
 const PER_KIND = Number(process.env.PEAK_SWEEP_SEEDS ?? 30);
 
@@ -268,7 +268,7 @@ describe('the copy figure against everything the copy allocates', () => {
       const figure = asked(selection, size);
       const slack = figure - first!;
       if (isRaster(kind)) {
-        // The first copy missed the decode cache and made all three buffers; the second finds the mask cached.
+        // The first copy missed the decode cache and made both buffers; the second finds the mask cached.
         const second = measure(selection)!;
         expect(second, `${kind} seed ${seed}: the second copy is a hit and makes less`).toBeLessThan(first!);
         expect(figure, `${kind} seed ${seed}: the figure covers a hit as well`).toBeGreaterThanOrEqual(second);
@@ -369,7 +369,7 @@ describe('at the largest mask the app accepts', () => {
       expect(side * side).toBe(CAP);
       const selection = mask(side, side, metadata);
       const size = { width: side, height: side };
-      const wanted = CAP * perPixel + 3 * (CAP / 8);
+      const wanted = CAP * perPixel + 2 * (CAP / 8);
       const before = spy.canvas + spy.readback + spy.arrays;
       expect(asked(selection, size)).toBe(wanted);
       expect(spy.canvas + spy.readback + spy.arrays).toBe(before);
