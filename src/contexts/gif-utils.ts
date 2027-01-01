@@ -194,8 +194,11 @@ export async function encodeGif(canvas: HTMLCanvasElement, sampleCap?: number): 
     transparentIndex: 0,
   });
   encoder.finish();
-  const bytes = encoder.bytes();
-  const output = new Uint8Array(bytes.length);
-  output.set(bytes);
-  return new Blob([output.buffer], { type: 'image/gif' });
+  // The view, not `bytes()`: nothing more is written, and the Blob takes its own copy of exactly the view's range.
+  const view = encoder.bytesView();
+  const output =
+    view.buffer instanceof ArrayBuffer
+      ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+      : new Uint8Array(view);
+  return new Blob([output], { type: 'image/gif' });
 }

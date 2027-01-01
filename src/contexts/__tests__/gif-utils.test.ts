@@ -3,6 +3,21 @@ import { encodeGif, visiblePixelSample } from '../gif-utils.ts';
 
 import { decodeIndices, graphicControl, imageBlock, parseGif, type GifBlock } from './fixtures/gif-reader.ts';
 
+// The real library; each encoder is only watched, so a case can see which of its outputs was read.
+const encoders = vi.hoisted(() => [] as Array<{ bytes: () => Uint8Array; bytesView: () => Uint8Array }>);
+vi.mock('gifenc', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('gifenc')>();
+  return {
+    ...actual,
+    GIFEncoder: () => {
+      const encoder = actual.GIFEncoder();
+      vi.spyOn(encoder, 'bytes');
+      encoders.push(encoder);
+      return encoder;
+    },
+  };
+});
+
 async function encodeBytes(width: number, height: number, data: Uint8ClampedArray, sampleCap?: number) {
   const canvas = document.createElement('canvas');
   canvas.width = width;
@@ -916,4 +931,50 @@ describe('GIF encoding error paths', () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('GIF output built from the finished stream view', () => {
+  /** Colour and alpha noise, so the file outgrows the stream's first capacity and leaves spare room behind it. */
+  function noise(width: number, height: number, opaque: boolean): Uint8ClampedArray {
+    return Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) =>
+      opaque && i % 4 === 3 ? 255 : fmix32(i + 1) & 255
+    );
+  }
+
+  it.each([
+    ['one opaque pixel', 1, 1, true],
+    ['an odd opaque frame', 7, 3, true],
+    ['noisy partial alpha', 97, 101, false],
+    ['a large noisy frame', 211, 199, true],
+  ])('is exactly the finished stream for %s, without copying it first', async (_name, width, height, opaque) => {
+    encoders.length = 0;
+
+    const file = await encodeBytes(width, height, noise(width, height, opaque));
+
+    expect(encoders).toHaveLength(1);
+    const encoder = encoders[0]!;
+    expect(encoder.bytes).not.toHaveBeenCalled();
+    const finished = encoder.bytes();
+    expect(file.length).toBe(finished.length);
+    expect(file.every((value, i) => value === finished[i])).toBe(true);
+    expect(file.at(-1)).toBe(0x3b);
+  });
+
+  it('keeps its bytes when the encoder storage changes afterwards', async () => {
+    encoders.length = 0;
+    const canvas = document.createElement('canvas');
+    canvas.width = 5;
+    canvas.height = 4;
+    const data = noise(5, 4, true);
+    vi.spyOn(canvas, 'getContext').mockReturnValue({
+      getImageData: vi.fn(() => ({ data, width: 5, height: 4 })),
+    } as unknown as CanvasRenderingContext2D);
+
+    const blob = await encodeGif(canvas);
+    const before = new Uint8Array(await blob.arrayBuffer());
+    new Uint8Array(encoders[0]!.bytesView().buffer).fill(0);
+
+    expect(blob.type).toBe('image/gif');
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(before);
+  });
 });
