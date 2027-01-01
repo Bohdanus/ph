@@ -10,6 +10,7 @@ import {
   resetDocumentGestures,
 } from '../../../hooks/document-gesture.ts';
 import { MoveToolArea } from '../MoveToolArea.tsx';
+import { rectCenter, rotatePointAround } from '../../../util/rect.ts';
 
 type LayerId = 'layer-1' | 'layer-2' | 'bedrock-1';
 type TestLayer = {
@@ -666,6 +667,16 @@ describe('MoveToolArea', () => {
       });
     });
 
+    /** What useRect reports for a handle dragged on a turned box: the dragged box, shifted so the untouched side stays put. */
+    const asTurned = (dragged: { x1: number; y1: number; x2: number; y2: number }) => {
+      const { initialRect, rotation } = h.useRectProps.current!;
+      const centre = rectCenter(dragged);
+      const turned = rotatePointAround(centre, rectCenter(initialRect!), rotation!);
+      const dx = turned.x - centre.x;
+      const dy = turned.y - centre.y;
+      return { x1: dragged.x1 + dx, y1: dragged.y1 + dy, x2: dragged.x2 + dx, y2: dragged.y2 + dy };
+    };
+
     it.each([
       [45, 6.464466094067262, 16.464466094067262],
       [90, 10, 15],
@@ -699,7 +710,7 @@ describe('MoveToolArea', () => {
         pressOn('layer-1');
 
         await act(async () => {
-          await h.useRectProps.current!.onChangeEnd({ x1: 5, y1: 20, x2: 40, y2: 60 });
+          await h.useRectProps.current!.onChangeEnd(asTurned({ x1: 5, y1: 20, x2: 40, y2: 60 }));
         });
 
         const toolArgs = h.updateLayerByTool.mock.calls[0]?.[0].toolArgs;
@@ -745,7 +756,7 @@ describe('MoveToolArea', () => {
       const resizedRect = { ...initialRect, x1: initialRect.x1 + 5 };
 
       await act(async () => {
-        await h.useRectProps.current!.onChangeEnd(resizedRect);
+        await h.useRectProps.current!.onChangeEnd(asTurned(resizedRect));
       });
 
       const toolArgs = h.updateLayerByTool.mock.calls[0]?.[0].toolArgs;

@@ -15,6 +15,7 @@ import {
   type TextToolArgs,
 } from '../../tools/text.ts';
 import { useRect } from '../../hooks/useRect.ts';
+import { isTextOriginPinned } from '../../contexts/text-layer-edit.ts';
 import { calculateNewRect } from '../../util/rect.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -132,6 +133,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
   // A press is claimed before `useRect` sees it, so a command that holds the page refuses it and a drag in flight refuses a command.
   const rectClaim = useRectDragClaim('text-box');
 
+  const originPinned = isTextOriginPinned(args.editingLayerId ? layers[args.editingLayerId] : undefined);
   const { rectHandles, pointerHandlers, pointerState } = useRect({
     imageSize: totalSize,
     initialRect: args.rect,
@@ -160,6 +162,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     handlesOutside: true,
     rotationEnabled: true,
     rotation: args.angle ?? 0,
+    holdTurnedSides: !originPinned,
     onRotationChange: (angle: number) => {
       publishedAngleRef.current = angle;
       setToolArgs({ ...argsRef.current, angle });
@@ -274,7 +277,13 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
        */
       const widthable = kind === 'paragraph' && placed.x2 - placed.x1 < 1 ? { ...placed, x2: placed.x1 + 1 } : placed;
 
-      const newRect = calculateNewRect({ ...seeded, rect: widthable, kind }, toolOverlayRef, totalSize);
+      // A placement starts another text, whose origin nothing is measured from yet.
+      const newRect = calculateNewRect(
+        { ...seeded, rect: widthable, kind },
+        toolOverlayRef,
+        totalSize,
+        originPinned && !placing
+      );
       if (!newRect) return false;
 
       const documentBacked = !placing && (isDocumentBacked || Boolean(editingLayerId));

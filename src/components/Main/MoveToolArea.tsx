@@ -11,7 +11,7 @@ import { useContainScale } from '../../hooks/useContainScale.ts';
 import type { Layer, LayerId } from '../../contexts/layer-types.ts';
 import { useRect } from '../../hooks/useRect.ts';
 import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
-import { posToSortedRect, rotatePointAround, sortedRectToPos } from '../../util/rect.ts';
+import { posToSortedRect, sortedRectToPos } from '../../util/rect.ts';
 import type { RepositionToolArgs } from '../../tools/reposition.ts';
 import type { TransformToolArgs } from '../../tools/transform.ts';
 import { invertsAutoSelect, isAutoSelectOn, isSecondaryClick } from '../../tools/move-auto-select.ts';
@@ -230,18 +230,13 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     };
 
     if (isRotatableShapeLayer(layer)) {
-      const { rotation } = getRotatableShapeFrame(layer);
       const originalCenter = {
         x: presentation.x + presentation.width / 2,
         y: presentation.y + presentation.height / 2,
       };
       const resizedCenter = { x: newPos.x + newPos.width / 2, y: newPos.y + newPos.height / 2 };
-      // useRect's delta is in the unrotated frame; convert it to document space, then cancel the affine source-center shift.
-      const frameCenterDelta = rotatePointAround(
-        { x: resizedCenter.x - originalCenter.x, y: resizedCenter.y - originalCenter.y },
-        { x: 0, y: 0 },
-        rotation
-      );
+      // useRect already places a turned box in document space, so only the affine source-center shift is cancelled here.
+      const frameCenterDelta = { x: resizedCenter.x - originalCenter.x, y: resizedCenter.y - originalCenter.y };
       const resizedSourceCenterDelta = {
         x: (resizeWidth - layer.pos.width) / 2,
         y: (resizeHeight - layer.pos.height) / 2,
