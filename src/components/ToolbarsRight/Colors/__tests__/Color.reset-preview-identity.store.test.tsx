@@ -91,9 +91,13 @@ function controlledFrames() {
 }
 let frames: ReturnType<typeof controlledFrames>;
 
-/** Two layers, `A` below `B`; `B` is active. Every photo uses the same layer ids. */
+/**
+ * Two layers, `A` below `B`; `B` is active. Every photo uses the same layer ids. The outgoing preview records are dropped
+ * first, as the product's new-document path does.
+ */
 function openDocument(documentId: string) {
   const layers: LayersRecord = { A: makeLayer('A', 0), B: makeLayer('B', 1) };
+  probe.store.previewLayers.current = {};
   act(() =>
     probe.dispatch({
       type: 'REPLACE_DOCUMENT',
@@ -232,89 +236,77 @@ describe('Colors Reset: controls', () => {
     clickReset();
 
     expect(recordOf('B')).toBeUndefined();
-    expect(grayscale()).toBe(0);
+    expect(state()).toMatchObject({ grayscale: 0, shown: UNADJUSTED, queued: 0 });
   });
 });
 
-describe('Colors Reset: a click meant for a preview that is gone', () => {
-  it.fails('(open defect) leaves the preview of another photo that uses the same layer id', () => {
-    mount();
-    adjust('40');
-    const late = keptReset();
+/** What can stand where a kept Reset click's preview was, each with the setup checks that prove it is there. */
+const REPLACEMENTS: Record<string, () => void> = {
+  'the preview of another photo that uses the same layer id': () => {
     openDocument('two');
     adjust('70');
-    const before = state();
     expect(recordOf('B')).toBeDefined();
-
-    late();
-
-    expectUntouched(before);
-  });
-
-  it.fails('(open defect) does not put default values into a photo that has no preview', () => {
-    mount();
-    adjust('40');
-    const late = keptReset();
+  },
+  'a photo that has no preview': () => {
     openDocument('two');
-    const before = state();
-
-    late();
-
-    expectUntouched(before);
-  });
-
-  it.fails('(open defect) leaves the preview of the layer selected since', () => {
-    mount();
-    adjust('40');
-    const late = keptReset();
+    expect(recordOf('B')).toBeUndefined();
+  },
+  'the preview of the layer selected since': () => {
     act(() => probe.layers.setActiveLayer('A'));
     frames.run();
     adjust('70');
-    const before = state();
     expect(recordOf('A')).toBeDefined();
-
-    late();
-
-    expectUntouched(before);
-  });
-
-  it.fails('(open defect) leaves a newer preview of the same layer', () => {
-    mount();
-    adjust('40');
-    const late = keptReset();
+  },
+  'a newer preview of the same layer': () => {
     const first = recordOf('B');
     adjust('70');
     expect(recordOf('B')).not.toBe(first);
-    const before = state();
-
-    late();
-
-    expectUntouched(before);
-  });
-
-  it.fails('(open defect) leaves a preview another tool staged on the same layer', () => {
-    mount();
-    adjust('40');
-    const late = keptReset();
-    let staged: boolean | undefined;
+  },
+  'a preview another tool staged on the same layer': () => {
+    let staged: unknown;
     act(() => {
-      staged = probe.layers.tempUpdateLayer({ toolArgs: { ...defaultSettings.blur, radius: 3 } }) as boolean;
+      staged = probe.layers.tempUpdateLayer({ toolArgs: { ...defaultSettings.blur, radius: 3 } });
     });
-    expect(staged).not.toBe(false);
-    const before = state();
+    expect(staged).toBe(true);
+  },
+};
+const queueForAnotherPhoto = () => {
+  openDocument('two');
+  move('70');
+  expect(frames.pending()).toBe(1);
+};
 
-    late();
+/** A Reset click kept from a preview, then `replace` puts something else where that preview was. */
+function keptClickThen(replace: () => void) {
+  mount();
+  adjust('40');
+  const late = keptReset();
+  replace();
+  return { late, before: state() };
+}
 
-    expectUntouched(before);
+// The setups run as ordinary tests too: inside `it.fails` a broken one would pass for the defect.
+describe('Colors Reset: a click meant for a preview that is gone', () => {
+  for (const [what, replace] of Object.entries(REPLACEMENTS)) {
+    it(`control: sets up ${what}`, () => {
+      keptClickThen(replace);
+    });
+
+    it.fails(`(open defect) leaves ${what} alone`, () => {
+      const { late, before } = keptClickThen(replace);
+
+      late();
+
+      expectUntouched(before);
+    });
+  }
+
+  it('control: sets up slider input queued for another photo', () => {
+    keptClickThen(queueForAnotherPhoto);
   });
 
   it.fails('(open defect) does not drop the slider input queued for another photo', () => {
-    mount();
-    adjust('40');
-    const late = keptReset();
-    openDocument('two');
-    move('70');
-    expect(frames.pending()).toBe(1);
+    const { late } = keptClickThen(queueForAnotherPhoto);
 
     late();
     frames.run();
