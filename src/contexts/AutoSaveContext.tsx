@@ -94,6 +94,8 @@ class AutosaveNoLongerWantedError extends Error {
 }
 // Shown on the recovery prompt when retiring a replaced document's copy failed (PEWORK-1067).
 const RETIRE_FAILED_MESSAGE = 'Could not clear the recovery copy of the replaced document. Please try again.';
+// Said when Recover finds that the offered copy is no longer stored (PEWORK-2050).
+const COPY_GONE_NOTICE = 'The recovery copy is no longer stored, so nothing was recovered.';
 
 /** Whether two records describe the same stored copy, not merely the same document. */
 function sameAutosaveCopy(left: AutosaveMetadata, right: AutosaveMetadata): boolean {
@@ -337,6 +339,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
   // after recovery came back, is said again. Nothing about ownership or storage follows from it.
   const [dismissedNotice, setDismissedNotice] = useState<typeof slotNotice>(null);
   if (dismissedNotice !== null && dismissedNotice !== slotNotice) setDismissedNotice(null);
+  // PEWORK-2050: put away by the user, or by the next offer.
+  const [copyGone, setCopyGone] = useState(false);
+  if (copyGone && autosaveMetadata) setCopyGone(false);
   // A keyboard press takes focus to the control that replaces the one pressed. A pointer press does not, so that the
   // next Space still pans the picture instead of pressing the chip.
   const focusNoticeControl = useRef(false);
@@ -764,6 +769,9 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     setRecoveryHold,
     finishedImport,
     workspace,
+    // Only to run again when Recover found the copy gone: the offer and the hold may both be down already, and work
+    // whose save came up during that read is still waiting (PEWORK-2050).
+    copyGone,
   ]);
 
   /** True while a History navigation of the current document has moved the state but not yet had its pixels accepted. */
@@ -1062,6 +1070,8 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     // Another tab's newer checkpoint replaced the offered copy while the offer was open: it is shown instead, and nothing of
     // the offered copy is opened, replaced or deleted (PEWORK-95).
     let refreshedOffer: AutosaveMetadata | null = null;
+    // The read answered this very click and found no copy at all (PEWORK-2050).
+    let offeredIsGone = false;
     // A request that a newer replacement overtook, or that the provider's teardown ended, decodes nothing: the copy and its
     // offer stay as they were (PEWORK-95).
     let abandoned = false;
@@ -1087,9 +1097,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
     let importOutcome: ReturnType<typeof outcomeOf>;
     try {
       const record = await loadAutosave();
-      if (!record) copyUnopened = false;
       // Parked, overtaken or torn down while the copy was read: decode nothing.
-      if (!record || !isWanted()) return;
+      const wanted = isWanted();
+      if (!record) {
+        // A completed read found nothing (a failed one throws, and keeps the offer and its hold).
+        copyUnopened = false;
+        offeredIsGone = wanted;
+        return;
+      }
+      if (!wanted) return;
       // The question and the click were about the copy on offer, not about whatever the slot holds by now.
       if (!sameAutosaveCopy(record.metadata, offered)) {
         refreshedOffer = record.metadata;
@@ -1163,6 +1179,15 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
         // The newer copy was never in view, so nothing may write over it until the user has answered for it.
         holdUnseenCopy();
         setAutosaveMetadata(refreshedOffer);
+      } else if (offeredIsGone) {
+        // Nothing is stored for the hold to protect. The offer goes, and so does what this tab thought it had stored, so
+        // work held back meanwhile is written without waiting for another edit.
+        autosaveGenerationRef.current += 1;
+        storedVersionRef.current = null;
+        lastSavedVersionRef.current = null;
+        setAutosaveMetadata(null);
+        setRecoveryHold(false);
+        setCopyGone(true);
       } else if (copyUnopened && offerTakenDownRef.current && mayUseSlot(grant)) {
         // Not for a grant that has ended (the provider was torn down, or its effects were replayed under a new grant): the
         // slot is read again by whoever holds it now, which offers a found copy under the hold (see the start-up read).
@@ -1297,6 +1322,22 @@ export const AutoSaveProvider = ({ children }: PropsWithChildren) => {
             </button>
           </div>
         ))}
+      {copyGone && (
+        <div className="pointer-events-none fixed top-28 left-1/2 z-[39] has-[:focus-visible]:z-[1040] md:z-[1040] flex w-[min(24rem,calc(100vw-1.5rem))] -translate-x-1/2 items-start gap-2 rounded border border-gray-300 bg-white py-2 pl-3 pr-1 text-sm text-gray-800 shadow md:bottom-10 md:top-auto dark:border-gray-600 dark:bg-gray-800 dark:text-gray-100">
+          <span role="status" data-testid="autosave-copy-gone-notice" className="pointer-events-none">
+            {COPY_GONE_NOTICE}
+          </span>
+          <button
+            type="button"
+            aria-label="Dismiss recovery notice"
+            data-own-enter
+            onClick={() => setCopyGone(false)}
+            className="pointer-events-auto flex h-11 w-11 shrink-0 items-center justify-center rounded text-xl leading-none hover:bg-gray-100 md:h-8 md:w-8 dark:hover:bg-gray-700"
+          >
+            <span aria-hidden="true">×</span>
+          </button>
+        </div>
+      )}
       {autosaveMetadata && !askingDiscard && (
         <AutoSaveRecoveryBanner
           metadata={autosaveMetadata}
