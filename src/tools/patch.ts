@@ -30,7 +30,6 @@ export const patch =
         return [canvas];
 
       const image = ctx.getImageData(0, 0, size.width, size.height);
-      const sourceData = new Uint8ClampedArray(image.data);
       const feather = Math.max(0, Math.min(7, Math.round(diffusion))) / 7;
       const rect = {
         left: Math.round(sourceRect.x),
@@ -39,11 +38,35 @@ export const patch =
         bottom: Math.round(sourceRect.y) + Math.max(1, Math.round(sourceRect.height)) - 1,
       };
 
-      const donorAt = (x: number, y: number) => {
-        const point = clampPointToSize(
+      // The part of the rectangle on the raster: the only pixels the solver solves for and the only ones written.
+      const target = {
+        left: Math.max(0, rect.left),
+        top: Math.max(0, rect.top),
+        right: Math.min(size.width - 1, rect.right),
+        bottom: Math.min(size.height - 1, rect.bottom),
+      };
+      const donorPixel = (x: number, y: number) =>
+        clampPointToSize(
           { x: Math.round(donorPoint.x + (x - rect.left)), y: Math.round(donorPoint.y + (y - rect.top)) },
           size
         );
+      // Writing may sample the output buffer itself only if no written pixel is ever a donor. The rounding and
+      // clamping in donorPixel are monotone, so the donors of the two target corners bound every donor read
+      // while writing; the drag distance alone does not, because clamping can bring a far donor back. Anything
+      // unproven samples an untouched copy.
+      const donorMissesTarget = (): boolean => {
+        const geometry = [sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height, donorPoint.x, donorPoint.y];
+        if (!geometry.every(Number.isFinite) || !Number.isInteger(size.width) || !Number.isInteger(size.height))
+          return false;
+        if (target.left > target.right || target.top > target.bottom) return false;
+        const first = donorPixel(target.left, target.top);
+        const last = donorPixel(target.right, target.bottom);
+        return last.x < target.left || first.x > target.right || last.y < target.top || first.y > target.bottom;
+      };
+      const sourceData = donorMissesTarget() ? image.data : new Uint8ClampedArray(image.data);
+
+      const donorAt = (x: number, y: number) => {
+        const point = donorPixel(x, y);
         return readRgba(sourceData, point.x, point.y, size.width);
       };
       // Seamless (Poisson) cloning of the donor over the patch rectangle; the destination is read
@@ -51,12 +74,7 @@ export const patch =
       const correction = solvePoissonCorrection({
         width: size.width,
         height: size.height,
-        span: {
-          left: Math.max(0, rect.left),
-          top: Math.max(0, rect.top),
-          right: Math.min(size.width - 1, rect.right),
-          bottom: Math.min(size.height - 1, rect.bottom),
-        },
+        span: target,
         isInside: () => true,
         destination: sourceData,
         guidance: (x, y, out) => {
