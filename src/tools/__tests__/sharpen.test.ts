@@ -927,6 +927,27 @@ describe('sharpen stroke form', () => {
     expect({ amount, radius, threshold }).toEqual({ amount: 150, radius: 1.3, threshold: 0 });
   });
 
+  it('allocates three arrays of the region, the copy, the blur and the mask, and no fourth to blend into', () => {
+    stroke({ strength: 50 });
+    const image = vi.mocked(unsharpMask).mock.calls[0]![0];
+    const regionBytes = image.width * image.height * 4;
+    // The frame is larger than the region, so the canvas's own arrays are not counted.
+    expect(regionBytes).toBeLessThan(frame.width * frame.height * 4);
+
+    const lengths: number[] = [];
+    class Counted extends Uint8ClampedArray {
+      constructor(...args: ConstructorParameters<typeof Uint8ClampedArray>) {
+        super(...args);
+        lengths.push(this.length);
+      }
+    }
+    vi.stubGlobal('Uint8ClampedArray', Counted);
+    stroke({ strength: 50 });
+
+    // The region copy, the Gaussian's output and the unsharp mask's output. A blend clone is a fourth.
+    expect(lengths.filter((length) => length === regionBytes)).toHaveLength(3);
+  });
+
   it('is deterministic: two runs over the same source give identical bytes', () => {
     const first = stroke({});
     const second = stroke({});
