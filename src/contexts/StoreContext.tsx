@@ -290,6 +290,11 @@ export type StoreData = {
   publishRuntimePresentation: (layers: LayersRecord) => void;
   /** Internal adoption registration; the action is not part of public dispatch. */
   adoptLayerBitmaps: (bitmaps: readonly BitmapSource[], lease?: BitmapLease) => void;
+  /**
+   * Whether `candidate` is the operation THIS Store's authority issued and it is still the current, ready one. Only an observation: it
+   * gives no operation, permit or authority, so a hook can tell a command of this Store from a genuine one of another Store.
+   */
+  ownsReadyOperation: (candidate: unknown) => boolean;
   publishDurableNavigationPresentation: (attemptId?: number) => Promise<DurableNavigationPresentationOutcome>;
   /** Starts a unique replay attempt scoped to a document generation. */
   beginHistoryReplayPresentation: (documentId: string, documentRevision: number) => number;
@@ -377,6 +382,7 @@ type StoreUpdates = Partial<
     | 'promoteLayerPresentation'
     | 'publishRuntimePresentation'
     | 'adoptLayerBitmaps'
+    | 'ownsReadyOperation'
     | 'beginHistoryReplayPresentation'
     | 'finalizeHistoryReplayPresentation'
   >
@@ -827,6 +833,7 @@ const initialState: StoreData = {
   promoteLayerPresentation: () => undefined,
   publishRuntimePresentation: () => undefined,
   adoptLayerBitmaps: () => undefined,
+  ownsReadyOperation: () => false,
   publishDurableNavigationPresentation: async () => ({ status: 'legacy-fallback', reason: 'stale', cursor: -1 }),
   beginHistoryReplayPresentation: () => 0,
   isHistoryReplayPresentationCurrent: () => true,
@@ -3491,6 +3498,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     promoteLayerPresentation,
     publishRuntimePresentation,
     adoptLayerBitmaps,
+    ownsReadyOperation: authority.ownsReadyOperation,
     publishDurableNavigationPresentation: publishDurableNavigation,
     beginHistoryReplayPresentation,
     isHistoryReplayPresentationCurrent,
