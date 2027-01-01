@@ -15,6 +15,7 @@ import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-te
 import { retireCanvas } from './retire-canvas.ts';
 import { retireScratch } from './retire-scratch.ts';
 import { resizeBackingPeakBytes, type BackingSize } from './backing-resize.ts';
+import { sourceIdentity } from './paint-view.ts';
 import {
   CanvasFilterUnsupportedError,
   FilterArgumentUnrenderableError,
@@ -188,8 +189,10 @@ function bitmapMatchesShapeSource(bitmap: BitmapSource, source: object, args: Sh
   // Only ImageBitmap exposes close(); unlike canvases and image elements, its
   // pixels cannot change while retaining the same object identity.
   const immutableBitmap = typeof (bitmap as { close?: unknown }).close === 'function';
+  // The state's source object, whether this is the layer itself or the detached view a paint was shown of it.
+  const identity = sourceIdentity(source);
   const cached = immutableBitmap ? sourceOnlyShapeBitmapCache.get(bitmapKey) : undefined;
-  if (cached?.source === source) return cached.isSourceOnly;
+  if (cached?.source === identity) return cached.isSourceOnly;
 
   let sourceSurface: ReturnType<typeof createShapeSurface> = null;
   let compareSurface: ReturnType<typeof createShapeSurface> = null;
@@ -248,7 +251,7 @@ function bitmapMatchesShapeSource(bitmap: BitmapSource, source: object, args: Sh
     if (compareSurface) releaseRenderScratch(compareSurface.surface);
   }
 
-  if (immutableBitmap) sourceOnlyShapeBitmapCache.set(bitmapKey, { source, isSourceOnly });
+  if (immutableBitmap) sourceOnlyShapeBitmapCache.set(bitmapKey, { source: identity, isSourceOnly });
   return isSourceOnly;
 }
 

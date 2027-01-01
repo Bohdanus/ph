@@ -1138,6 +1138,14 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakSet of the errors failed database reopens threw, keyed by object identity; not session data, retains nothing once an error is dropped (PEWORK-1955)',
   ],
+  'src/contexts/paint-view.ts standsFor': [
+    'app-global',
+    'a WeakMap keyed by a detached source object; the state\u2019s source object it was detached from, so the renderer\u2019s cache of a bitmap holding exactly that source reads one entry for the layer and for the view a paint was shown; retains nothing once the source is dropped',
+  ],
+  'src/contexts/paint-view.ts detachedSources': [
+    'app-global',
+    'a WeakMap keyed by layer source object identity; the frozen detached form a paint callback is shown, so one source object has one detached source and the renderer\u2019s cache of a bitmap holding exactly that source still hits; retains nothing once the source is dropped',
+  ],
   'src/contexts/layer-renderer.ts paintShown': [
     'app-global',
     'a WeakMap keyed by canvas element identity; the identity of the paint the canvas shows, so a receipt never puts an older presentation over a later paint',
