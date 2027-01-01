@@ -11,20 +11,24 @@ Source of the numbers: each figure is labelled either "measured in the test" (th
 
 ## Typed-array allocations per pixel
 
-Measured in the test. Bytes are the sum of `byteLength` over every `Float32Array`, `Uint8Array` and `Int32Array`
-constructed during one `createColorReplacementPlan` call followed by one `applyColorReplacementPlan` call, divided by
+Measured in the test. Bytes are the sum of `byteLength` over every `Float64Array`, `Float32Array`, `Uint8Array` and
+`Int32Array` constructed during one `createColorReplacementPlan` call followed by one `applyColorReplacementPlan` call, divided by
 the pixel count (4,096).
 
-| Limits        | Smoothness       | Buffers requested (per pixel)                                                             | Bytes per pixel |
-| ------------- | ---------------- | ----------------------------------------------------------------------------------------- | --------------- |
-| contiguous    | 0                | `Float32Array` coverage (4) + `Uint8Array` eligibility (1) + `Int32Array` flood queue (4) | 9               |
-| discontinuous | 0                | `Float32Array` coverage (4) + `Uint8Array` eligibility (1)                                | 5               |
-| contiguous    | > 0 (25 in test) | as contiguous, plus the blur's second `Float32Array` (4)                                  | 13              |
-| discontinuous | > 0 (25 in test) | as discontinuous, plus the blur's second `Float32Array` (4)                               | 9               |
+| Limits        | Smoothness       | Buffers requested (per pixel)                                                                         | Bytes per pixel |
+| ------------- | ---------------- | ----------------------------------------------------------------------------------------------------- | --------------- |
+| contiguous    | 0                | `Float32Array` coverage (4) + `Uint8Array` eligibility (1) + `Int32Array` flood queue (4)             | 9               |
+| discontinuous | 0                | `Float32Array` coverage (4) + `Uint8Array` eligibility (1)                                            | 5               |
+| contiguous    | > 0 (25 in test) | as contiguous, plus the blur's ring (`Float32Array`, 13 rows) and one row of sums (`Float64Array`)    | 9.94            |
+| discontinuous | > 0 (25 in test) | as discontinuous, plus the blur's ring (`Float32Array`, 13 rows) and one row of sums (`Float64Array`) | 5.94            |
 
 From reading the code: the flood queue is allocated lazily, only when the contiguous seed loop finds a matching pixel
-under the brush. The blur buffer is allocated only when the smoothness radius is above 0. Smoothness 25 maps to a
-radius of 6 pixels (of a 12-pixel maximum). Applying the plan allocates no typed arrays.
+under the brush. The blur's ring and row of sums are allocated only when the smoothness radius is above 0. Smoothness 25
+maps to a radius of 6 pixels (of a 12-pixel maximum). The ring holds `min(height, 2 x radius + 1)` rows of the planned
+area's width (PEWORK-2140). The ring itself is never larger than the second full array it replaces; the sums are 8 bytes per pixel of one
+row. At the cap (4096 x 2048) and the widest radius that is 409,600 plus 32,768 bytes, where a second full
+`Float32Array` would be 33,554,432 bytes. An area no taller than the kernel gets a ring as large as that array and the row
+of sums on top of it. Applying the plan allocates no typed arrays.
 
 The test does not measure the `ImageData` buffer itself, because the test builds its own input before it starts
 recording.

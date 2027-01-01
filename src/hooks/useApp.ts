@@ -593,10 +593,16 @@ export const useApp = (): UseAppType => {
       currentState.activeSelectionId
     ) {
       appendSelectionClear({ getCurrentState, dispatch });
+      // A refused append must not leave a selection visible to a tool that ignores it (PEWORK-2160).
+      const cleared = getCurrentState();
+      if (cleared.documentId !== currentState.documentId || cleared.activeSelectionId || cleared.selections.length) {
+        return false;
+      }
     }
 
     dispatch({ type: 'SET_TOOL_NAME', payload: nextToolName });
-    return true;
+    // The Store can turn this write down too, after a step above admitted it: the answer is what the tool now is.
+    return getCurrentState().toolName === nextToolName;
   }
 
   return {

@@ -333,7 +333,7 @@ describe('system clipboard encoding selection under the shared ledger', () => {
   // PEMSG-7185: a bitmap whose close threw may still hold its backing store. Nothing is credited for it, no other encoding or
   // item is fetched in its place, and no other paste starts until its own cleanup is confirmed.
   describe('a rejected bitmap that cannot be closed', () => {
-    const stalled = /could not be released/;
+    const stalled = /unreleased memory holds the editor/;
 
     beforeEach(() => {
       vi.spyOn(console, 'error').mockImplementation(() => undefined);

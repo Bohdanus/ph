@@ -189,6 +189,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   endAutosave?.();
   endAutosave = undefined;
   cleanup();
@@ -375,9 +376,14 @@ describe('File > New beside the open photo', () => {
       throw new Error('no bitmap');
     });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     click('New');
     await answerNewDialog(7, 5);
     expect(await screen.findByText(/no bitmap/)).toBeInTheDocument();
+    // The custody went back with this one, so its memory warning is a passing message.
+    expect(screen.getByText(/could not be confirmed freed/)).toBeInTheDocument();
+    await act(async () => void (await vi.advanceTimersByTimeAsync(8_100)));
+    expect(screen.queryByText(/could not be confirmed freed/)).toBeNull();
 
     stuck.on = false;
     act(() => {

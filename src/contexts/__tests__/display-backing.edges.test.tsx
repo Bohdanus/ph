@@ -208,14 +208,16 @@ describe('the room a growth needs', () => {
     expect(none.every((write) => write.split('x').every((side) => Number(side) <= 9))).toBe(true);
   });
 
-  it('admits exactly that peak, and writes the width before the height', () => {
+  // The reservation still counts the backing a width-first write passed through; `resizeCanvas` now shrinks the height
+  // first (PEWORK-2164), so that backing is never there and the reservation is an upper bound.
+  it('admits the width-first peak it reserves for, and shrinks the height before growing the width', () => {
     const refs = mounted(3, 9);
     leaveFree(3 * (504 + 108));
     const writes = watchWrites(refs);
     applyDisplayBacking(refs, 9, 3, 1.5);
     expect(dims(refs)).toEqual(all(14, 5));
     expect(scales(refs)).toEqual(['1.5', '1.5', '1.5']);
-    expect(writes.filter((write) => write === '14x9')).toHaveLength(3);
+    expect(writes).toEqual(['3x5', '14x5', '3x5', '14x5', '3x5', '14x5']);
     expect(chargedDisplayBytes()).toBe(3 * 280);
     expect(free()).toBe(3 * (504 + 108) - 3 * 280);
   });

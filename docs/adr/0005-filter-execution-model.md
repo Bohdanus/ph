@@ -501,6 +501,9 @@ readback raised renderer RSS by 59 / 183 / 243 / 366 MiB at 4 / 12 / 16 / 24 MP,
 The `Uint16` pass-1 buffers save 183 MiB at 24 MP (8 bytes per pixel) and were 6 to 37 % faster
 for r = 10, with identical bytes. Worth taking in `gaussian.ts` when its owner next touches it.
 
+Since PEWORK-2126 the CPU Gaussian keeps only the pass-1 rows the vertical pass still reads, so it holds no full-height
+pass-1 buffer. The two CPU Gaussian rows above, and the timings measured with them, describe the earlier code.
+
 Whole-flow peak RSS of the browser, Ctrl+I steps and undo included: 1.2 to 1.3 GiB at 4 MP,
 2.3 to 2.6 GiB at 12 MP, 2.8 to 2.9 GiB at 16 MP (two runs).
 

@@ -560,3 +560,15 @@ export const toolProcessors: Record<PixelToolName, ToolProcessorDefinition> = {
     imageProcessor: unimplemented,
   },
 };
+
+const builtinImageProcessors = new WeakSet<object>(
+  Object.values(toolProcessors).map((definition) => definition.imageProcessor)
+);
+
+/**
+ * Whether this is a processor as this registry was built. Each of them returns a canvas made for that call, or the input it
+ * was given, so the caller owns an output that is not its input (a cache's canvas is marked: `keepForCache`). A processor
+ * from anywhere else may keep what it returns.
+ */
+export const isBuiltinImageProcessor = (imageProcessor: object | undefined): boolean =>
+  Boolean(imageProcessor && builtinImageProcessors.has(imageProcessor));
