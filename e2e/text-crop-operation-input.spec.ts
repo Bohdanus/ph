@@ -423,7 +423,7 @@ test.describe('a History command asked for during a drag', () => {
     await expect.poll(() => sizeOf(page)).toEqual(first);
   });
 
-  test('is refused until a Text drag is released, and the browser’s undo with it', async ({ page }) => {
+  test('is refused until a Text drag is released, where the key stays the text field’s own undo', async ({ page }) => {
     const { first, second } = await twoSteps(page);
     await clickToolButton(page, 'text');
     await drag(page, [150, 100], [420, 240]);
@@ -434,19 +434,31 @@ test.describe('a History command asked for during a drag', () => {
 
     expect(await undoDuringDrag(page, corner, [corner[0] + 40, corner[1] + 30])).toEqual(second);
 
-    // The press was a real resize of the draft, and neither History nor the browser's own undo ran under it.
+    // The press was a real resize of the draft. History did not run under it, but the browser's own undo of the typing
+    // did, although the press on a handle had taken the focus off the draft. Kept so on purpose (9e26e1a8d).
     const after = await draftShape(page);
     expect(after?.box).not.toEqual(before?.box);
-    expect(after?.text).toBe('Wave');
+    expect(after?.text).toBe(placeholder);
 
-    // With the drag over, the browser's undo in the draft is free again. The press on a handle took the focus from it.
+    // With the drag over, the field's redo gives the typing back, and Commit stores what is shown.
     await draftOf(page).focus();
-    await page.keyboard.press('ControlOrMeta+z');
-    await expect.poll(async () => (await draftShape(page))?.text).toBe(placeholder);
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect.poll(async () => (await draftShape(page))?.text).toBe('Wave');
     expect(await sizeOf(page)).toEqual(second);
-
+    const accepted = await draftShape(page);
+    const rows = await historyRows(page).count();
+    await button(page, 'Commit').click();
+    await expect(draftOf(page)).toBeHidden();
+    await expect(historyRows(page)).toHaveCount(rows + 1);
+    await page.mouse.click(accepted!.box!.x + 40, accepted!.box!.y + 40);
+    await expect(draftOf(page)).toBeVisible();
+    expect(await draftShape(page)).toEqual(accepted);
     await button(page, 'Cancel').click();
     await expect(draftOf(page)).toBeHidden();
+
+    // History has its keys again: back past the text, then past the step before the drag.
+    await page.keyboard.press('ControlOrMeta+z');
+    await expect(historyRows(page).nth(rows - 1)).toHaveAttribute('aria-current', 'step');
     await page.keyboard.press('ControlOrMeta+z');
     await expect.poll(() => sizeOf(page)).toEqual(first);
   });
