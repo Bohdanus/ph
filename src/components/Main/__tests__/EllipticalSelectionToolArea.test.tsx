@@ -352,6 +352,39 @@ describe('EllipticalSelectionToolArea', () => {
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
+  it.each([
+    [0, false],
+    [1, true],
+  ])('releases a repositioned draft at x=%i with positive area=%s', (endX, commits) => {
+    const previous = { ...coveringSelection(), pos: { x: 150, y: 90, width: 10, height: 10 } };
+    previous.points = [
+      [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 10, y: 10 },
+        { x: 0, y: 10 },
+      ],
+    ];
+    storeState.selections = [previous];
+    storeState.activeSelectionId = previous.id;
+    storeState.documentFrame = { x: 30, y: 40, width: 200, height: 120 };
+    const toolArea = renderArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 40 });
+    setTemporaryHandActive(true);
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: endX, clientY: 40 });
+    expect(selectionEdits()).toHaveLength(commits ? 1 : 0);
+    expect(storeState.selections).toEqual([previous]);
+    expect(isDocumentGestureOpen()).toBe(false);
+    if (commits) {
+      const points = getSelectionAbsolutePoints(singleSelectionEdit().payload.updates.selections.at(-1)!);
+      expect(Math.min(...points.map((p) => p.x))).toBeCloseTo(30);
+      expect(Math.max(...points.map((p) => p.x))).toBeCloseTo(31);
+    } else {
+      expect(dispatchMock).toHaveBeenCalledWith({ type: 'CANCEL_SELECTION_DRAFT' });
+    }
+  });
+
   it('cancels an unfinished create draft and releases ownership when the area unmounts', () => {
     const { container, unmount } = render(
       <EllipticalSelectionToolArea className="test-elliptical-selection-area" overlayCtxRef={{ current: null }} />
