@@ -257,7 +257,9 @@ describe('memory an earlier import left unconfirmed (PEMSG-7462)', () => {
     await expect(refused).resolves.toBeNull();
     expect(loadDocumentFile).not.toHaveBeenCalled();
     expect(
-      await screen.findByText(/could not be confirmed freed\. Save your work and reload the page/)
+      await screen.findByText(
+        /could not be confirmed freed, so saving and opening may be blocked\. If you have to reload the page, unsaved changes may be lost/
+      )
     ).toBeInTheDocument();
     // The refusal kept nothing: another command is served as soon as the question says yes.
     gate.held = false;

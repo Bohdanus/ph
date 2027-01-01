@@ -45,6 +45,7 @@ import {
   issuedLayerNames,
   deriveLayerNameAndOrder,
   getSortedLayersArray,
+  getLiveLayer,
   insertLayerRecordAfter,
 } from './layer-utils.ts';
 import { grownFrameAfter, rasterFrameOf, type RasterFrame } from './raster-frame.ts';
@@ -2400,8 +2401,16 @@ export const useLayers = () => {
     // Nor while a file is being opened: the Store drops the choice then, and `true` would let a caller act on it (PEWORK-1656).
     if (refuseWhileOperationHeld() || refuseWhilePageOperationHeld() || refuseWhileForegroundHeld() || refusesEdits())
       return false;
-    dispatch({ type: 'SET_ACTIVE_LAYER', payload: id ?? null });
-    return true;
+    // A caller rendered before its layer was removed or its document replaced is refused here (PEWORK-2154). A later edit of
+    // the same document does not make it stale, and a pointer gesture may choose layers of its own.
+    const target = id ?? null;
+    const current = getCurrentState();
+    if (!isStoreMounted() || isWorkspaceShell() || current.documentId !== documentId) return false;
+    if (target !== null && !getLiveLayer(current, documentId, target)) return false;
+    dispatch({ type: 'SET_ACTIVE_LAYER', payload: target });
+    // The Store decides; its answer is read rather than assumed.
+    const accepted = getCurrentState();
+    return accepted.documentId === documentId && accepted.activeLayerId === target;
   };
 
   const toggleVisibility = (id: LayerId) => {

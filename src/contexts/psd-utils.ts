@@ -320,18 +320,22 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       const declaredPixels = Math.max(1, width) * Math.max(1, height);
       pixels += declaredPixels;
       if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
-      const image = getLayerImageData(withInflatedChannels(source, width, height));
-      if (image) {
-        validateSize(image);
+      const decoded = getLayerImageData(withInflatedChannels(source, width, height));
+      let image: RgbaImageData | undefined;
+      if (decoded) {
+        const { width: decodedWidth, height: decodedHeight } = decoded;
+        validateSize({ width: decodedWidth, height: decodedHeight });
         // Keep the declared charge even if the decoder returns a smaller raster.
         // Charge any growth before creating the application canvas.
-        pixels += Math.max(0, image.width * image.height - declaredPixels);
+        pixels += Math.max(0, decodedWidth * decodedHeight - declaredPixels);
         if (pixels > MAX_PSD_PIXELS) throw new Error('PSD exceeds the 64 megapixel total raster budget');
-        assertDecodedRgba(image, `layer "${name}"`);
+        const sample = { width: decodedWidth, height: decodedHeight, data: decoded.data };
+        assertDecodedRgba(sample, `layer "${name}"`);
+        image = sample as RgbaImageData;
       }
       const { canvas, ctx } = canvas2d(image ? image.width : 1, image ? image.height : 1, owned);
       if (image) {
-        putRgbaPixels(ctx, image as RgbaImageData);
+        putRgbaPixels(ctx, image);
       } else {
         warn('No raster preview; kept as a transparent 1x1 layer.');
       }
@@ -392,11 +396,13 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
     // ag-psd's reader/writer preserve PSD record order: bottom layer first.
     visit(psd.children ?? []);
     if (!Object.keys(layers).length) {
-      const image = getCompositeImageData(psd);
-      if (image) {
-        if (image.width !== size.width || image.height !== size.height) {
+      const decoded = getCompositeImageData(psd);
+      if (decoded) {
+        const { width, height } = decoded;
+        if (width !== size.width || height !== size.height) {
           throw new Error('Invalid decoded PSD pixels: composite geometry differs from the document');
         }
+        const image = { width, height, data: decoded.data };
         assertDecodedRgba(image, 'composite');
         const { canvas, ctx } = canvas2d(size.width, size.height, owned);
         putRgbaPixels(ctx, image as RgbaImageData);

@@ -70,6 +70,7 @@ export const BurnToolArea = ({ className }: BurnToolAreaProps) => {
       documentRevision,
       branchRevision,
       historyIndex,
+      previewLayers,
     },
   ] = useStore();
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
@@ -128,6 +129,7 @@ export const BurnToolArea = ({ className }: BurnToolAreaProps) => {
               id: activeLayerId,
               toolArgs: strokeArgs(points),
             }),
+          readPreview: () => previewLayers.current[activeLayerId],
           dropPreview: () => cancelLayerPreview(activeLayerId),
         });
         previewLayerIdRef.current = null;

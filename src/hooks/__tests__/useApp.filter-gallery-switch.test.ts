@@ -65,6 +65,10 @@ beforeEach(() => {
     b: { toolArgs: { toolName: 'levels' } },
   };
   harness.state = createStoreState('filter');
+  // A tool switch answers with the tool the Store then holds.
+  harness.dispatch.mockImplementation((action: { type: string; payload: unknown }) => {
+    if (action.type === 'SET_TOOL_NAME') harness.state.toolName = action.payload;
+  });
   lastSavedSettings.filter = { toolName: 'filter', stack };
 });
 

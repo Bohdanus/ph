@@ -54,7 +54,7 @@ const storeStateMock = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
-  useStore: () => [storeStateMock, dispatchMock],
+  useStore: () => [{ ...storeStateMock, getCurrentState: () => storeStateMock }, dispatchMock],
 }));
 
 vi.mock('../../../contexts/useLayer.ts', () => ({
