@@ -170,14 +170,14 @@ const PER_KIND = Number(process.env.COPY_SWEEP_SEEDS ?? 60);
 /** Bytes a pixel of every kind the copy allocates, as the admission's table gives them. */
 const BYTES_PER_PIXEL: Record<Kind, number[]> = {
   rect: [4],
-  'rect-feathered': [28],
+  'rect-feathered': [26],
   'wand-polygon': [4],
-  'wand-polygon-feathered': [28],
+  'wand-polygon-feathered': [26],
   lasso: [18],
-  'lasso-feathered': [28],
+  'lasso-feathered': [26],
   'multi-lasso': [4],
   raster: [10],
-  'raster-feathered': [20],
+  'raster-feathered': [18],
 };
 /** What the admission of a plain Copy asks the ledger to hold at once. */
 function asked(selection: Selection, size: { width: number; height: number }): number {

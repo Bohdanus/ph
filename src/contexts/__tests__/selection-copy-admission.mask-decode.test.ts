@@ -141,7 +141,7 @@ describe('the copy figure of a packed raster mask', () => {
 
   it.each([
     ['not feathered', undefined, 31, 10],
-    ['feathered', 2, 32, 20],
+    ['feathered', 2, 32, 18],
   ] as const)('%s: beside its pixels it asks for what the decode makes', (_label, feather, salt, bytesPerPixel) => {
     const selection = rasterSelection(feather, salt);
     const size = selectionCopySize(selection, DOC)!;

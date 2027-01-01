@@ -79,8 +79,8 @@ const copyPixels = async (source: unknown) => {
 /** Where the selection kinds sit: what each holds at once for every pixel of its snapshot, as the stated rules give it. */
 type Kind = 'r2' | 'r3' | 'r52' | 'rclip' | 'rf' | 'lasso' | 'wand' | 'raster';
 const KINDS: readonly Kind[] = ['r2', 'r3', 'r52', 'rclip', 'rf', 'lasso', 'wand', 'raster'];
-/** A rectangle holds the snapshot; a feathered one adds its readback, coverage, result and four planes: 28 with its canvas. */
-const PER_PIXEL: Record<Kind, number> = { r2: 4, r3: 4, r52: 4, rclip: 4, rf: 28, lasso: 18, wand: 4, raster: 10 };
+/** A rectangle holds the snapshot; a feathered one adds its readback, coverage, result and two distance planes: 26 with its canvas. */
+const PER_PIXEL: Record<Kind, number> = { r2: 4, r3: 4, r52: 4, rclip: 4, rf: 26, lasso: 18, wand: 4, raster: 10 };
 const RASTER_MASK = { width: 5, height: 5 };
 /** A mask's decode, held three times over. */
 const DECODE: Partial<Record<Kind, number>> = { raster: 3 * Math.ceil((RASTER_MASK.width * RASTER_MASK.height) / 8) };

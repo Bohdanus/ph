@@ -361,15 +361,15 @@ describe('ordinary Copy', () => {
   it('asks for the masks of a feathered rectangle, not for its pixels alone', () => {
     const harness = setup();
     selectInA(harness, 1);
-    // The halo makes the snapshot 3x3: 36 bytes of pixels, 252 with the readback, coverage, drawn contour and planes.
-    const ledger = installLedger(3 * 3 * 28 - 1);
+    // The halo makes the snapshot 3x3: 36 bytes of pixels, 234 with the readback, coverage, drawn contour and planes.
+    const ledger = installLedger(3 * 3 * 26 - 1);
     const made = watchCanvases();
 
     expect(copy(harness)).toBe(false);
     expect(made).toEqual([]);
 
     setExportMemoryPolicy(null);
-    installLedger(3 * 3 * 28);
+    installLedger(3 * 3 * 26);
     expect(copy(harness)).toBe(true);
     expect(used(ledger)).toEqual({ live: 0, pending: 0 });
   });
