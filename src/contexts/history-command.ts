@@ -44,6 +44,8 @@ export type HistoryCommandPorts = Readonly<{
   flushText: () => boolean | Promise<boolean>;
   /** H4: the plan, made from the accepted state as it is now, for the target this command was asked for; null when there is none. */
   plan: () => HistoryPlan | null;
+  /** Whether the accepted state is still the one the plan was made against: asked before every native start of the paint, beside the page. */
+  stillPlanned: (plan: HistoryPlan) => boolean;
   /** H5: the Store's publication. */
   publish: (plan: HistoryPlan, operation: EditorOperation, paint: HistoryPaint['paint']) => Promise<HistoryPlanOutcome>;
   /** The canvas half: which canvas, at what ratio, and what the page admits of the paint's own native backing. */
@@ -153,7 +155,10 @@ export function createHistoryCommands(ports: HistoryCommandPorts): HistoryComman
         const plan = ports.plan();
         if (!plan) return finish('stale');
         // H5: one publication attempt, whatever it answers.
-        const host = createHistoryPaint({ ...ports.paint, holdsTarget: () => operation.admits() });
+        const host = createHistoryPaint({
+          ...ports.paint,
+          holdsTarget: () => operation.admits() && ports.stillPlanned(plan),
+        });
         const keepForRecovery = () => {
           keptForRecovery = true;
           recovery = { host, operation };
@@ -206,7 +211,8 @@ export function createHistoryCommands(ports: HistoryCommandPorts): HistoryComman
     recover() {
       if (!recovery) return null;
       const { host, operation } = recovery;
-      const paint = host.retry();
+      // A recovery exists only after a putting back that was kept, which is the one state `retry` acts in.
+      const paint = host.retry() ?? ({ state: 'kept' } as const);
       if (paint.state === 'kept') return paint;
       recovery = null;
       if (paint.state === 'left') afterwards('mark the accepted state to be drawn again', ports.requestRedraw);

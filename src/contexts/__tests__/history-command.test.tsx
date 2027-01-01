@@ -210,7 +210,12 @@ function harness(overrides: Partial<HistoryCommandPorts> = {}, canvas?: HTMLCanv
     afterPublished: vi.fn(),
     plan: vi.fn((): HistoryPlan => {
       const state = mounted.store();
-      return { base: state, request: { kind: 'jump', historyId: state.history[0].id } };
+      // The five things the plan was made against, copied: the state object itself is live and would follow a later write.
+      const { documentId, documentRevision, branchRevision, historyIndex, history } = state;
+      return {
+        base: { documentId, documentRevision, branchRevision, historyIndex, history },
+        request: { kind: 'jump', historyId: state.history[0].id },
+      };
     }),
     showWaiting: vi.fn(() => vi.fn()),
   };
@@ -219,6 +224,15 @@ function harness(overrides: Partial<HistoryCommandPorts> = {}, canvas?: HTMLCanv
     owesMemory: () => pageView().hasUnsettledMemory(),
     flushText: calls.flush,
     plan: calls.plan,
+    stillPlanned: (plan) => {
+      const now = mounted.store();
+      return (
+        now.documentId === plan.base.documentId &&
+        now.documentRevision === plan.base.documentRevision &&
+        now.branchRevision === plan.base.branchRevision &&
+        now.historyIndex === plan.base.historyIndex
+      );
+    },
     publish: (plan, operation, paint) => mounted.rendered().publishHistoryPlan(plan, operation, paint),
     paint: { canvas: () => visible, devicePixelRatio: () => 1 },
     showWaiting: calls.showWaiting,
@@ -734,5 +748,53 @@ describe('a port that throws does not leave the page or the command stuck', () =
     expect(h.commands.recovering()).toBe(false);
     expect(h.calls.retryDisplayBacking).toHaveBeenCalledTimes(1);
     debt?.settle();
+  });
+});
+
+describe('a paint that has nowhere to go, or nothing left to go for, is refused and changes nothing', () => {
+  it('refuses with "paint" when there is no canvas, leaves the accepted state, history and leases as they were, and a fresh command on a canvas succeeds', async () => {
+    const target = document.createElement('canvas');
+    target.width = cropped.width;
+    target.height = cropped.height;
+    const surface: { canvas: HTMLCanvasElement | null } = { canvas: null };
+    const h = harness({ paint: { canvas: () => surface.canvas, devicePixelRatio: () => 1 } });
+    const before = h.mounted.store();
+    const composite = vi.mocked(durableCompositor.composeDurableDocument);
+
+    const first = await h.press();
+
+    expect(first).toMatchObject({ status: 'refused', reason: 'paint', paint: { state: 'nothing-painted' } });
+    expect(h.mounted.store(), 'the timeline did not move').toBe(before);
+    expect(h.mounted.store().historyIndex).toBe(before.historyIndex);
+    expect(h.calls.notify).toHaveBeenCalledWith('paint');
+    expect(h.calls.afterPublished).not.toHaveBeenCalled();
+    expect(pageView().operationHeld()).toBe(false);
+    const composed = composite.mock.calls.length;
+
+    // The next command is a fresh intent; the surface is there now.
+    surface.canvas = target;
+    const second = await h.press();
+    expect(second).toMatchObject({ status: 'published' });
+    expect(h.mounted.store().historyIndex).toBe(0);
+    expect(composite.mock.calls.length, 'and it composed again, once').toBe(composed + 1);
+    h.mounted.unmount();
+  });
+
+  it('writes nothing to a canvas when the accepted state is no longer the one the plan was made against, and asks with that plan', async () => {
+    const stillPlanned = vi.fn((_plan: HistoryPlan) => false);
+    const h = harness({ stillPlanned });
+    const untouched = [h.visible.width, h.visible.height];
+    const before = h.mounted.store();
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'paint', paint: { state: 'nothing-painted' } });
+    expect(stillPlanned).toHaveBeenCalled();
+    const asked = stillPlanned.mock.calls[0]![0];
+    expect(asked).toBe(h.calls.plan.mock.results[0]!.value);
+    expect([h.visible.width, h.visible.height], 'the canvas was never written').toEqual(untouched);
+    expect(h.mounted.store()).toBe(before);
+    expect(pageView().operationHeld()).toBe(false);
+    h.mounted.unmount();
   });
 });
