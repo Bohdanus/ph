@@ -404,7 +404,10 @@ describe('a plan with a durable presentation', () => {
       operationSetRevision: mounted.store().durableDocument?.durableRevision,
     });
     expect(paint).toHaveBeenCalledTimes(1);
-    expect(paint.mock.calls[0]?.[0], 'drawn with the layers the Store published').toBe(mounted.store().layers);
+    expect(paint.mock.calls[0]?.[0], 'drawn with the layers the Store published, as a detached view of them').toEqual(
+      mounted.store().layers
+    );
+    expect(paint.mock.calls[0]?.[0]).not.toBe(mounted.store().layers);
     expect(paint.mock.calls[0]?.[1], 'and the frame it published').toEqual(mounted.store().documentFrame);
     expect(made.releaseDetached, 'the composed bitmaps went to the scope, not back').not.toHaveBeenCalled();
     expect(made.releaseComposite).toHaveBeenCalledTimes(1);
@@ -1316,6 +1319,58 @@ describe('the durable conversion of a plan', () => {
 });
 
 describe('the drawing is the host’s code: what it does is judged again before anything is transferred', () => {
+  it('is shown a detached, frozen view of the layers: its writes are refused and the layers the Store installs are untouched', async () => {
+    const made = composed();
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    let shown: LayersRecord | undefined;
+    const results: string[] = [];
+    const paint = vi.fn((layers: LayersRecord) => {
+      shown = layers;
+      const drawn = layers[layerId]!;
+      for (const write of [
+        () => {
+          drawn.pos.x = 999;
+        },
+        () => {
+          drawn.opacity = 0;
+        },
+        () => {
+          layers[layerId] = undefined as never;
+        },
+      ]) {
+        try {
+          write();
+          results.push('written');
+        } catch {
+          results.push('refused');
+        }
+      }
+      return true;
+    });
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation, paint);
+
+    expect(outcome).toEqual({ status: 'published', presentation: 'durable' });
+    expect(results, 'the drawing could not write to a position, a property or the record').toEqual([
+      'refused',
+      'refused',
+      'refused',
+    ]);
+    const installed = mounted.store().layers;
+    expect(shown).not.toBe(installed);
+    expect(Object.isFrozen(shown)).toBe(true);
+    expect(shown).toEqual(installed);
+    expect(installed[layerId]!.opacity).not.toBe(0);
+    expect(installed[layerId]!.pos.x).not.toBe(999);
+    expect(shown![layerId]!.tmpCanvas, 'the raster is the state\u2019s own, borrowed').toBe(
+      installed[layerId]!.tmpCanvas
+    );
+    operation.release();
+    mounted.unmount();
+  });
+
   it('refuses when it left memory owing: nothing is installed or transferred, the bitmaps go back, and it has drawn (the host restores)', async () => {
     const made = composed();
     vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
