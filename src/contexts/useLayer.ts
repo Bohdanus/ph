@@ -175,6 +175,9 @@ type LayerDrawResult = 'rendered' | 'deferred' | 'failed';
  * and nothing is dispatched. It is not a general permission: the Text flush alone takes one, and only down to the two leaves that write.
  */
 export type OwnedSubmit = EditorOperation;
+
+/** Whether the Store accepted the exact action a writer dispatched, recorded even when the dispatch threw (PEMSG-11350). */
+type WriteReceipt = { accepted: boolean };
 type SmallCapsDraftPreviewResult = LayerDrawResult | 'unavailable' | 'overlay-deferred';
 type SmallCapsEditLayerMode = 'preserve' | 'show-committed' | 'hide-committed';
 
@@ -601,6 +604,15 @@ export const useLayers = () => {
     clearCanvasBackingStore(overlayCtx);
   }
 
+  /** A fault of what runs after a write the Store accepted cannot undo the write: it is said, never raised (PEMSG-11350). */
+  const reportAfterAccept = (what: string, error: unknown) => {
+    try {
+      console.error(`${what} failed after the Store accepted the write`, error);
+    } catch {
+      // A diagnostic sink that fails cannot be reported to anything, and must not undo an accepted write.
+    }
+  };
+
   // Dispatch can publish the edit and then throw during retirement. In that
   // case the history entry already owns the raster and it must remain live.
   const isPublishedImage = (
@@ -630,7 +642,8 @@ export const useLayers = () => {
       result?: ResultReceipt;
     },
     currentLayers: LayersRecord = layers,
-    owned?: OwnedSubmit
+    owned?: OwnedSubmit,
+    receipt?: WriteReceipt
   ): boolean => {
     const entry = createHistoryItem(historyItem);
     if (newDocument) {
@@ -667,7 +680,13 @@ export const useLayers = () => {
     };
     // A command's own write spends its permit on this exact object, once, right before it is dispatched; no permit, no dispatch.
     if (owned && !submitOwnWrite(owned, action)) return false;
-    dispatch(action);
+    try {
+      dispatch(action);
+    } finally {
+      // Recorded even when the dispatch threw: the Store's receipt for this exact action tells the caller whether a fault came
+      // before the write or after it.
+      if (receipt) receipt.accepted = wasDocumentEditAccepted(action);
+    }
     if (!wasDocumentEditAccepted(action)) return false;
     requestPresentation(layer);
     return true;
@@ -1093,7 +1112,11 @@ export const useLayers = () => {
    * file is opened or a command that is not `owned` holds the page; refused after the build, the layer is private staging that is
    * given back and the overlay and the draft stay as they were.
    */
-  const createLayerFromTool = (sourceArgs: Optional<FullArgs, 'pos'>, owned?: OwnedSubmit) => {
+  const createLayerFromTool = (
+    sourceArgs: Optional<FullArgs, 'pos'>,
+    owned?: OwnedSubmit,
+    receipt: WriteReceipt = { accepted: false }
+  ) => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
@@ -1113,22 +1136,33 @@ export const useLayers = () => {
     const currentLayers = current.layers;
     const { newLayer, source } = buildLayerFromTool(sourceArgs, dpr, currentLayers);
 
-    // `_addLayer` publishes the layer and requests its presentation cache.
-    const accepted = _addLayer(
-      newLayer,
-      {
-        layerId: newLayer.id,
-        layerName: newLayer.name,
-        actionName: NEW_LAYER_ACTION,
-        layerSource: source,
-      },
-      undefined,
-      currentLayers,
-      owned
-    );
-    if (!accepted) {
-      // The layer was never published: its raster is this call's own.
+    // Until the Store accepts the layer its raster is this call's own, whether the write was refused or threw. Once accepted the
+    // History owns it, and a fault that comes after (PEWORK-1879) must leave it live.
+    const retirePrivateRaster = () => {
       if (newLayer.tmpCanvas && 'width' in newLayer.tmpCanvas) retireCanvas(newLayer.tmpCanvas);
+    };
+    let accepted: boolean;
+    try {
+      // `_addLayer` publishes the layer and requests its presentation cache.
+      accepted = _addLayer(
+        newLayer,
+        {
+          layerId: newLayer.id,
+          layerName: newLayer.name,
+          actionName: NEW_LAYER_ACTION,
+          layerSource: source,
+        },
+        undefined,
+        currentLayers,
+        owned,
+        receipt
+      );
+    } catch (error) {
+      if (!receipt.accepted) retirePrivateRaster();
+      throw error;
+    }
+    if (!accepted) {
+      retirePrivateRaster();
       return null;
     }
 
@@ -1177,7 +1211,12 @@ export const useLayers = () => {
   };
 
   /** Replaces a layer's tool source and answers it only when the Store accepted it; refused, the preview and the layer stay as they were. */
-  const replaceLayerSource = (id: LayerId, source: EditableToolLayerSource, owned?: OwnedSubmit): Layer | null => {
+  const replaceLayerSource = (
+    id: LayerId,
+    source: EditableToolLayerSource,
+    owned?: OwnedSubmit,
+    receipt?: WriteReceipt
+  ): Layer | null => {
     const current = getCurrentState();
     if (
       !isStoreMounted() ||
@@ -1240,10 +1279,23 @@ export const useLayers = () => {
       return null;
     };
     if (owned && !submitOwnWrite(owned, action)) return refuse();
-    dispatch(action);
-    if (!wasDocumentEditAccepted(action)) return refuse();
-    // The preview that this replacement consumed goes only now that it is accepted.
+    let thrown: { error: unknown } | undefined;
+    try {
+      dispatch(action);
+    } catch (error) {
+      thrown = { error };
+    }
+    const accepted = wasDocumentEditAccepted(action);
+    if (receipt) receipt.accepted = accepted;
+    if (!accepted) {
+      refuse();
+      if (thrown) throw thrown.error;
+      return null;
+    }
+    // The preview that this replacement consumed goes only now that it is accepted, and also when something after the Store's
+    // acceptance threw: left behind, a later flush would write it a second time.
     delete previewLayersRef.current[id];
+    if (thrown) throw thrown.error;
     return nextLayer;
   };
 
@@ -1632,6 +1684,32 @@ export const useLayers = () => {
    * change to the layer whose pixels were published. So a scoped call leaves every preview and
    * every dirty cache it does not own exactly where it found them.
    */
+  /**
+   * A Text draft's write, judged by the Store's receipt for the exact action it dispatched and not by whether the write returned
+   * (PEMSG-11350). A fault before the receipt is the caller's error: nothing was written, the draft stays and the writer gave back
+   * its raster. A fault after it (a listener, the presentation request, the overlay) is said and the write stands: answering
+   * 'stood' lets the flush spend the draft once, so the next flush cannot write it a second time.
+   */
+  const writeTextDraft = (write: (receipt: WriteReceipt) => Layer | null): Layer | 'stood' | null => {
+    const receipt: WriteReceipt = { accepted: false };
+    try {
+      return write(receipt);
+    } catch (error) {
+      if (!receipt.accepted) throw error;
+      reportAfterAccept('The Text write', error);
+      return 'stood';
+    }
+  };
+
+  /** The overlay of an accepted draft: a fault here cannot undo the write, and must not keep the flush from finishing. */
+  const clearOverlayAfterAccept = () => {
+    try {
+      clearOverlay();
+    } catch (error) {
+      reportAfterAccept('Clearing the overlay', error);
+    }
+  };
+
   const commitDirtyTool = (
     deferDispatch = false,
     ownedLayerId?: LayerId,
@@ -1686,14 +1764,17 @@ export const useLayers = () => {
 
         const replacementArgs = { ...args, text: '', rect: originalRect, placeholderUntouched: false };
         delete replacementArgs.editingLayerId;
-        const replaced = replaceLayerSource(
-          activeLayer.id,
-          {
-            kind: 'tool',
-            args: replacementArgs,
-            pos: { ...originalPos },
-          },
-          owned
+        const replaced = writeTextDraft((receipt) =>
+          replaceLayerSource(
+            activeLayer.id,
+            {
+              kind: 'tool',
+              args: replacementArgs,
+              pos: { ...originalPos },
+            },
+            owned,
+            receipt
+          )
         );
         if (!replaced) return null;
 
@@ -1702,8 +1783,8 @@ export const useLayers = () => {
         const cleared = clearTextDraftArgs(persistedArgs);
         if (setToolArgs) setToolArgs(cleared);
         else setFallbackToolArgs(cleared);
-        clearOverlay();
-        return { ...baseLayers, [activeLayer.id]: replaced };
+        clearOverlayAfterAccept();
+        return replaced === 'stood' ? getCurrentState().layers : { ...baseLayers, [activeLayer.id]: replaced };
       }
 
       // An emptied new draft has no source to replace. Close it on implicit commit rather than
@@ -1780,7 +1861,7 @@ export const useLayers = () => {
             },
             pos,
           };
-          const replaced = replaceLayerSource(activeLayer.id, source, owned);
+          const replaced = writeTextDraft((receipt) => replaceLayerSource(activeLayer.id, source, owned, receipt));
           if (!replaced) return null;
 
           const { editingLayerId, ...persistedArgs } = args;
@@ -1788,21 +1869,28 @@ export const useLayers = () => {
           const cleared = clearTextDraftArgs(persistedArgs);
           if (setToolArgs) setToolArgs(cleared);
           else setFallbackToolArgs(cleared);
-          clearOverlay();
-          return { ...baseLayers, [activeLayer.id]: replaced };
+          clearOverlayAfterAccept();
+          return replaced === 'stood' ? getCurrentState().layers : { ...baseLayers, [activeLayer.id]: replaced };
         }
       }
       if (requestedLayerId) return null;
 
       const { editingLayerId, ...persistedArgs } = args;
       void editingLayerId;
-      const layer = createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } }, owned);
+      const layer = writeTextDraft((receipt) =>
+        createLayerFromTool({ args: { ...persistedArgs, placeholderUntouched: false } }, owned, receipt)
+      );
       if (!layer) return null;
       const cleared = clearTextDraftArgs(persistedArgs);
       if (setToolArgs) {
         setToolArgs(cleared);
       } else {
         setFallbackToolArgs(cleared);
+      }
+      // The writer clears the overlay itself once it answers a layer; after a fault it did not get that far.
+      if (layer === 'stood') {
+        clearOverlayAfterAccept();
+        return getCurrentState().layers;
       }
       return { ...baseLayers, [layer.id]: layer };
     }

@@ -34,6 +34,49 @@ vi.mock('../editor-authority.ts', async (importOriginal) => {
   };
 });
 
+// Faults a test arms: the Store's dispatch throwing before it accepted the write, or after it did, and the presentation request that
+// follows an accepted layer. Transparent unless armed.
+const retired = vi.hoisted(() => ({ canvases: [] as object[] }));
+vi.mock('../retire-canvas.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../retire-canvas.ts')>();
+  return {
+    ...actual,
+    retireCanvas: (canvas: { width: number; height: number }) => {
+      retired.canvases.push(canvas);
+      actual.retireCanvas(canvas);
+    },
+  };
+});
+const faults = vi.hoisted(() => ({
+  beforeDispatch: null as null | (() => void),
+  afterDispatch: null as null | (() => void),
+  presentation: null as null | (() => void),
+}));
+vi.mock('../StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
+  return {
+    ...actual,
+    useStore: () => {
+      const [store, dispatch] = actual.useStore();
+      const seen = new Proxy(store, {
+        get: (target, key, receiver) =>
+          key === 'promoteLayerPresentation'
+            ? (...args: Parameters<typeof store.promoteLayerPresentation>) => {
+                faults.presentation?.();
+                return store.promoteLayerPresentation(...args);
+              }
+            : Reflect.get(target, key, receiver),
+      });
+      const thrown: typeof dispatch = (action) => {
+        faults.beforeDispatch?.();
+        dispatch(action);
+        if (action.type === 'COMMIT_DOCUMENT_EDIT') faults.afterDispatch?.();
+      };
+      return [seen, thrown] as ReturnType<typeof actual.useStore>;
+    },
+  };
+});
+
 function Providers({ children }: PropsWithChildren) {
   return (
     <StoreProvider>
@@ -146,6 +189,8 @@ function editingAnAcceptedLayer(test: Setup): { layer: Layer; draft: ReturnType<
 }
 
 afterEach(() => {
+  retired.canvases.length = 0;
+  faults.beforeDispatch = faults.afterDispatch = faults.presentation = null;
   resetOpenPhysicalScopeForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -201,10 +246,7 @@ describe('a new Text layer', () => {
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
     expect(test.overlayContext, 'the overlay was not cleared').not.toHaveBeenCalled();
     expect(test.build.rasters).toHaveLength(1);
-    expect(
-      test.build.rasters.every((canvas) => canvas.width === 0 && canvas.height === 0),
-      'the rejected raster was given back'
-    ).toBe(true);
+    expect(retired.canvases, 'the rejected raster was given back').toContain(test.build.rasters[0]);
 
     test.build.during = null;
     (command as unknown as { release(): void }).release();
@@ -256,7 +298,7 @@ describe('a new Text layer', () => {
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
     expect(test.overlayContext).not.toHaveBeenCalled();
     expect(test.build.rasters).toHaveLength(1);
-    expect(test.build.rasters.every((canvas) => canvas.width === 0)).toBe(true);
+    expect(retired.canvases, 'the raster built for the refused write was given back').toContain(test.build.rasters[0]);
     command.release();
   });
 
@@ -319,7 +361,7 @@ describe('a replaced Text source', () => {
     expect(test.live().history).toBe(before.history);
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
     expect(test.build.rasters).toHaveLength(1);
-    expect(test.build.rasters.every((canvas) => canvas.width === 0)).toBe(true);
+    expect(retired.canvases, 'the raster built for the refused write was given back').toContain(test.build.rasters[0]);
     (command as unknown as { release(): void }).release();
   });
 
@@ -559,4 +601,186 @@ describe('a write that claims to be the command\u2019s own', () => {
       command.release();
     }
   );
+});
+
+/**
+ * A flush is classified by the Store's receipt for the exact action it dispatched, not by whether its dispatch, its presentation request
+ * or its cleanup returned (PEMSG-11350). A fault after the Store accepted the layer is said and not raised: the flush answers the layer and
+ * consumes the draft once, so the next flush cannot write it a second time. A fault before the Store accepted it is the flush's error, the
+ * draft stays, and the raster built for it is given back.
+ */
+describe('a Text flush that meets a fault', () => {
+  const fail = (message: string) => () => {
+    throw new Error(message);
+  };
+  const afterAccept: Array<[string, (test: Setup) => void]> = [
+    [
+      'the dispatch throws after the Store accepted the layer',
+      () => void (faults.afterDispatch = fail('listener failed')),
+    ],
+    [
+      'the presentation request of the accepted layer throws',
+      () => void (faults.presentation = fail('promotion failed')),
+    ],
+    [
+      'the overlay cannot be cleared once the layer was accepted',
+      (test) => void test.overlayContext.mockImplementation(fail('overlay lost')),
+    ],
+  ];
+
+  it.each(afterAccept)('answers the accepted layer and consumes the draft once when %s', (_name, arm) => {
+    const test = setup();
+    const before = test.live();
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    arm(test);
+
+    const committed = flush(test);
+
+    expect(committed, 'the accepted layer is answered').not.toBeNull();
+    expect(Object.keys(committed ?? {})).toHaveLength(1);
+    expect(test.live().history).toHaveLength(before.history.length + 1);
+    expect(test.result.current.tool.getToolArgs('text')?.rect, 'the draft was consumed').toBeNull();
+    expect(said, 'and the fault was said').toHaveBeenCalled();
+    expect(retired.canvases, 'the accepted raster is the layer\u2019s and is kept').not.toContain(
+      test.build.rasters[0]
+    );
+
+    faults.afterDispatch = faults.presentation = null;
+    test.overlayContext.mockReset();
+    test.processor.mockClear();
+    flush(test);
+    expect(test.live().history, 'a second flush writes nothing').toHaveLength(before.history.length + 1);
+    expect(test.processor).not.toHaveBeenCalled();
+  });
+
+  it('does the same for the flush of the command that holds the page, which spends its permit once', () => {
+    const test = setup();
+    const before = test.live();
+    const command = takeOwn(test.authority);
+    const taken = vi.spyOn(test.authority, 'takePermit');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    faults.afterDispatch = fail('listener failed');
+
+    const committed = flush(test, command);
+
+    expect(committed).not.toBeNull();
+    expect(test.live().history).toHaveLength(before.history.length + 1);
+    expect(taken.mock.results.filter((result) => result.value === true)).toHaveLength(1);
+    expect(test.result.current.tool.getToolArgs('text')?.rect).toBeNull();
+    faults.afterDispatch = null;
+    flush(test, command);
+    expect(test.live().history).toHaveLength(before.history.length + 1);
+    command.release();
+  });
+
+  it('keeps the draft and gives back the raster built for it when the dispatch throws before the Store accepted it, and the retry writes once', () => {
+    const test = setup();
+    const draft = test.result.current.tool.getToolArgs('text');
+    const before = test.live();
+    faults.beforeDispatch = fail('before the receipt');
+
+    expect(() => flush(test)).toThrow('before the receipt');
+
+    expect(test.live().history).toBe(before.history);
+    expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
+    expect(test.build.rasters).toHaveLength(1);
+    expect(retired.canvases, 'the unaccepted raster was retired').toContain(test.build.rasters[0]);
+
+    faults.beforeDispatch = null;
+    expect(flush(test)).not.toBeNull();
+    expect(test.live().history).toHaveLength(before.history.length + 1);
+  });
+
+  it('keeps a replaced Text source once the Store accepted it, whatever ran after, and gives back the raster when it did not', () => {
+    const test = setup();
+    const { layer } = editingAnAcceptedLayer(test);
+    test.result.current.store.previewLayers.current[layer.id] = { layer } as never;
+    const before = test.live();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    faults.afterDispatch = fail('listener failed');
+
+    const committed = flush(test);
+
+    expect(committed?.[layer.id], 'the flush answers the Store\u2019s accepted layer').toBe(
+      test.live().layers[layer.id]
+    );
+    expect(
+      test.result.current.store.previewLayers.current[layer.id],
+      'the preview it consumed is dropped'
+    ).toBeUndefined();
+    expect(test.live().history).toHaveLength(before.history.length + 1);
+    expect(test.live().history.at(-1)?.actionName).toBe(REPLACE_LAYER_SOURCE_ACTION);
+    expect(test.live().layers[layer.id]?.source).not.toBe(before.layers[layer.id]?.source);
+    expect(test.result.current.tool.getToolArgs('text')?.rect, 'the draft was consumed').toBeNull();
+
+    // The same layer is opened again with other text.
+    test.publishDraft({
+      text: 'Edited again',
+      rect: { x1: 4, y1: 3, x2: 54, y2: 28 },
+      editingLayerId: layer.id,
+      placeholderUntouched: false,
+    });
+    const afterFirst = test.live();
+    faults.afterDispatch = null;
+    faults.beforeDispatch = fail('before the receipt');
+    expect(() => flush(test)).toThrow('before the receipt');
+    expect(test.live().history).toBe(afterFirst.history);
+    expect(test.result.current.tool.getToolArgs('text')?.editingLayerId).toBe(layer.id);
+    expect(retired.canvases, 'the replacement raster that was not accepted was given back').toContain(
+      test.build.rasters.at(-1)
+    );
+  });
+
+  it('spends a replaced source once when only the overlay cleanup fails after the Store accepted it', () => {
+    const test = setup();
+    const { layer } = editingAnAcceptedLayer(test);
+    const before = test.live();
+    const said = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    test.overlayContext.mockImplementation(fail('overlay lost'));
+
+    const committed = flush(test);
+
+    expect(committed?.[layer.id]).toBe(test.live().layers[layer.id]);
+    expect(test.live().history).toHaveLength(before.history.length + 1);
+    expect(test.result.current.tool.getToolArgs('text')?.rect, 'the draft was consumed').toBeNull();
+    expect(said).toHaveBeenCalled();
+    test.overlayContext.mockReset();
+    flush(test);
+    expect(test.live().history, 'a second flush writes nothing').toHaveLength(before.history.length + 1);
+  });
+
+  it('spends an emptied edit once when a fault follows the Store accepting it', () => {
+    const test = setup();
+    const { layer } = editingAnAcceptedLayer(test);
+    // The overlay empties an open edit through the live args, which is where a flush reads them from.
+    test.result.current.store.currentArgs.current = {
+      ...test.result.current.store.currentArgs.current,
+      text: '',
+      editingLayerId: layer.id,
+    } as never;
+    const before = test.live();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    faults.afterDispatch = fail('listener failed');
+
+    const committed = flush(test);
+
+    expect(committed?.[layer.id]).toBe(test.live().layers[layer.id]);
+    expect(test.live().history).toHaveLength(before.history.length + 1);
+    expect(test.live().history.at(-1)?.actionName).toBe(REPLACE_LAYER_SOURCE_ACTION);
+    expect(test.result.current.tool.getToolArgs('text')?.rect, 'the draft was consumed').toBeNull();
+    faults.afterDispatch = null;
+    flush(test);
+    expect(test.live().history, 'a second flush writes nothing').toHaveLength(before.history.length + 1);
+  });
+
+  it('clears the overlay of an accepted layer whose presentation request threw', () => {
+    const test = setup();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    faults.presentation = fail('promotion failed');
+    test.overlayContext.mockClear();
+
+    expect(flush(test)).not.toBeNull();
+
+    expect(test.overlayContext, 'the writer stopped before clearing it, so the flush does').toHaveBeenCalled();
+  });
 });

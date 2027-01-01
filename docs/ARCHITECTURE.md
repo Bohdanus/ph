@@ -770,6 +770,13 @@ Store write, and the dry run that keeps previews when it is asked for a Text dra
 the Text draft's commit alone, never another tool's, and nothing is permitted for a stretch
 of code: an independent write made meanwhile, from inside the build, is refused.
 
+The implicit flush of a Text draft (a tool switch, a command's own flush) classifies its write by the Store's receipt for the exact
+action that was dispatched, not by whether the write returned. The writers keep throwing, because the explicit Commit and the
+layer append judge their own faults, and each records the receipt even when its dispatch threw. A fault after the Store accepted the
+layer (a listener, the presentation request, the overlay) is said through a non-throwing diagnostic and the write stands: the flush
+spends the draft once and answers the Store's accepted layers, so the next flush cannot write it a second time. A fault before
+the receipt is the caller's error: the draft stays, and the raster that was built for it is given back.
+
 **A Text draft is frozen while a command holds the page.** The command reads the draft once,
 through its own flush, so what is typed, pasted, composed or styled after it was asked for
 must not become that draft (including while it still waits behind an earlier holder, and

@@ -1127,6 +1127,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakSet keyed by object identity: the proof that a document was frozen by this module, not session data',
   ],
+  'src/contexts/editor-authority.ts issued': [
+    'app-global',
+    'a WeakSet of the operations the authority made, so only an issued operation can claim to be the command that holds the page; identity only, retains nothing once an operation is dropped (PEWORK-1672)',
+  ],
   'src/contexts/autosave-storage.ts reopenFailures': [
     'app-global',
     'a WeakSet of the errors failed database reopens threw, keyed by object identity; not session data, retains nothing once an error is dropped (PEWORK-1955)',
