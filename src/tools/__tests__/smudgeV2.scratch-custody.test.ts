@@ -391,7 +391,6 @@ describe('Smudge v2 scratch canvases, directed', () => {
       ...args,
     },
   });
-  const unchanged = (scene: Scene) => run({ ...scene, args: { ...scene.args, strength: 0 } }).picture;
   const growing = (): Scene =>
     layerScene({
       size: 10,
@@ -406,7 +405,7 @@ describe('Smudge v2 scratch canvases, directed', () => {
       ],
     });
 
-  it('returns the layer unchanged and gives back the work canvas when the context has no read-back', () => {
+  it('gives back the work canvas and refuses when the context has no read-back', () => {
     const scene = layerScene();
     class NoReadBack extends FaultCanvas {
       constructor(width: number, height: number) {
@@ -416,14 +415,13 @@ describe('Smudge v2 scratch canvases, directed', () => {
     }
     vi.stubGlobal('OffscreenCanvas', NoReadBack as unknown as typeof OffscreenCanvas);
     const outcome = run(scene);
-    expect(outcome.threw).toBe(false);
-    expect(outcome.scratch).toHaveLength(2);
+    expect(outcome.error).toBeInstanceOf(SmudgeSurfaceError);
+    expect(outcome.scratch).toHaveLength(1);
     expect(violations(outcome)).toEqual([]);
     expect(releasedOncePerSide(outcome.scratch[0]!)).toBe(true);
-    expect(outcome.picture).toBe(unchanged(scene));
   });
 
-  it('gives back the work canvas when its read-back has the wrong size, and answers with the layer', () => {
+  it('gives back the work canvas and refuses when its read-back has the wrong size', () => {
     const scene = layerScene();
     class WrongSize extends FaultCanvas {
       constructor(width: number, height: number) {
@@ -434,24 +432,22 @@ describe('Smudge v2 scratch canvases, directed', () => {
     }
     vi.stubGlobal('OffscreenCanvas', WrongSize as unknown as typeof OffscreenCanvas);
     const outcome = run(scene);
-    expect(outcome.threw).toBe(false);
-    expect(outcome.scratch).toHaveLength(2);
+    expect(outcome.error).toBeInstanceOf(SmudgeSurfaceError);
+    expect(outcome.scratch).toHaveLength(1);
     expect(violations(outcome)).toEqual([]);
     expect(releasedOncePerSide(outcome.scratch[0]!)).toBe(true);
-    expect(outcome.picture).toBe(unchanged(scene));
   });
 
-  it('gives back the work canvas when the grown copy has no context, and answers with the layer', () => {
+  it('gives back both canvases and refuses when the grown copy has no context', () => {
     const scene = growing();
     const reference = run(scene);
     expect(reference.scratch).toHaveLength(2);
     const outcome = run(scene, [{ kind: 'nullContext', ordinal: 1 }]);
-    expect(outcome.threw).toBe(false);
-    expect(outcome.scratch).toHaveLength(3);
+    expect(outcome.error).toBeInstanceOf(SmudgeSurfaceError);
+    expect(outcome.scratch).toHaveLength(2);
     expect(violations(outcome)).toEqual([]);
     expect(releasedOncePerSide(outcome.scratch[0]!)).toBe(true);
     expect(releasedOncePerSide(outcome.scratch[1]!)).toBe(true);
-    expect(outcome.picture).toBe(unchanged(scene));
   });
 
   it('gives back the grown copy and the work canvas when the copy cannot be drawn, with the first error', () => {
