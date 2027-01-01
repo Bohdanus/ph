@@ -11,7 +11,7 @@ import type { LayersRecord } from './layer-types.ts';
 
 /**
  * What a History command's paint leaves once the Store has answered (PEWORK-1672, P6.5a):
- *  - `nothing-painted`: the canvas was not written, or the renderer itself put back what it wrote.
+ *  - `nothing-painted`: the canvas was not written (a write that began is a receipt, settled below, never this answer).
  *  - `accepted`: the Store published, the painted pixels stand, and the one private copy of what the canvas showed before has been
  *    given back (`copyGivenBack` false: it would not empty, and is owed to the page through its receipt; accepted stays accepted).
  *  - `restored`: the Store did not publish, and the old pixels, geometry, ratio and paint mark were put back from that one copy.
