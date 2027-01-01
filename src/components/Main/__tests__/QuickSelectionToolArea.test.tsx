@@ -292,6 +292,20 @@ describe('QuickSelectionToolArea', () => {
     expect(rasterizeSelectionState).toHaveBeenCalledWith(activeSelectionInFrame, IMAGE_SIZE, { x: 100, y: 40 });
   });
 
+  it('grows the stroke into the base mask it rasterized, without copying it', () => {
+    storeState.documentFrame = FRAME_WITH_ORIGIN;
+    storeState.activeSelectionId = 'active-selection';
+    storeState.selections = [activeSelectionInFrame];
+    const rasterized = new Uint8Array(IMAGE_SIZE.width * IMAGE_SIZE.height);
+    vi.mocked(rasterizeSelectionState).mockReturnValueOnce(rasterized);
+
+    const toolArea = renderQuickSelectionArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+
+    // The press selects the pixel under the pointer.
+    expect(rasterized[5 * IMAGE_SIZE.width + 5]).toBe(1);
+  });
+
   it('skips rasterizing the base mask when no selection is active', () => {
     const toolArea = renderQuickSelectionArea();
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
