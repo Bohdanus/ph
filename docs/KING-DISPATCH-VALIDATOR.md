@@ -135,14 +135,20 @@ On application, every card with a `PEWORK-` dependency is refused until each edg
    values ('PEWORK-2', 'PEWORK-1', array['scripts/lib/a.mjs'], null, '<agent uuid>');
    ```
 
-2. After publication, the publisher fetches both remotes and prints the receipt, then runs it:
+2. After publication, the publisher fetches both remotes and prints the receipt, then runs it. Both remotes must be the `github.com` repositories; a local copy or another host is refused:
 
    ```sh
    node scripts/king-publication-receipt.mjs --ticket PEWORK-1 --attempt 2 --candidate <full sha> \
      --recorded-by <agent uuid> --path scripts/lib/a.mjs
    ```
 
-The newest receipt of a card is its current state, and it counts only for the card's current attempt while the card is `Review`, `Ready for publication` or `Done`. The database cannot see git, so **a later revert or replacement must be withdrawn by hand**:
+Run the receipt statement in its own transaction. A transaction that also changes the card can deadlock with a claim of a dependent.
+
+The newest receipt of a card is its current state. **Paths are cumulative**: each receipt replaces the earlier ones, so name every path still published. One that drops a path is refused; to drop a renamed or deleted path, revoke first. A receipt counts only for the card's current attempt while the card is `Review`, `Ready for publication` or `Done`, and stops counting once the card has gone from those states back to work: record a new one after the rework is published. A replacement made without leaving those states is not seen.
+
+Some prerequisites cannot be proven, and their dependents stay refused: a `PEWORK-` card with no repository deliverable, a code that is not `PEWORK-<number>` (such as `PEWORK-R7`), free text in `dependencies`, and a scope that only deletes files. The proof model does not widen for them; whether such an edge should be removed or replaced by a `PEDEC-` decision is the owner's call.
+
+The database cannot see git, so **a later revert or replacement must be withdrawn by hand**:
 
 ```sql
 insert into public.publication_receipts (work_item_code, attempt, status, recorded_by, note)

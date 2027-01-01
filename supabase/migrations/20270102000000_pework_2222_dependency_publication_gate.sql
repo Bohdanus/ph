@@ -31,7 +31,7 @@ end;
 $preflight$;
 
 -- The current publication state of one card is its newest row. A revoke row withdraws it; a new published row
--- restores it. The database cannot read git: a row is the recorder's assertion (scripts/king-publication-receipt.mjs)
+-- restores it, and so has to list every path still published. The database cannot read git: a row is the recorder's assertion (scripts/king-publication-receipt.mjs)
 -- and only the database owner may insert one.
 create table public.publication_receipts (
   id bigint generated always as identity primary key,
@@ -44,6 +44,8 @@ create table public.publication_receipts (
   scope_paths text[] not null default '{}',
   recorded_by uuid not null references public.agents(id),
   recorded_at timestamptz not null default now(),
+  -- The card's newest work item event when the row was written; set by trigger.
+  after_event_id bigint not null default 0,
   note text,
   check (status <> 'published' or (
     coalesce(candidate_sha ~ '^[0-9a-f]{40}$', false)
@@ -79,6 +81,28 @@ create trigger publication_receipts_serialization before insert on public.public
 create trigger dependency_requirements_serialization
   before insert or update or delete or truncate on public.dependency_requirements
   for each statement execute function public.lock_publication_proof();
+-- Rework after the mark stops the receipt counting, with nothing to revoke. Events of one card commit in id order,
+-- so rework still uncommitted here lands above the mark too.
+create function public.stamp_publication_receipt() returns trigger
+language plpgsql volatile set search_path = public, pg_temp as $$
+declare previous public.publication_receipts;
+begin
+  new.after_event_id := coalesce((
+    select max(e.id) from public.work_item_events e join public.work_items w on w.id = e.work_item_id
+    where w.code = new.work_item_code), 0);
+  if new.status = 'published' then
+    select * into previous from public.publication_receipts
+      where work_item_code = new.work_item_code order by id desc limit 1;
+    if previous.status = 'published' and not new.scope_paths @> previous.scope_paths then
+      raise exception 'publication receipt: % must keep the published paths %; revoke first to drop one',
+        new.work_item_code, previous.scope_paths using errcode = 'check_violation';
+    end if;
+  end if;
+  return new;
+end
+$$;
+create trigger publication_receipts_stamp before insert on public.publication_receipts
+  for each row execute function public.stamp_publication_receipt();
 create trigger publication_receipts_append_only before update or delete on public.publication_receipts
   for each row execute function public.forbid_change();
 create trigger publication_receipts_no_truncate before truncate on public.publication_receipts
@@ -108,6 +132,11 @@ language sql stable security invoker set search_path = public, pg_temp as $$
         when receipt.id is null then 'publication-receipt-missing:' || edge.code
         when receipt.status <> 'published' then 'publication-receipt-revoked:' || edge.code
         when receipt.attempt <> prerequisite.attempt then 'publication-receipt-wrong-attempt:' || edge.code
+        when exists (select 1 from public.work_item_events e
+               where e.work_item_id = prerequisite.id and e.id > receipt.after_event_id
+                 and e.from_state in ('Review', 'Ready for publication', 'Done')
+                 and e.to_state not in ('Review', 'Ready for publication', 'Done'))
+          then 'publication-receipt-before-rework:' || edge.code
         when requirement.candidate_sha <> receipt.candidate_sha
           then 'publication-receipt-wrong-candidate:' || edge.code
         when not receipt.scope_paths @> requirement.required_paths
@@ -153,7 +182,10 @@ begin
   return new;
 end
 $$;
-create trigger dependency_publication_guard before insert or update on public.work_items
+create trigger dependency_publication_guard before update on public.work_items
+  for each row execute function public.guard_dependency_publication();
+-- AFTER, so that an upsert which hits an existing card is not judged as a new claim. DO UPDATE is still guarded above.
+create trigger dependency_publication_guard_insert after insert on public.work_items
   for each row execute function public.guard_dependency_publication();
 
 do $grants$
@@ -163,11 +195,16 @@ begin
   revoke all on sequence public.publication_receipts_id_seq from public;
   revoke all on function public.lock_publication_proof() from public;
   revoke all on function public.guard_dependency_publication() from public;
+  revoke all on function public.stamp_publication_receipt() from public;
   revoke all on function public.dependency_publication_blockers(text, text[]) from public;
   foreach role_name in array array['anon', 'authenticated', 'service_role'] loop
     if exists (select 1 from pg_roles where rolname = role_name) then
       execute format('revoke all on public.publication_receipts, public.dependency_requirements from %I', role_name);
       execute format('revoke all on sequence public.publication_receipts_id_seq from %I', role_name);
+      execute format('revoke all on function public.lock_publication_proof() from %I', role_name);
+      execute format('revoke all on function public.guard_dependency_publication() from %I', role_name);
+      execute format('revoke all on function public.stamp_publication_receipt() from %I', role_name);
+      execute format('revoke all on function public.dependency_publication_blockers(text, text[]) from %I', role_name);
     end if;
   end loop;
   if exists (select 1 from pg_roles where rolname = 'service_role') then

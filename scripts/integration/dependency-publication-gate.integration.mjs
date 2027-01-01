@@ -76,6 +76,13 @@ before(async () => {
   assert.equal(await md5(SIGNATURE), live.pickup.digest, 'fixture pickup is the deployed one');
   assert.equal(await md5('public.claim_work_item(text,uuid,interval)'), live.claim_work_item.digest);
   await db.query('insert into agents(id,active) values ($1,true)', [ACTOR]);
+  // Supabase can grant new objects to these roles by default; the migration has to take that back.
+  await db.query(`
+    create role anon;
+    create role authenticated;
+    alter default privileges in schema public grant all on functions to anon, authenticated, service_role;
+    alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+  `);
   await db.query(migration);
   service = await connect('service_role');
 });
@@ -323,6 +330,97 @@ test('receipts are owner-written, paired and append-only', async () => {
   await assert.rejects(db.query("update publication_receipts set status='published'"), /append-only/);
   await assert.rejects(db.query('delete from publication_receipts'), /append-only/);
   assert.equal((await service.query('select count(*)::int as n from publication_receipts')).rows[0].n, 1);
+});
+
+test('no role can execute or write what it was not granted, whatever the default privileges', async () => {
+  const { rows } = await db.query(`
+    select p.proname || ':' || r.rolname as grant
+    from pg_proc p, pg_roles r
+    where p.proname in ('dependency_publication_blockers','guard_dependency_publication','lock_publication_proof',
+        'stamp_publication_receipt')
+      and r.rolname in ('anon','authenticated','service_role') and has_function_privilege(r.rolname, p.oid, 'execute')
+    union all
+    select c.relname || ':' || r.rolname || ':write'
+    from pg_class c, pg_roles r
+    where c.relname in ('publication_receipts','dependency_requirements')
+      and r.rolname in ('anon','authenticated','service_role')
+      and has_table_privilege(r.rolname, c.oid, 'insert,update,delete,truncate')`);
+  assert.deepEqual(
+    rows.map((found) => found.grant),
+    ['dependency_publication_blockers:service_role']
+  );
+});
+
+const setState = (code, state, client = service) =>
+  client.query(
+    `update work_items set state=$2, claimed_until=case when $2 = 'In progress' then now()+interval '1 hour' end
+     where code=$1`,
+    [code, state]
+  );
+
+test('rework in the same attempt stops a receipt releasing until a new one is recorded', async () => {
+  await item('PEWORK-1', 'Review');
+  await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
+  await require_('PEWORK-2', 'PEWORK-1');
+  await publish('PEWORK-1');
+  assert.deepEqual(await blockers('PEWORK-2'), []);
+  await setState('PEWORK-1', 'In progress');
+  await setState('PEWORK-1', 'Review');
+  assert.equal((await row('PEWORK-1')).attempt, 1);
+  assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-before-rework:PEWORK-1']);
+  await assertRefused('PEWORK-2', /before-rework/);
+  await publish('PEWORK-1');
+  assert.deepEqual(await blockers('PEWORK-2'), []);
+});
+
+test('a receipt recorded while rework is still uncommitted does not survive it', async () => {
+  await item('PEWORK-1', 'Review');
+  await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
+  await require_('PEWORK-2', 'PEWORK-1');
+  const author = await connect();
+  await author.query('begin');
+  await setState('PEWORK-1', 'In progress', author);
+  await publish('PEWORK-1');
+  await author.query('commit');
+  await setState('PEWORK-1', 'Review');
+  assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-before-rework:PEWORK-1']);
+});
+
+test('a later receipt cannot silently drop a published path', async () => {
+  await item('PEWORK-1', 'Done');
+  await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
+  await require_('PEWORK-2', 'PEWORK-1', ['a']);
+  await publish('PEWORK-1', { paths: ['a'] });
+  await assert.rejects(publish('PEWORK-1', { paths: ['b'] }), { code: '23514', message: /must keep the published/ });
+  assert.deepEqual(await blockers('PEWORK-2'), []);
+  await publish('PEWORK-1', { paths: ['a', 'b'] });
+  await revoke('PEWORK-1');
+  await publish('PEWORK-1', { paths: ['b'] });
+  assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-missing-path:PEWORK-1']);
+});
+
+test('an upsert of a held claim is not judged as a new claim, and DO UPDATE cannot claim past the gate', async () => {
+  await item('PEWORK-1', 'Done');
+  await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
+  await require_('PEWORK-2', 'PEWORK-1');
+  await publish('PEWORK-1');
+  await claim('PEWORK-2');
+  await revoke('PEWORK-1');
+  const upsert = (code, action) =>
+    service.query(
+      `insert into work_items(code,state,dependencies,owner_agent_id,claimed_until,attempt)
+       select code,state,dependencies,owner_agent_id,claimed_until,attempt from work_items where code=$1
+       on conflict (code) do ${action}`,
+      [code]
+    );
+  await upsert('PEWORK-2', 'nothing');
+  await upsert('PEWORK-2', "update set evidence='note'");
+  assert.equal((await row('PEWORK-2')).evidence, 'note');
+  await item('PEWORK-3', 'Proposed', ['PEWORK-1']);
+  await assert.rejects(
+    upsert('PEWORK-3', `update set state='Claimed', owner_agent_id='${ACTOR}', claimed_until=now()+interval '1 hour'`),
+    /not claimable/
+  );
 });
 
 async function waitsForLock(client) {

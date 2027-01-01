@@ -34,13 +34,27 @@ const commit = (files, message) => {
 const push = (remote, sha) => git(caller, 'push', '-qf', remote, `${sha}:refs/heads/main`);
 const ISSUER = '11111111-1111-4111-8111-111111111111';
 
-function record(candidate, paths = ['feature.txt'], ticket = 'PEWORK-7') {
+const GITHUB_URLS = {
+  origin: 'git@github.com:drguz69/lightshopy.com.git',
+  mirror: 'https://github.com/Bohdanus/ph.git',
+};
+
+/** Real git against the local bare remotes, which `remote -v` reports under `urls`. */
+function reporting(urls) {
+  const real = createGit({ cwd: caller, environment: env });
+  const stdout = Object.entries(urls)
+    .map(([name, url]) => `${name}\t${url} (fetch)`)
+    .join('\n');
+  return (args) => (args[0] === 'remote' ? { status: 0, stdout } : real(args));
+}
+
+function record(candidate, paths = ['feature.txt'], git_ = reporting(GITHUB_URLS), ticket = 'PEWORK-7') {
   const out = [];
   const err = [];
   const argv = ['--ticket', ticket, '--attempt', '2', '--candidate', candidate, '--recorded-by', ISSUER];
   for (const path of paths) argv.push('--path', path);
   const code = main(argv, {
-    git: createGit({ cwd: caller, environment: env }),
+    git: git_,
     out: (line) => out.push(line),
     err: (line) => err.push(line),
   });
@@ -70,8 +84,29 @@ describe('the publication receipt statement', () => {
     push('mirror', candidate);
     const result = record(candidate);
     expect(result).toMatchObject({ code: 0, err: '' });
+    expect(result.out).toMatch(/^-- Replaces the earlier receipts of PEWORK-7: --path must list every path/);
     expect(result.out).toContain(
       `values ('PEWORK-7', 2, 'published', '${candidate}', '${later}', '${candidate}',\n  array['feature.txt'], '${ISSUER}');`
+    );
+  });
+
+  it('is refused when a remote is not the GitHub repository, even though its name and refs fit', () => {
+    push('origin', later);
+    push('mirror', later);
+    const real = createGit({ cwd: caller, environment: env });
+    expect(record(candidate, undefined, real)).toMatchObject({ code: 1, out: '' });
+    for (const url of [
+      join(root, 'drguz69', 'lightshopy.com.git'),
+      'file:///srv/drguz69/lightshopy.com.git',
+      'git@github.com.example.net:drguz69/lightshopy.com.git',
+      'https://example.net/github.com/drguz69/lightshopy.com',
+      GITHUB_URLS.mirror,
+    ]) {
+      const result = record(candidate, undefined, reporting({ ...GITHUB_URLS, origin: url }));
+      expect(result, url).toMatchObject({ code: 1, out: '' });
+    }
+    expect(record(candidate, undefined, reporting({ ...GITHUB_URLS, mirror: join(root, 'mirror.git') })).err).toContain(
+      'remote mirror is not the github.com repository'
     );
   });
 

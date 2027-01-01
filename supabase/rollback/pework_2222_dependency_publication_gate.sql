@@ -13,6 +13,7 @@ end;
 $preflight$;
 
 drop trigger dependency_publication_guard on public.work_items;
+drop trigger dependency_publication_guard_insert on public.work_items;
 
 CREATE OR REPLACE FUNCTION public.pickup(p_handle text, p_name text DEFAULT NULL::text, p_lease interval DEFAULT '03:00:00'::interval)
  RETURNS jsonb
