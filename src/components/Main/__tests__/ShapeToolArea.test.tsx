@@ -69,10 +69,18 @@ const createStoreMocks = vi.hoisted(() => () => {
 const DOCUMENT_FRAME = { x: 30, y: 40, width: 800, height: 600 };
 
 const storeState = vi.hoisted(
-  (): { documentFrame: { x: number; y: number; width: number; height: number } | null } => ({
+  (): {
+    documentFrame: { x: number; y: number; width: number; height: number } | null;
+    /** A retained shape that is the active layer, as it is right after the tool creates one. */
+    activeShape: { pos: { x: number; y: number; width: number; height: number } } | null;
+  } => ({
     documentFrame: null,
+    activeShape: null,
   })
 );
+const replaceLayerSourceSpy = vi.hoisted((): { current: ((...args: unknown[]) => unknown) | undefined } => ({
+  current: undefined,
+}));
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
@@ -83,13 +91,30 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get documentFrame() {
         return storeState.documentFrame;
       },
+      get activeLayerId() {
+        return storeState.activeShape ? 'active-shape' : null;
+      },
+      get layers() {
+        return storeState.activeShape
+          ? {
+              'active-shape': {
+                id: 'active-shape',
+                pos: storeState.activeShape.pos,
+                source: { kind: 'tool', args: { toolName: 'shape' } },
+              },
+            }
+          : {};
+      },
     },
     vi.fn(),
   ],
 }));
 
 vi.mock('../../../contexts/useLayer.ts', () => ({
-  useLayers: () => ({ createLayerFromTool: createLayerFromToolMock }),
+  useLayers: () => ({
+    createLayerFromTool: createLayerFromToolMock,
+    replaceLayerSource: replaceLayerSourceSpy.current,
+  }),
 }));
 
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
@@ -211,6 +236,8 @@ describe('ShapeToolArea', () => {
     toolArgsState = createToolArgsState();
     storeMocks = createStoreMocks();
     storeState.documentFrame = DOCUMENT_FRAME;
+    storeState.activeShape = null;
+    replaceLayerSourceSpy.current = undefined;
     createLayerFromToolMock.mockClear();
     drawShapeMock.mockClear();
     setShapeCtxMock.mockClear();
@@ -724,6 +751,28 @@ describe('ShapeToolArea', () => {
       expect(fullArgs.args.start).toEqual({ x: 2, y: 2 });
       expect(fullArgs.args.end).toEqual({ x: 42, y: 42 });
       expect(fullArgs.args.figure).toBe('rectangle');
+    });
+
+    it('creates a second layer for a second shape drawn from the corner of the active one', () => {
+      const replaceLayerSource = vi.fn();
+      storeState.activeShape = { pos: { x: 38, y: 58, width: 44, height: 44 } };
+      replaceLayerSourceSpy.current = replaceLayerSource;
+      const { toolArea } = renderToolArea();
+
+      // Not `dragOnce`, which reads the created layer and so fails before the assertion that says why.
+      act(() => {
+        fireEvent.pointerDown(toolArea, { button: 0, clientX: 10, clientY: 20 });
+      });
+      act(() => {
+        fireEvent.pointerMove(toolArea, { button: 0, clientX: 90, clientY: 100 });
+      });
+      act(() => {
+        fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 100 });
+      });
+
+      expect(replaceLayerSource).not.toHaveBeenCalled();
+      expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+      expect(createLayerFromToolMock.mock.calls[0][0].pos).toMatchObject({ x: 38, y: 58 });
     });
 
     it('creates a layer for a line figure without bounding-box recalculation', () => {
