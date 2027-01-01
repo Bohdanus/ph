@@ -43,8 +43,12 @@ const dabSpan = (center: Point, radius: number, size: Size) => ({
 const donorPoint = (x: number, y: number, offset: Point, raster: Size): Point =>
   clampPointToSize({ x: Math.round(x + offset.x), y: Math.round(y + offset.y) }, raster);
 
+/** Where the donor buffer lies in the raster, and how wide it is. */
+type DonorFrame = Readonly<{ left: number; top: number; width: number }>;
+
 const healDab = (
   sourceData: Uint8ClampedArray,
+  frame: DonorFrame,
   outputData: Uint8ClampedArray,
   raster: Size,
   target: Point,
@@ -57,7 +61,7 @@ const healDab = (
 
   const sourceAt = (x: number, y: number) => {
     const point = donorPoint(x, y, offset, raster);
-    return readRgba(sourceData, point.x, point.y, raster.width);
+    return readRgba(sourceData, point.x - frame.left, point.y - frame.top, frame.width);
   };
   const weightAt = (x: number, y: number) =>
     tipAlphaAt(Math.hypot(x - target.x, y - target.y), radius, settings.hardness) * settings.opacity;
@@ -99,7 +103,7 @@ const healDab = (
 
 /**
  * Heal every dab in order. A later dab reads after earlier ones have written, so `sourceData` must still hold the
- * original wherever a dab samples it.
+ * original wherever a dab samples it. It is the whole raster, unless `frame` says which rectangle of it.
  */
 export const healStrokes = (
   sourceData: Uint8ClampedArray,
@@ -107,18 +111,19 @@ export const healStrokes = (
   raster: Size,
   centers: Point[],
   offset: Point,
-  settings: BrushTipSettings
+  settings: BrushTipSettings,
+  frame: DonorFrame = { left: 0, top: 0, width: raster.width }
 ): void => {
-  for (const center of centers) healDab(sourceData, outputData, raster, center, offset, settings);
+  for (const center of centers) healDab(sourceData, frame, outputData, raster, center, offset, settings);
 };
 
 /**
- * Whether no pixel the dabs sample as donor is one they can write, so the working buffer can be its own donor. Writes
- * stay inside the union of the dab spans. The solve also samples one pixel beyond each span, so that ring counts.
- * Anything this cannot derive answers no.
+ * The rectangle holding every pixel the dabs sample as donor, and whether they can write none of it. Writes stay inside
+ * the union of the dab spans. The solve also samples one pixel beyond each span, so that ring counts. `null` when this
+ * cannot be derived or no dab reaches the raster.
  */
-const donorStaysUntouched = (centers: Point[], offset: Point, radius: number, raster: Size): boolean => {
-  if (!isFinitePoint(offset) || !Number.isInteger(raster.width) || !Number.isInteger(raster.height)) return false;
+const donorArea = (centers: Point[], offset: Point, radius: number, raster: Size) => {
+  if (!isFinitePoint(offset) || !Number.isInteger(raster.width) || !Number.isInteger(raster.height)) return null;
 
   let left = Infinity;
   let top = Infinity;
@@ -126,14 +131,14 @@ const donorStaysUntouched = (centers: Point[], offset: Point, radius: number, ra
   let bottom = -Infinity;
   for (const center of centers) {
     const span = dabSpan(center, radius, raster);
-    if (![span.left, span.top, span.right, span.bottom].every(Number.isFinite)) return false;
+    if (![span.left, span.top, span.right, span.bottom].every(Number.isFinite)) return null;
     if (span.left > span.right || span.top > span.bottom) continue;
     left = Math.min(left, span.left);
     top = Math.min(top, span.top);
     right = Math.max(right, span.right);
     bottom = Math.max(bottom, span.bottom);
   }
-  if (left > right) return false;
+  if (left > right) return null;
 
   // Rounding and clamping never reorder coordinates, so the two corners bound every donor pixel.
   const first = donorPoint(Math.max(0, left - 1), Math.max(0, top - 1), offset, raster);
@@ -143,7 +148,37 @@ const donorStaysUntouched = (centers: Point[], offset: Point, radius: number, ra
     offset,
     raster
   );
-  return last.x < left || first.x > right || last.y < top || first.y > bottom;
+  return {
+    left: first.x,
+    top: first.y,
+    right: last.x,
+    bottom: last.y,
+    untouched: last.x < left || first.x > right || last.y < top || first.y > bottom,
+  };
+};
+
+/**
+ * The donor the strokes read: the working buffer itself when no dab can write a donor pixel, else a copy made before the
+ * first dab, of the donor rectangle alone where it is known and of the whole read-back where it is not.
+ */
+const donorFor = (
+  data: Uint8ClampedArray,
+  centers: Point[],
+  offset: Point,
+  radius: number,
+  raster: Size
+): { data: Uint8ClampedArray; frame?: DonorFrame } => {
+  const area = donorArea(centers, offset, radius, raster);
+  if (area?.untouched) return { data };
+  if (!area || data.length !== raster.width * raster.height * 4) return { data: new Uint8ClampedArray(data) };
+
+  const width = area.right - area.left + 1;
+  const copy = new Uint8ClampedArray(width * (area.bottom - area.top + 1) * 4);
+  for (let y = area.top; y <= area.bottom; y++) {
+    const start = (y * raster.width + area.left) * 4;
+    copy.set(data.subarray(start, start + width * 4), (y - area.top) * width * 4);
+  }
+  return { data: copy, frame: { left: area.left, top: area.top, width } };
 };
 
 export const healingBrush =
@@ -178,10 +213,8 @@ export const healingBrush =
             ? samplingOffset
             : null;
       if (!offset) return [canvas];
-      const sourceData = donorStaysUntouched(centers, offset, settings.size / 2, size)
-        ? image.data
-        : new Uint8ClampedArray(image.data);
-      healStrokes(sourceData, image.data, size, centers, offset, settings);
+      const donor = donorFor(image.data, centers, offset, settings.size / 2, size);
+      healStrokes(donor.data, image.data, size, centers, offset, settings, donor.frame);
       ctx.putImageData(image, 0, 0);
       return [canvas];
     } catch (error) {
