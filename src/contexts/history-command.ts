@@ -105,10 +105,11 @@ export type HistoryCommands<Intent = undefined> = Readonly<{
   /** One explicit attempt to put the canvas back; lets the page go once it has been. One at a time: asked inside itself, it says kept. */
   recover: () => HistoryPaintEnd | null;
   /**
-   * The runner's owner is going (its Store unmounts): one last attempt to put the canvas back, which writes nothing once the
-   * owner is gone; what cannot be put back is given up (the copy stays owed to the page when it will not empty), the canvas is
-   * marked to be drawn again, and the page is let go. Does nothing when there is no recovery; a command that is running ends by
-   * itself.
+   * The end of this runner's lifetime (its Store unmounts), for good: the copy of a putting back that was kept is given up, never put
+   * back and never drawn to a canvas that may be detached or a successor's (it stays owed to the page when it will not empty), and
+   * the page is let go. Nothing is started, kept, said, redrawn or retried for this runner any more: `run` is refused without a
+   * notice, a command that is still running ends by itself and gives up a putting back it could not make, and a runner is never
+   * reused after it (a remount makes a fresh one). Idempotent. Asked inside an attempt, the attempt's end gives up what it left.
    */
   dispose: () => void;
 }>;
@@ -138,12 +139,17 @@ function ended(reason: HistoryCommandRefusal, paint: HistoryPaintEnd = none): Hi
  * and the page stays held by the child alone), ends with `recovery-required`, and `recover()` tries once more on explicit request,
  * by the rollback authority alone and with nothing new allocated. A putting back that was made, or that found the canvas no longer
  * the command's, lets the page go.
+ *
+ * The runner has one lifetime, the Store's: `dispose()` ends it for good (a remount builds a fresh runner in the effect's setup, never
+ * in render or a memo that its cleanup has disposed). After it the runner says nothing (no notice, redraw mark, display retry or
+ * published-state cleanup), refuses new commands as `unmounted`, and gives up, without writing, the copy of a putting back it could
+ * not confirm: the ports below are qualified by it.
  */
 export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandPorts<Intent>): HistoryCommands<Intent> {
   let running = false;
   let retrying = false;
-  // The owner went while an attempt was being made: the attempt's end carries it out.
-  let disposing = false;
+  // The owner of this runner is gone (its Store lifetime ended): for good. Nothing is started, kept, said or retried for it any more.
+  let lifetimeOver = false;
   let recovery: { host: HistoryPaint; child: HeavyResource } | null = null;
 
   // What follows a decision that was already made (a mark, the published state's own cleanup) reports its failure and changes nothing.
@@ -159,7 +165,26 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
     }
   };
 
-  const say = (reason: HistoryCommandRefusal) => afterwards('say why it ended', () => ports.notify(reason));
+  // What follows on an old lifetime is stale: the notice, the redraw mark, the display retry and the published state's cleanup belong to
+  // the editor that is gone, and a successor has its own.
+  const say = (reason: HistoryCommandRefusal) => {
+    if (!lifetimeOver) afterwards('say why it ended', () => ports.notify(reason));
+  };
+  const redraw = () => {
+    if (!lifetimeOver) afterwards('mark the accepted state to be drawn again', ports.requestRedraw);
+  };
+  const retryDisplay = () => {
+    if (!lifetimeOver) afterwards('retry the display backing', ports.retryDisplayBacking);
+  };
+  // The one way a kept putting back leaves when nobody can ask for it again: the exact copy is given up (never put back, and never
+  // drawn to a canvas that may be detached or a successor's), and the page is let go once that is done. Idempotent.
+  const abandonRecovery = () => {
+    if (!recovery) return;
+    const { host, child } = recovery;
+    recovery = null;
+    afterwards('give up the copy of the canvas', () => void host.giveUp());
+    afterwards('let the page go', () => child.finish());
+  };
 
   const finish = (reason: HistoryCommandRefusal, paint?: HistoryPaintEnd): HistoryCommandEnd => {
     say(reason);
@@ -167,6 +192,8 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
   };
 
   const run = (label: string, intent: Readonly<Intent>): HistoryCommandRun => {
+    // A runner whose lifetime is over is never used again (a remount makes a fresh one), and says nothing.
+    if (lifetimeOver) return { done: Promise.resolve(ended('unmounted')), cancel: () => undefined };
     if (recovery) return { done: Promise.resolve(finish('recovery-required')), cancel: () => undefined };
     if (running) return { done: Promise.resolve(finish('busy')), cancel: () => undefined };
     // Nothing is awaited before this line: the page is asked in the tick of the click or the shortcut.
@@ -225,11 +252,22 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
           holdsTarget: () => operation.admits() && child.current() && ports.stillPlanned(plan),
           holdsRollback: () => child.settlementCurrent() && ports.stillPlanned(plan),
         });
-        const keepForRecovery = () => {
+        // A putting back that could not be confirmed is kept for a retry, unless nobody can ask for one any more: a command that
+        // outlived its lifetime gives the copy up at once (the normal ending then releases the page) and ends `unmounted`. The
+        // answer of the giving up is the one that is returned then; kept for a retry, nothing is returned.
+        const keepForRecovery = (): HistoryPaintEnd | null => {
+          if (lifetimeOver) {
+            let gone: HistoryPaintEnd | null = null;
+            afterwards('give up the copy of the canvas', () => {
+              gone = host.giveUp();
+            });
+            return gone;
+          }
           keptForRecovery = true;
           recovery = { host, child };
           // The logical owner ends here: nothing it composed can write or publish again. The page stays held by the child alone.
           afterwards('end the command that could not put the canvas back', () => operation.release());
+          return null;
         };
         let answer: HistoryPlanOutcome;
         try {
@@ -238,19 +276,20 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
           // The Store reports rather than throws, so this is a defect; the canvas is still put back before the page is released,
           // and what the accepted state is now is drawn once more, because nobody knows which state the throw left.
           if (host.settle(false).state === 'kept') keepForRecovery();
-          afterwards('mark the accepted state to be drawn again', ports.requestRedraw);
+          redraw();
           throw error;
         }
         const published = answer.status === 'published';
         // H6: the canvas first, as the same owner and while the page is still held.
         const paint = host.settle(published);
         if (paint.state === 'kept') {
-          keepForRecovery();
-          return finish('recovery-required', paint);
+          const gone = keepForRecovery();
+          // A lifetime that ended inside the ending of the command (its release asked for it) has already given the copy up.
+          return finish(lifetimeOver ? 'unmounted' : 'recovery-required', gone ?? paint);
         }
-        if (paint.state === 'left') afterwards('mark the accepted state to be drawn again', ports.requestRedraw);
+        if (paint.state === 'left') redraw();
         if (answer.status === 'published') {
-          afterwards('finish what belongs to the published state', ports.afterPublished);
+          if (!lifetimeOver) afterwards('finish what belongs to the published state', ports.afterPublished);
           return { status: 'published', presentation: answer.presentation, paint };
         }
         say(answer.reason);
@@ -265,7 +304,7 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
             afterwards('release the page', () => operation.release());
             const child = draining;
             if (child) afterwards('let the page go', () => child.finish());
-            afterwards('retry the display backing', ports.retryDisplayBacking);
+            retryDisplay();
           }
         } finally {
           // Whatever the page's retry did, the next command is judged by the page, not by a flag that never came back.
@@ -277,24 +316,11 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
   };
 
   function dispose(): void {
-    if (!recovery) return;
-    // Asked inside an attempt (by a report made during it): the attempt's end does it, once it is over.
-    if (retrying) {
-      disposing = true;
-      return;
-    }
-    disposing = false;
-    const { host, child } = recovery;
-    recovery = null;
-    // One last attempt: with the owner gone it writes nothing and retires the copy; with the owner still here it may put back.
-    let restored = false;
-    afterwards('put the canvas back for the last time', () => {
-      restored = host.retry()?.state === 'restored';
-    });
-    afterwards('give up the copy of the canvas', () => void host.giveUp());
-    if (!restored) afterwards('mark the accepted state to be drawn again', ports.requestRedraw);
-    afterwards('let the page go', () => child.finish());
-    afterwards('retry the display backing', ports.retryDisplayBacking);
+    // For good, and at once: nothing new starts, nothing is kept, said or retried for this owner any more. A command that is
+    // running ends by itself (its owner is revoked with the Store) and gives up a putting back that it could not make.
+    lifetimeOver = true;
+    // Inside an attempt to put the canvas back (a report or a port it calls asked): the attempt's end gives up what it left.
+    if (!retrying) abandonRecovery();
   }
 
   return {
@@ -311,17 +337,15 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
         const paint = host.retry() ?? ({ state: 'kept' } as const);
         if (paint.state === 'kept') return paint;
         recovery = null;
-        if (paint.state === 'left') afterwards('mark the accepted state to be drawn again', ports.requestRedraw);
+        if (paint.state === 'left') redraw();
         afterwards('let the page go', () => child.finish());
-        afterwards('retry the display backing', ports.retryDisplayBacking);
+        retryDisplay();
         return paint;
       } finally {
         retrying = false;
-        // A dispose asked inside the attempt is carried out now, if the attempt left a recovery to dispose; the request never
-        // outlives the attempt, so an attempt that put the canvas back (nothing left to dispose) cannot dispose the next recovery.
-        const disposeAsked = disposing;
-        disposing = false;
-        if (disposeAsked) dispose();
+        // The lifetime ended inside the attempt: what it left (a copy that was kept again) is given up now. There is no request to
+        // carry and none to forget: the lifetime is over for good, and an attempt that put the canvas back left nothing to give up.
+        if (lifetimeOver) abandonRecovery();
       }
     },
     dispose,
