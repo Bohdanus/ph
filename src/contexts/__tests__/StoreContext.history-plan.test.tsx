@@ -1993,3 +1993,245 @@ describe('the commit is the command’s alone', () => {
     mounted.unmount();
   });
 });
+
+describe('a diagnostic that cannot be made changes nothing the command decided', () => {
+  const logger = () =>
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('the logger is gone');
+    });
+  /** A settlement that the conversion of the plan defers, standing in for the asset registrations of a document that has some. */
+  function deferred() {
+    const real = historyAdapter.convertLegacyHistorySafely;
+    const settlement = { commit: vi.fn(), rollback: vi.fn() };
+    vi.spyOn(historyAdapter, 'convertLegacyHistorySafely').mockImplementation((history, options) => {
+      const result = real(history, options);
+      return options?.deferAssetSettlement ? { ...result, settlement: settlement as never } : result;
+    });
+    return settlement;
+  }
+  /** The first release the page runs is the accepting dispatch's own sweep: a throw there comes after the Store has accepted. */
+  function faultAfterAcceptance() {
+    const view = pageView();
+    const real = view.runRelease.bind(view);
+    let first = true;
+    const faults: unknown[] = [];
+    vi.spyOn(view, 'runRelease').mockImplementation(((release: () => unknown) => {
+      if (first) {
+        first = false;
+        const fault = new Error('a step after acceptance');
+        faults.push(fault);
+        throw fault;
+      }
+      return real(release);
+    }) as never);
+    return faults;
+  }
+  async function arranged() {
+    const made = composed();
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const settlement = deferred();
+    return { made, mounted, operation, settlement, before: mounted.store() };
+  }
+
+  it.each([
+    ['an ordinary logger', () => undefined],
+    ['a logger that throws', logger],
+  ])('keeps what the Store accepted when a step after acceptance throws, with %s', async (_name, arm) => {
+    const { made, mounted, operation, settlement, before } = await arranged();
+    const faults = faultAfterAcceptance();
+    arm();
+    const paint = vi.fn(() => true);
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation, paint);
+
+    expect(faults, 'the step after acceptance did throw').toHaveLength(1);
+    expect(outcome, 'published, not refused and not thrown').toEqual({ status: 'published', presentation: 'durable' });
+    expect(mounted.store(), 'the accepted state is the one that was installed').not.toBe(before);
+    expect(mounted.store().historyIndex).toBe(0);
+    expect(paint).toHaveBeenCalledTimes(1);
+    expect(made.releaseDetached, 'what the accepted state holds is not given back').not.toHaveBeenCalled();
+    expect(made.releaseComposite, 'the composition is').toHaveBeenCalledTimes(1);
+    expect(settlement.commit, 'the conversion is committed').toHaveBeenCalledTimes(1);
+    expect(settlement.commit.mock.calls[0][0]).toBe(mounted.store().durableDocument);
+    expect(settlement.rollback).not.toHaveBeenCalled();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('is refused for the reason it was refused, not for the logger, when the drawing throws', async () => {
+    const { made, mounted, operation, settlement, before } = await arranged();
+    logger();
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation, () => {
+      throw new Error('canvas lost');
+    });
+
+    expect(outcome).toEqual({ status: 'refused', reason: 'paint' });
+    expect(mounted.store()).toBe(before);
+    expect(made.releaseDetached).toHaveBeenCalledTimes(1);
+    expect(made.releaseComposite).toHaveBeenCalledTimes(1);
+    expect(settlement.rollback).toHaveBeenCalledTimes(1);
+    expect(settlement.commit).not.toHaveBeenCalled();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('still retires the composition and rolls the conversion back when giving back the layers throws and so does the logger', async () => {
+    const { made, mounted, operation, settlement, before } = await arranged();
+    made.releaseDetached.mockImplementation(() => {
+      throw new Error('the layers would not go');
+    });
+    logger();
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation, () => false);
+
+    expect(outcome).toEqual({ status: 'refused', reason: 'paint' });
+    expect(mounted.store()).toBe(before);
+    expect(made.releaseDetached).toHaveBeenCalledTimes(1);
+    expect(made.releaseComposite, 'the composition is retired whatever the layers did').toHaveBeenCalledTimes(1);
+    expect(settlement.rollback, 'and the conversion is rolled back once').toHaveBeenCalledTimes(1);
+    expect(settlement.commit).not.toHaveBeenCalled();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it.each([
+    ['published', true, 'commit'],
+    ['refused', false, 'rollback'],
+  ] as const)(
+    'still settles the conversion (%s: %s) when retiring the composition throws and so does the logger',
+    async (_name, draws, settled) => {
+      const { made, mounted, operation, settlement } = await arranged();
+      made.releaseComposite.mockImplementation(() => {
+        throw new Error('the composition would not go');
+      });
+      logger();
+
+      const outcome = await publish(mounted, planTo(mounted, 0), operation, () => draws);
+
+      expect(outcome.status).toBe(draws ? 'published' : 'refused');
+      expect(made.releaseComposite).toHaveBeenCalledTimes(1);
+      const other = settled === 'commit' ? 'rollback' : 'commit';
+      expect(settlement[settled], 'the conversion is settled once, the way the command ended').toHaveBeenCalledTimes(1);
+      expect(settlement[other]).not.toHaveBeenCalled();
+      operation.release();
+      mounted.unmount();
+    }
+  );
+
+  it('falls back to the legacy layers when the composed ones are not the renderer\u2019s and giving them back throws with a logger that throws', async () => {
+    const made = composed();
+    (made.composite.layers as Record<string, MaterializedLayer>)[layerId] = {
+      ...made.composite.layers[layerId],
+      bounds: { ...pos, width: pos.width + 50 },
+    };
+    made.releaseDetached.mockImplementation(() => {
+      throw new Error('the layers would not go');
+    });
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    logger();
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation);
+
+    expect(outcome).toEqual({ status: 'published', presentation: 'legacy' });
+    expect(made.releaseDetached, 'it was attempted, once').toHaveBeenCalledTimes(1);
+    expect(made.releaseComposite).toHaveBeenCalledTimes(1);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('refuses a replay that cannot be made as a replay, with a logger that throws', async () => {
+    const { mounted, operation, settlement, before } = await arranged();
+    replayProbe.fail = new Error('the replay cannot be made');
+    logger();
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation);
+
+    expect(outcome.status).toBe('refused');
+    expect((outcome as { reason: string }).reason).toBe('replay');
+    expect(mounted.store()).toBe(before);
+    expect(settlement.commit).not.toHaveBeenCalled();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('refuses a conversion that cannot be read, rolling it back, with a logger that throws', async () => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const before = mounted.store();
+    const real = historyAdapter.convertLegacyHistorySafely;
+    const settlement = { commit: vi.fn(), rollback: vi.fn() };
+    vi.spyOn(historyAdapter, 'convertLegacyHistorySafely').mockImplementation((history, options) => {
+      const result = real(history, options);
+      return options?.deferAssetSettlement
+        ? { ...result, diagnostics: 42 as never, settlement: settlement as never }
+        : result;
+    });
+    logger();
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation);
+
+    expect(outcome).toEqual({ status: 'refused', reason: 'conversion' });
+    expect(settlement.rollback).toHaveBeenCalledTimes(1);
+    expect(mounted.store()).toBe(before);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('is refused as stale, and gives everything back, when the dispatch throws before the Store accepted and the logger throws', async () => {
+    const { made, mounted, operation, settlement, before } = await arranged();
+    const claim = vi.spyOn(DocumentPresentationScope.prototype, 'trackPublishedLease').mockImplementation(() => {
+      throw new Error('the scope would not take the lease');
+    });
+    logger();
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation);
+
+    expect(claim).toHaveBeenCalled();
+    expect(outcome).toEqual({ status: 'refused', reason: 'stale' });
+    expect(mounted.store(), 'nothing was installed').toBe(before);
+    expect(made.releaseDetached).toHaveBeenCalledTimes(1);
+    expect(made.releaseComposite).toHaveBeenCalledTimes(1);
+    expect(settlement.rollback).toHaveBeenCalledTimes(1);
+    expect(settlement.commit).not.toHaveBeenCalled();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('publishes when the sweep of departed bitmaps fails after acceptance and cannot say so', async () => {
+    const { made, mounted, operation, settlement, before } = await arranged();
+    const sweep = vi.spyOn(DocumentPresentationScope.prototype, 'retireUnreferenced').mockImplementation(() => {
+      throw new Error('the sweep failed');
+    });
+    logger();
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation);
+
+    expect(sweep).toHaveBeenCalled();
+    expect(outcome).toEqual({ status: 'published', presentation: 'durable' });
+    expect(mounted.store()).not.toBe(before);
+    expect(made.releaseDetached).not.toHaveBeenCalled();
+    expect(settlement.commit).toHaveBeenCalledTimes(1);
+    expect(settlement.rollback).not.toHaveBeenCalled();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('publishes when the entries the replay skipped cannot be reported', async () => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    replayProbe.diagnostics = [{ code: 'affine-refused', historyId: 'crop', error: new Error('degenerate') }];
+    unreadableRow();
+    logger();
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation);
+
+    expect(outcome).toEqual({ status: 'published', presentation: 'legacy' });
+    operation.release();
+    mounted.unmount();
+  });
+});
