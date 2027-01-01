@@ -244,11 +244,17 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       // Scheduled before anything that can throw, and run after the retirement that is executing is struck off: whatever the
       // custody's end wakes must find no debt.
       queueMicrotask(() => {
-        custody?.();
+        // Each on its own: a custody that cannot end must not keep the display backing from its retry, and neither reports through
+        // a sink that can throw.
+        try {
+          custody?.();
+        } catch (error) {
+          logFault('The custody of the added photo did not end', error);
+        }
         try {
           retryDisplayBacking();
         } catch (error) {
-          console.error('Display backing retry failed', error);
+          logFault('Display backing retry failed', error);
         }
       });
       markDisplayOwed(false);
@@ -674,8 +680,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
           if (drained && published && scratch) {
             const outcome = handBackScratch(scratch, (retried) => {
               if (retried === 'returned') return endOwedCustody(custody);
-              markDisplayOwed(false);
+              // The message first: it is what the user must read, and a failing setter after it changes nothing they need.
               reportMemoryUnconfirmed();
+              markDisplayOwed(false);
             });
             if (outcome === 'owed') {
               // Every producer of this photo has ended. The custody stays beside the scratch, so nothing starts while the
@@ -723,8 +730,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         };
         // The scratch also covers the staged canvases, which a layout effect puts on screen after the photo is published.
         // It stays charged while any of them, or a canvas they replaced, is not known to be freed.
-        // The shared receipt retains the exact unsettled surfaces. Let a later producer retry that receipt
-        // while the numerical scratch remains held. Other unresolved steps still retain the original custody.
+        // The shared receipt retains the exact unsettled surfaces. An add that was not published, or has no scratch to hand back, lets
+        // its custody end below, so that a later producer retries that receipt; a published photo's scratch is still to be handed
+        // back, so its custody stays (the first branch). Other unresolved steps still retain the original custody.
         const reportStagedDebt = () => {
           const retriable = !cleanupUncertain && !outgoingCommitUncertain && pageView().hasUnsettledMemory();
           // A published photo's scratch is still to be handed back, and a refused charge then needs the custody: it stays, and
@@ -945,7 +953,9 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             {displayOwed ? `${DISPLAY_OWED_REASON} ${status}`.trim() : status}
           </span>
           {displayOwed ? (
-            // No dismiss: the held custody keeps every other command from reaching the retry, so this is the way to it.
+            // No dismiss: the held custody keeps ordinary commands out, and this is the way to the retry. (An Add or a Switch step also
+            // retries the page's receipts before it asks for the custody; a retry that succeeds there leaves the custody to end in the
+            // next microtask, so that one click is refused.)
             <button type="button" className="font-semibold whitespace-nowrap underline" onClick={retryOwed}>
               Try again
             </button>
