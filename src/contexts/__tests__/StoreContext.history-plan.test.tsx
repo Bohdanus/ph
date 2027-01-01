@@ -10,14 +10,17 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockImageBitmap, createMockOffscreenCanvas } from '../../__tests__/fixtures/canvas.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
-import { OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
+import { OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
 import * as durableCompositor from '../durable-compositor.ts';
 import { DurableCompositionRefusal, type DurableComposite } from '../durable-compositor.ts';
 import { submitOwnWrite, type EditorAuthority, type EditorOperation } from '../editor-authority.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
 import * as historyAdapter from '../history-adapter.ts';
+import { HistoryReplayEntryError } from '../history-replay.ts';
+import { MissingInsertionAnchorError } from '../layer-utils.ts';
+import { RasterFrameMismatchError } from '../raster-frame.ts';
 import type { DocumentFrame } from '../document-frame.ts';
-import { deriveSetDocumentFrameEntry } from '../history-adapter.ts';
+import { deriveSetDocumentFrameEntry, deriveSetLayerPropertiesEntry } from '../history-adapter.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { BitmapSource } from '../general-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
@@ -44,6 +47,25 @@ vi.mock('../editor-authority.ts', async (importOriginal) => {
       const authority = actual.createEditorAuthority(...args);
       created.authorities.push(authority);
       return authority;
+    },
+  };
+});
+
+/** The one port of the replay the Store calls: it delegates to the real builder, and records what it was asked, or fails or reports on demand. */
+const replayProbe = vi.hoisted(() => ({
+  calls: [] as { accepted: unknown; entries: unknown; targetIndex: number; switched: boolean; dpr: number }[],
+  fail: undefined as unknown,
+  diagnostics: undefined as unknown,
+}));
+vi.mock('../history-replay-build.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../history-replay-build.ts')>();
+  return {
+    ...actual,
+    buildHistoryReplay: (input: Parameters<typeof actual.buildHistoryReplay>[0]) => {
+      replayProbe.calls.push(input);
+      if (replayProbe.fail !== undefined) throw replayProbe.fail;
+      const built = actual.buildHistoryReplay(input);
+      return replayProbe.diagnostics ? { ...built, diagnostics: replayProbe.diagnostics as never } : built;
     },
   };
 });
@@ -220,17 +242,12 @@ function unreadableRow() {
   });
 }
 
-/** A plan to a row of the accepted history, made against the Store as it is now. The layers are the accepted ones, as for an edit that has none of its own. */
+/** A plan to a row of the accepted history, made against the Store as it is now. The replay is the Store's own: the plan carries none. */
 function planTo(mounted: Mounted, cursor: number, extra: Partial<HistoryPlan> = {}): HistoryPlan {
   const state = mounted.store();
-  const target =
-    cursor === 0
-      ? { documentFrame: frame, totalSize: size }
-      : { documentFrame: cropped, totalSize: { width: cropped.width, height: cropped.height } };
   return {
     base: state,
     request: { kind: 'jump', historyId: state.history[cursor].id },
-    updates: target,
     ...extra,
   };
 }
@@ -306,6 +323,9 @@ const observed = (state: StoreData) => ({
 beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  replayProbe.calls.length = 0;
+  replayProbe.fail = undefined;
+  replayProbe.diagnostics = undefined;
 });
 
 afterEach(() => {
@@ -372,40 +392,7 @@ describe('a plan with a durable presentation', () => {
     mounted.unmount();
   });
 
-  it('keeps what landed while it composed when the plan brings no layers of its own: a promotion survives', async () => {
-    const made = composed();
-    // The promotion turns the staged canvas into a bitmap of the layer's own size, which is what keeps the layer renderer-identical.
-    vi.stubGlobal('createImageBitmap', async () => createMockImageBitmap(pos.width, pos.height));
-    const mounted = mountOpen();
-    // A staged presentation cache on the layer, which a promotion will turn into its bitmap.
-    const staged = createMockOffscreenCanvas(pos.width, pos.height) as unknown as BitmapSource;
-    act(() => {
-      mounted.rendered().publishRuntimePresentation({
-        ...mounted.store().layers,
-        [layerId]: { ...mounted.store().layers[layerId], tmpCanvas: staged },
-      });
-    });
-    const accepted = mounted.store().layers[layerId].bitmap;
-    expect(mounted.store().layers[layerId].tmpCanvas).toBe(staged);
-    const operation = hold(mounted);
-    let promoted: unknown;
-    vi.spyOn(durableCompositor, 'composeDurableDocument').mockImplementation(async () => {
-      // A promotion only settles what an earlier owner issued, so the page admits it while a command holds it, in the middle of the composition.
-      mounted.rendered().promoteLayerPresentation({ layerId, canvas: staged });
-      for (let tick = 0; tick < 10; tick++) await Promise.resolve();
-      promoted = mounted.store().layers[layerId].bitmap;
-      return made.composite;
-    });
-    const outcome = await publish(mounted, planTo(mounted, 0), operation);
-    expect(outcome).toEqual({ status: 'published', presentation: 'durable' });
-    expect(promoted, 'the promotion did land while the command held the page').not.toBe(accepted);
-    expect(mounted.store().layers[layerId].bitmap, 'and the published layers keep it').toBe(promoted);
-    expect(mounted.store().layers[layerId].tmpCanvas).toBe(made.bitmap);
-    operation.release();
-    mounted.unmount();
-  });
-
-  it('replaces the layers with the plan\u2019s own, as a navigation does: a promotion that landed meanwhile is given back, not kept', async () => {
+  it('replaces the layers with the replay\u2019s own, as a navigation does: a promotion that landed meanwhile is given back, not kept', async () => {
     const made = composed();
     const promotedBitmap = createMockImageBitmap(pos.width, pos.height);
     const closed = vi.spyOn(promotedBitmap as unknown as { close: () => void }, 'close');
@@ -424,16 +411,46 @@ describe('a plan with a durable presentation', () => {
       for (let tick = 0; tick < 10; tick++) await Promise.resolve();
       return made.composite;
     });
-    const own = layer();
-    const plan = planTo(mounted, 0);
-    const outcome = await publish(
-      mounted,
-      { ...plan, updates: { ...plan.updates, layers: { [layerId]: own } } },
-      operation
-    );
+    // The opening row holds the layer as it was opened: the replay of the first row shows it, with the bitmap it holds.
+    const opened = mounted.store().history[0].documentSource!.layers[layerId].bitmap;
+    const outcome = await publish(mounted, planTo(mounted, 0), operation);
     expect(outcome).toEqual({ status: 'published', presentation: 'durable' });
-    expect(mounted.store().layers[layerId].bitmap, 'the plan\u2019s layers are the published ones').toBe(own.bitmap);
+    expect(mounted.store().layers[layerId].bitmap, 'the replay\u2019s layers are the published ones').toBe(opened);
     expect(closed, 'the promoted bitmap nothing shows any more is retired after the commit').toHaveBeenCalledTimes(1);
+    operation.release();
+    mounted.unmount();
+  });
+});
+
+describe('a plan over layers the accepted state has moved past', () => {
+  it('lays the presentation over the replay’s own layers: the first row shows the layer as it was, not as the accepted state has it now', async () => {
+    const made = composed();
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
+    const mounted = mountOpen();
+    const dim: HistoryItem = {
+      id: 'plan-doc-dim',
+      actionName: SET_LAYER_OPACITY_ACTION,
+      layerId,
+      args: { opacity: 0.5 },
+    };
+    mounted.dispatch({
+      type: 'COMMIT_DOCUMENT_EDIT',
+      payload: {
+        updates: { layers: { [layerId]: { ...mounted.store().layers[layerId], opacity: 0.5 } } },
+        historyItem: dim,
+        durableEntry: deriveSetLayerPropertiesEntry(dim)!,
+      },
+    });
+    expect(mounted.store().layers[layerId].opacity, 'the accepted layer is dimmed').toBe(0.5);
+    const operation = hold(mounted);
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      status: 'published',
+      presentation: 'durable',
+    });
+    for (const state of [mounted.store(), mounted.rendered()]) {
+      expect(state.historyIndex).toBe(0);
+      expect(state.layers[layerId].opacity, 'the row before the dimming shows the layer undimmed').toBe(1);
+    }
     operation.release();
     mounted.unmount();
   });
@@ -848,18 +865,6 @@ describe('a plan that is refused', () => {
     expect(made.releaseDetached).toHaveBeenCalledTimes(1);
   });
 
-  it('when the plan carries no frame for a row that changes it: refused whole as incoherent, not as a race', async () => {
-    const { outcome, paint, made } = await refusedRun(async (mounted, operation) => {
-      const drawn = vi.fn(() => true);
-      const plan = planTo(mounted, 0);
-      const odd = { ...plan, updates: { totalSize: size } as HistoryPlan['updates'] };
-      return { outcome: await publish(mounted, odd, operation, drawn), paint: drawn };
-    });
-    expect(outcome).toEqual({ status: 'refused', reason: 'incoherent' });
-    expect(paint).not.toHaveBeenCalled();
-    expect(made.releaseDetached).toHaveBeenCalledTimes(1);
-  });
-
   it.each([
     ['the composition resolves', 1, async (made: ReturnType<typeof composed>) => made.composite],
     [
@@ -1129,7 +1134,7 @@ describe('the drawing is the host’s code: what it does is judged again before 
   });
 });
 
-describe('a plan is the Store’s own once it is offered, and it is not the caller’s to write', () => {
+describe('a plan is a request, and the replay is the Store’s own: it is not the caller’s to write', () => {
   /** A plan whose objects are its own, so that a mutation through them cannot reach another test. */
   const ownPlan = (mounted: Mounted, cursor = 0): HistoryPlan => {
     const made = planTo(mounted, cursor);
@@ -1137,19 +1142,16 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
     return {
       base: { documentId, documentRevision, branchRevision, historyIndex, history },
       request: { ...made.request },
-      updates: { documentFrame: { ...frame }, totalSize: { ...size }, activeLayerId: layerId },
     };
   };
   /** Everything a caller could reach through what it handed over. */
   const tamper = (plan: HistoryPlan) => {
     const loose = plan as unknown as {
-      updates: { documentFrame: { width: number }; totalSize: { width: number }; [key: string]: unknown };
+      base: { branchRevision: number; history: unknown };
       request: { historyId: string; kind: string };
     };
-    loose.updates.documentFrame.width = 1;
-    loose.updates.totalSize.width = 1;
-    loose.updates.fileName = 'unrelated.png';
-    loose.updates.activeLayerId = 'elsewhere';
+    loose.base.branchRevision = 99;
+    loose.base.history = [];
     loose.request.historyId = 'elsewhere';
     loose.request.kind = 'toggle';
   };
@@ -1158,7 +1160,7 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
       expect(state.documentFrame).toEqual(frame);
       expect(state.totalSize).toEqual(size);
       expect(state.fileName).toBe(before.fileName);
-      expect(state.activeLayerId, 'the plan’s own value, not the tampered one').toBe(layerId);
+      expect(state.activeLayerId).toBe(layerId);
       expect(state.historyIndex).toBe(0);
       expect(state.history.map(({ id }) => id)).toEqual(before.history.map(({ id }) => id));
       expect(state.history.some((item) => item.disabled)).toBe(false);
@@ -1191,16 +1193,38 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
     }
   );
 
-  it('carries no field a navigation does not write: a key that is not one of them is ignored', async () => {
+  it('carries nothing of its own into the replay: an `updates` offer, of any field, is not read', async () => {
+    const made = composed();
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
     const mounted = mountOpen();
     const operation = hold(mounted);
     const before = mounted.store();
-    const plan = ownPlan(mounted);
-    (plan.updates as Record<string, unknown>).fileName = 'unrelated.png';
-    unreadableRow();
-    const outcome = await publish(mounted, plan, operation);
-    expect(outcome).toEqual({ status: 'published', presentation: 'legacy' });
-    expect(mounted.store().fileName).toBe(before.fileName);
+    const hijack = layer('hijack', 7);
+    const offer = {
+      ...ownPlan(mounted),
+      updates: {
+        layers: { hijack },
+        deletedLayers: { hijack },
+        activeLayerId: 'hijack',
+        totalSize: { width: 1, height: 1 },
+        documentFrame: { x: 0, y: 0, width: 1, height: 1 },
+        documentResolution: 1,
+        selections: [{ id: 'hijack' }],
+        activeSelectionId: 'hijack',
+        fileName: 'unrelated.png',
+      },
+    } as HistoryPlan;
+    expect(await publish(mounted, offer, operation)).toEqual({ status: 'published', presentation: 'durable' });
+    for (const state of [mounted.store(), mounted.rendered()]) {
+      expect(Object.keys(state.layers)).toEqual([layerId]);
+      expect(state.deletedLayers).toEqual({});
+      expect(state.activeLayerId).toBe(layerId);
+      expect(state.documentFrame).toEqual(frame);
+      expect(state.totalSize).toEqual(size);
+      expect(state.documentResolution).toBe(before.documentResolution);
+      expect(state.selections).toEqual([]);
+      expect(state.fileName).toBe(before.fileName);
+    }
     operation.release();
     mounted.unmount();
   });
@@ -1231,24 +1255,6 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
     }
   );
 
-  it('keeps the size it was given when it brings no frame to derive it from', async () => {
-    const mounted = mountOpen();
-    const operation = hold(mounted);
-    const given = { width: 123, height: 45 };
-    const plan: HistoryPlan = { ...planTo(mounted, 0), updates: { totalSize: { ...given } } };
-    const paint = vi.fn(() => {
-      (plan.updates.totalSize as { width: number }).width = 1;
-      return true;
-    });
-    unreadableRow();
-    const outcome = await publish(mounted, plan, operation, paint);
-    expect(outcome).toEqual({ status: 'published', presentation: 'legacy' });
-    expect(mounted.store().totalSize).toEqual(given);
-    expect(mounted.rendered().totalSize).toEqual(given);
-    operation.release();
-    mounted.unmount();
-  });
-
   it('reads the base and the request once, at the offer: not after it has waited for the end of a release phase', async () => {
     const mounted = mountOpen();
     const operation = hold(mounted);
@@ -1276,7 +1282,7 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
     const operation = hold(mounted);
     const before = mounted.store();
     const plan = ownPlan(mounted);
-    Object.defineProperty(plan, 'updates', {
+    Object.defineProperty(plan, 'base', {
       get() {
         throw new Error('unreadable');
       },
@@ -1298,7 +1304,6 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
     const plan: HistoryPlan = {
       ...planTo(mounted, 0),
       request: { kind: 'toggle', historyId: cropRow.id },
-      updates: { documentFrame: { ...frame }, totalSize: { ...size } },
     };
     const outcome = await publish(mounted, plan, operation);
     expect(outcome).toEqual({ status: 'published', presentation: 'durable' });
@@ -1314,40 +1319,28 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
     mounted.unmount();
   });
 
-  it('carries the eight fields a navigation writes, as copies: what the caller does to its own lists and records afterwards is not published', async () => {
-    const mounted = mountOpen();
+  it('publishes the eight fields a navigation writes from its own replay of the rows: the first row of a two-layer document', async () => {
+    const mounted = mountOpen('plan-eight', [layerId, secondLayerId]);
+    // The lower layer is the active one: the replay keeps it while the row has it, and takes the top layer when it does not.
+    mounted.dispatch({ type: 'SET_ACTIVE_LAYER', payload: layerId });
+    const before = mounted.store();
+    expect(before.activeLayerId).toBe(layerId);
     const operation = hold(mounted);
-    const selections = [{ id: 'sel-1' }, { id: 'sel-2' }] as never as StoreData['selections'];
-    const deletedLayers: LayersRecord = { gone: layer('gone', 3) };
-    const layers: LayersRecord = { [layerId]: layer() };
-    const plan: HistoryPlan = {
-      ...planTo(mounted, 0),
-      updates: {
-        layers,
-        deletedLayers,
-        activeLayerId: layerId,
-        totalSize: { ...size },
-        documentFrame: { ...frame },
-        documentResolution: 300,
-        selections,
-        activeSelectionId: 'sel-2',
-      },
-    };
-    const paint = vi.fn(() => {
-      (selections as unknown[]).push({ id: 'sel-3' });
-      deletedLayers.another = layer('another', 4);
-      layers.extra = layer('extra', 5);
-      return true;
-    });
     unreadableRow();
-    expect(await publish(mounted, plan, operation, paint)).toEqual({ status: 'published', presentation: 'legacy' });
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      status: 'published',
+      presentation: 'legacy',
+    });
     for (const state of [mounted.store(), mounted.rendered()]) {
-      expect(state.selections.map(({ id }) => id)).toEqual(['sel-1', 'sel-2']);
-      expect(state.activeSelectionId).toBe('sel-2');
-      expect(Object.keys(state.deletedLayers)).toEqual(['gone']);
-      expect(Object.keys(state.layers)).toEqual([layerId]);
-      expect(state.documentResolution).toBe(300);
-      expect(state.activeLayerId).toBe(layerId);
+      expect(Object.keys(state.layers).sort()).toEqual([layerId, secondLayerId]);
+      expect(state.deletedLayers).toEqual(before.deletedLayers);
+      expect(state.deletedLayers, 'a copy, never the accepted record').not.toBe(before.deletedLayers);
+      expect(state.activeLayerId, 'kept while the row still has it').toBe(layerId);
+      expect(state.totalSize).toEqual(size);
+      expect(state.documentFrame).toEqual(frame);
+      expect(state.documentResolution).toBe(before.documentResolution);
+      expect(state.selections).toEqual([]);
+      expect(state.activeSelectionId).toBeNull();
     }
     operation.release();
     mounted.unmount();
@@ -1368,21 +1361,6 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
     });
     expect(mounted.store().documentFrame).toEqual(frame);
     expect(mounted.rendered().documentFrame).toEqual(frame);
-    operation.release();
-    mounted.unmount();
-  });
-
-  it('when the frame it brings is not a frame: refused before anything is converted, composed or drawn', async () => {
-    const compose = vi.spyOn(durableCompositor, 'composeDurableDocument');
-    const mounted = mountOpen();
-    const operation = hold(mounted);
-    const before = mounted.store();
-    const paint = vi.fn(() => true);
-    const plan: HistoryPlan = { ...planTo(mounted, 0), updates: { documentFrame: { ...frame, width: Number.NaN } } };
-    expect(await publish(mounted, plan, operation, paint)).toEqual({ status: 'refused', reason: 'incoherent' });
-    expect(compose).not.toHaveBeenCalled();
-    expect(paint).not.toHaveBeenCalled();
-    expect(mounted.store()).toBe(before);
     operation.release();
     mounted.unmount();
   });
@@ -1519,6 +1497,170 @@ describe('a plan is the Store’s own once it is offered, and it is not the call
     expect(second.status).toBe('published');
     const third = await publish(mounted, planTo(mounted, 0), operation);
     expect(third).toEqual({ status: 'refused', reason: 'operation' });
+    operation.release();
+    mounted.unmount();
+  });
+});
+
+describe('the replay is made by the Store, in the step that judged the plan', () => {
+  it('is made once, over the accepted state that was judged, with the derived timeline and the display ratio of the page', async () => {
+    const made = composed();
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(made.composite);
+    vi.stubGlobal('devicePixelRatio', 2);
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const accepted = mounted.store();
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      status: 'published',
+      presentation: 'durable',
+    });
+    expect(replayProbe.calls).toHaveLength(1);
+    const [call] = replayProbe.calls;
+    expect(call.accepted, 'the accepted state as the judge read it, not a copy the caller made').toBe(accepted);
+    expect(call.entries, 'the rows of a jump are the accepted rows').toBe(accepted.history);
+    expect(call.targetIndex).toBe(0);
+    expect(call.switched, 'a jump is not compared with the accepted timeline').toBe(false);
+    expect(call.dpr).toBe(2);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('compares a toggle with the accepted rows: the replay is a switch, over the derived rows, at the cursor the toggle leaves', async () => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const accepted = mounted.store();
+    unreadableRow();
+    const plan = planTo(mounted, 1, { request: { kind: 'toggle', historyId: accepted.history[1].id } });
+    expect(await publish(mounted, plan, operation)).toEqual({ status: 'published', presentation: 'legacy' });
+    const [call] = replayProbe.calls;
+    expect(call.switched).toBe(true);
+    expect(call.targetIndex, 'the cursor stays where it was').toBe(accepted.historyIndex);
+    const rows = call.entries as HistoryItem[];
+    expect(rows.map(({ id, disabled }) => [id, Boolean(disabled)])).toEqual([
+      [accepted.history[0].id, false],
+      [accepted.history[1].id, true],
+    ]);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('is not made for a plan that is refused before it: an ended operation, a stale base, a row that is not there, a plan that cannot be read', async () => {
+    const mounted = mountOpen();
+    const ended = hold(mounted);
+    ended.release();
+    expect(await publish(mounted, planTo(mounted, 0), ended)).toEqual({ status: 'refused', reason: 'operation' });
+
+    const operation = hold(mounted);
+    const stale = planTo(mounted, 0);
+    ownEdit(mounted, operation);
+    expect(await publish(mounted, stale, operation)).toEqual({ status: 'refused', reason: 'stale' });
+    expect(
+      await publish(mounted, planTo(mounted, 0, { request: { kind: 'jump', historyId: 'elsewhere' } }), operation)
+    ).toEqual({ status: 'refused', reason: 'incoherent' });
+    const unreadable = planTo(mounted, 0);
+    Object.defineProperty(unreadable, 'request', {
+      get() {
+        throw new Error('unreadable');
+      },
+    });
+    expect(await publish(mounted, unreadable, operation)).toEqual({ status: 'refused', reason: 'incoherent' });
+    expect(replayProbe.calls, 'nothing was replayed for any of them').toHaveLength(0);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('waits for the end of a release phase first: the replay is made after it, over the state then accepted', async () => {
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    unreadableRow();
+    const finish = insideRelease();
+    const pending = mounted.rendered().publishHistoryPlan(planTo(mounted, 0), operation, () => true);
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(replayProbe.calls, 'no native work while a release callback runs').toHaveLength(0);
+    finish();
+    await act(async () => {
+      await pending;
+    });
+    expect(replayProbe.calls).toHaveLength(1);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it.each([
+    ['a layer that would lose its place in the stack', new MissingInsertionAnchorError('layer-9'), 'anchor-missing'],
+    [
+      'the same, named by the entry replay was at',
+      new HistoryReplayEntryError('crop', SET_DOCUMENT_FRAME_ACTION, new MissingInsertionAnchorError('layer-9')),
+      'anchor-missing',
+    ],
+    [
+      'a switch that would leave a later edit outside the pixels it gets',
+      new RasterFrameMismatchError(false),
+      'raster-changed',
+    ],
+    ['a switch that could not be checked', new RasterFrameMismatchError(true), 'raster-unchecked'],
+    ['any other failure of replay', new Error('a processor threw'), 'failed'],
+    ['a thing that is not an error', 'refused', 'failed'],
+  ] as const)(
+    'when replay fails with %s: refused as a replay and why, nothing converted, composed or drawn, nothing published, the operation not used up',
+    async (_name, failure, why) => {
+      const compose = vi.spyOn(durableCompositor, 'composeDurableDocument');
+      const convert = vi.spyOn(historyAdapter, 'convertLegacyHistorySafely');
+      const mounted = mountOpen();
+      const operation = hold(mounted);
+      const before = mounted.store();
+      const paint = vi.fn(() => true);
+      // Opening the document converted its rows; what is asked is whether the plan converts anything.
+      convert.mockClear();
+      replayProbe.fail = failure;
+      expect(await publish(mounted, planTo(mounted, 0), operation, paint)).toEqual({
+        status: 'refused',
+        reason: 'replay',
+        failure: why,
+      });
+      expect(compose).not.toHaveBeenCalled();
+      expect(convert).not.toHaveBeenCalled();
+      expect(paint).not.toHaveBeenCalled();
+      expect(mounted.store(), 'the accepted document is as it was').toBe(before);
+      // A refused attempt does not use the operation up: the same command can ask again once the cause is gone.
+      replayProbe.fail = undefined;
+      unreadableRow();
+      expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+        status: 'published',
+        presentation: 'legacy',
+      });
+      operation.release();
+      mounted.unmount();
+    }
+  );
+
+  it('reports the entries replay skipped once the replay is accepted, and not when it is refused', async () => {
+    const diagnostics = [{ code: 'affine-refused', historyId: 'crop', error: new Error('degenerate') }];
+    const mounted = mountOpen();
+    const refusing = hold(mounted);
+    replayProbe.diagnostics = diagnostics;
+    expect(await publish(mounted, planTo(mounted, 0), refusing, () => false)).toEqual({
+      status: 'refused',
+      reason: 'paint',
+    });
+    expect(console.error).not.toHaveBeenCalledWith(
+      'History replay skipped an entry (affine-refused)',
+      expect.anything()
+    );
+    refusing.release();
+
+    const operation = hold(mounted);
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      status: 'published',
+      presentation: 'legacy',
+    });
+    expect(console.error).toHaveBeenCalledWith(
+      'History replay skipped an entry (affine-refused)',
+      diagnostics[0].error
+    );
     operation.release();
     mounted.unmount();
   });
