@@ -726,14 +726,38 @@ describe('interleaved axial gate (PEWORK-2134)', () => {
   // Distinct red/blue vs green changes, an opaque grayscale edge, and low-alpha fringe hues.
   // These literal gate and full-output pins were measured against the original split-plane implementation.
   const data = Uint8ClampedArray.of(
-    0, 0, 0, 255,
-    180, 26, 220, 255,
-    244, 244, 244, 255,
-    30, 180, 40, 255,
-    255, 255, 255, 255,
-    160, 20, 200, 0,
-    20, 170, 35, 1,
-    0, 0, 0, 255
+    0,
+    0,
+    0,
+    255,
+    180,
+    26,
+    220,
+    255,
+    244,
+    244,
+    244,
+    255,
+    30,
+    180,
+    40,
+    255,
+    255,
+    255,
+    255,
+    255,
+    160,
+    20,
+    200,
+    0,
+    20,
+    170,
+    35,
+    1,
+    0,
+    0,
+    0,
+    255
   );
   const narrowParams = { ...DEFAULTS, fringeWidth: 0, reach: 1 };
 
@@ -766,12 +790,30 @@ describe('interleaved axial gate (PEWORK-2134)', () => {
 
   it('preserves the former zero-filled split plane for a missing final interleaved channel', () => {
     const rgba = Uint8ClampedArray.of(
-      108, 188, 79, 255,
-      180, 206, 108, 255,
-      101, 161, 78, 255,
-      15, 198, 129, 255,
-      84, 180, 48, 255,
-      129, 74, 209, 255
+      108,
+      188,
+      79,
+      255,
+      180,
+      206,
+      108,
+      255,
+      101,
+      161,
+      78,
+      255,
+      15,
+      198,
+      129,
+      255,
+      84,
+      180,
+      48,
+      255,
+      129,
+      74,
+      209,
+      255
     );
     const linear = new Int32Array(18);
     const alpha = new Uint8Array(6).fill(255);
