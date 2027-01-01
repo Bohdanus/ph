@@ -456,7 +456,15 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!overlayCtxRef.current) return;
+    // A press that could draw nothing claims neither the pointer nor the document. A pointer that already owns a
+    // stroke still goes to the hook, which is how a lost release is noticed.
+    const inkless = args.alpha === 0 && args.blockStamp !== true;
+    if (inkless && claimedPointerIdRef.current !== event.pointerId) return;
     if (!isPointerDownValid(event)) return;
+    if (inkless) {
+      releasePointer();
+      return;
+    }
 
     // The stroke commits from `handlePointerUp`, so the press-to-release window is exactly the
     // window a document-mutating shortcut would corrupt: an undo there replaces `selections` from
@@ -538,6 +546,8 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     // The final flush below consumes the live tiles before the stroke gives them back.
     cancelDrawingFrame();
     try {
+      // The opacity can reach zero while the stroke is held; it must not add a layer nobody can see.
+      if (args.alpha === 0 && args.blockStamp !== true) return;
       currentPointRef.current = coords;
       const lastPoint = pointsRef.current[pointsRef.current.length - 1];
       if (wasSpray) {
