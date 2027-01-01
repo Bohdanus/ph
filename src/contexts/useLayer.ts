@@ -461,14 +461,15 @@ export const useLayers = () => {
   ] = storeContext;
   const renderedFrom = numberOfSnapshot(storeContext[0]);
 
+  /** A write that claims to be a command's own, and is not: refused before anything is built, discarded or closed. */
+  const deniesOwner = (owned: OwnedSubmit | undefined) => owned !== undefined && !isAdmittedOperation(owned);
+
   /**
    * Asked at the entry of a writer: the Store would refuse its edit only after it had dropped a preview or a draft (PEWORK-1664).
    * A write is refused here, before it builds or touches anything, while the releases of the previous transition run, and while a
    * semantic command (a History command) holds the page unless the write is that command's own (`owned`): the draft, the preview
    * and the overlay it was about to consume are then left as they are.
    */
-  /** A write that claims to be a command's own, and is not: refused before anything is built, discarded or closed. */
-  const deniesOwner = (owned: OwnedSubmit | undefined) => owned !== undefined && !isAdmittedOperation(owned);
   const refusesEdits = (owned = false) => (isReleasingBackings?.() ?? false) || (!owned && pageView().operationHeld());
 
   const setToolArgs = useSetToolArgs();
@@ -1248,6 +1249,13 @@ export const useLayers = () => {
       actionName: REPLACE_LAYER_SOURCE_ACTION,
       args: { source: nextLayer.source },
     } as const;
+    // The replacement's raster is private until the Store accepts it: given back when the write is refused, and when anything that
+    // builds or permits the write throws before the dispatch.
+    const refuse = () => {
+      if (nextLayer.tmpCanvas && nextLayer.tmpCanvas !== layer.tmpCanvas && 'width' in nextLayer.tmpCanvas)
+        retireCanvas(nextLayer.tmpCanvas);
+      return null;
+    };
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
     try {
       planned = planHistoryAppend({
@@ -1263,22 +1271,30 @@ export const useLayers = () => {
     } catch (error) {
       console.error('Unable to plan durable history for a layer source edit', error);
     }
+    let historyItem: ReturnType<typeof createHistoryItem>;
+    try {
+      historyItem = planned?.entry ?? createHistoryItem(item);
+    } catch (error) {
+      refuse();
+      throw error;
+    }
     const action = {
       type: 'COMMIT_DOCUMENT_EDIT' as const,
       payload: {
         updates: { layers: { ...current.layers, [id]: nextLayer } },
-        historyItem: planned?.entry ?? createHistoryItem(item),
+        historyItem,
         durableEntry: planned?.durableEntry,
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
     };
-    // The replacement's raster is private until the Store accepts it; refused, only that is given back.
-    const refuse = () => {
-      if (nextLayer.tmpCanvas && nextLayer.tmpCanvas !== layer.tmpCanvas && 'width' in nextLayer.tmpCanvas)
-        retireCanvas(nextLayer.tmpCanvas);
-      return null;
-    };
-    if (owned && !submitOwnWrite(owned, action)) return refuse();
+    let permitted: boolean;
+    try {
+      permitted = !owned || submitOwnWrite(owned, action);
+    } catch (error) {
+      refuse();
+      throw error;
+    }
+    if (!permitted) return refuse();
     let thrown: { error: unknown } | undefined;
     try {
       dispatch(action);
@@ -1665,25 +1681,6 @@ export const useLayers = () => {
     return true;
   };
 
-  // honestly, the only dirty tool that needs saving is text and maybe crop
-  /**
-   * `ownedLayerId` is the ownership scope, and `undefined` is "every preview the map holds".
-   * It is `LayerId | undefined` and not `LayerId | null | undefined` so an absent scope has ONE
-   * spelling: the type can no longer be read as "null means unscoped", which would be a second
-   * way to say the same thing that a call site could use by accident. The one scoped caller
-   * narrows its id to `LayerId` before it gets here (`updateLayerByTool` returns above unless
-   * `id` is truthy), so nothing has to pass `null`.
-   *
-   * The tool switch, the merge, the new-document and the export paths own no single layer and
-   * must land all of them, which is what an unscoped call means. A caller committing ONE layer's
-   * edit — only `updateLayerByTool` does, and it appends exactly one `TOOL_ACTION` entry for
-   * exactly one layer — names that layer instead. Folding the rest of the preview map into the
-   * record it publishes would put another layer's draft pixels into committed state that no
-   * history entry reproduces, and clearing that preview would make them unrecoverable: a later
-   * navigation clears the drafts and rebuilds every layer from the timeline, which names no
-   * change to the layer whose pixels were published. So a scoped call leaves every preview and
-   * every dirty cache it does not own exactly where it found them.
-   */
   /**
    * A Text draft's write, judged by the Store's receipt for the exact action it dispatched and not by whether the write returned
    * (PEMSG-11350). A fault before the receipt is the caller's error: nothing was written, the draft stays and the writer gave back
@@ -1710,6 +1707,25 @@ export const useLayers = () => {
     }
   };
 
+  // honestly, the only dirty tool that needs saving is text and maybe crop
+  /**
+   * `ownedLayerId` is the ownership scope, and `undefined` is "every preview the map holds".
+   * It is `LayerId | undefined` and not `LayerId | null | undefined` so an absent scope has ONE
+   * spelling: the type can no longer be read as "null means unscoped", which would be a second
+   * way to say the same thing that a call site could use by accident. The one scoped caller
+   * narrows its id to `LayerId` before it gets here (`updateLayerByTool` returns above unless
+   * `id` is truthy), so nothing has to pass `null`.
+   *
+   * The tool switch, the merge, the new-document and the export paths own no single layer and
+   * must land all of them, which is what an unscoped call means. A caller committing ONE layer's
+   * edit — only `updateLayerByTool` does, and it appends exactly one `TOOL_ACTION` entry for
+   * exactly one layer — names that layer instead. Folding the rest of the preview map into the
+   * record it publishes would put another layer's draft pixels into committed state that no
+   * history entry reproduces, and clearing that preview would make them unrecoverable: a later
+   * navigation clears the drafts and rebuilds every layer from the timeline, which names no
+   * change to the layer whose pixels were published. So a scoped call leaves every preview and
+   * every dirty cache it does not own exactly where it found them.
+   */
   const commitDirtyTool = (
     deferDispatch = false,
     ownedLayerId?: LayerId,
@@ -1723,7 +1739,7 @@ export const useLayers = () => {
     const requestIsCurrentDocument =
       requestState.documentId === documentId && requestState.documentRevision === documentRevision;
     // A command's own flush is the Text draft and nothing else: any other tool's commit goes through no permit.
-    if (owned && toolName !== 'text') return null;
+    if (owned && (toolName !== 'text' || ownedLayerId !== undefined)) return null;
     // Before any of the branches below, which close a Text draft with no Store write to refuse. The dry run that keeps previews is
     // never Text's; a Text draft asked that way is refused like any other flush while a command holds the page.
     if (deniesOwner(owned)) return null;
