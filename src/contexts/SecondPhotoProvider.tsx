@@ -28,6 +28,7 @@ import { createOpenTicket } from './open-ticket.ts';
 import {
   hasSecondPhotoOpenAdmission,
   isSecondPhotoOpenFeatureEnabled,
+  newPhotoSubmitRefusal,
   reserveBlankPhoto,
   reserveSecondPhotoOpen,
   type OutgoingPhotoHold,
@@ -751,7 +752,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
     void (async () => {
       let params: NewDocumentBlankParams | null = null;
       try {
-        params = await openNewImageDialog();
+        params = await openNewImageDialog(newPhotoSubmitRefusal);
       } catch (error) {
         console.error('The New dialog could not be shown', error);
       }

@@ -17,6 +17,8 @@ interface NewImageDialogProps {
   // in pixels names no resolution, so none is sent and the document has none; Image Size can set one.
   // Editing either dimension makes the preset `custom` again, which hides the field.
   onCreate: (params: NewDocumentBlankParams) => void;
+  /** Asked at each submit. A message keeps the dialog open, with its inputs, and `onCreate` is not called. */
+  refuseSubmit?: () => string | null;
 }
 
 const MAX_SIDE = 10000;
@@ -70,13 +72,14 @@ function PresetIcon({ id }: { id: string }): ReactNode {
   );
 }
 
-const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
+const NewImageDialog = ({ onClose, onCreate, refuseSubmit }: NewImageDialogProps) => {
   const [width, setWidth] = useState(800);
   const [height, setHeight] = useState(600);
   const [presetId, setPresetId] = useState<string>('custom');
   const [dpi, setDpi] = useState<number>(300);
   const [background, setBackground] = useState<string>('#ffffff');
   const [opacity, setOpacity] = useState<number>(1);
+  const [refusal, setRefusal] = useState<string | null>(null);
 
   // The tiles and the Preset select are two views of the same choice and share this one handler.
   const choosePreset = (id: string) => {
@@ -99,6 +102,9 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
 
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    const refused = refuseSubmit?.() ?? null;
+    setRefusal(refused);
+    if (refused) return;
     onCreate({
       color: background,
       opacity,
@@ -358,6 +364,11 @@ const NewImageDialog = ({ onClose, onCreate }: NewImageDialogProps) => {
               </div>
             </div>
             <div className="flex items-center justify-end rounded-b border-t border-solid border-gray-200 p-4 dark:border-gray-700">
+              {refusal && (
+                <p role="alert" className="mb-0 mr-auto pr-3 text-sm text-gray-700 dark:text-gray-300">
+                  {refusal}
+                </p>
+              )}
               <button
                 className={`${DIALOG_SECONDARY_BUTTON} border border-gray-300 dark:border-gray-600`}
                 type="button"
