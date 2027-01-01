@@ -481,6 +481,13 @@ const cloneStroke = (
         : null;
   if (!offset) return;
 
+  // A composite read can be the size of the document. When every dab is clipped away, nothing samples it. A centre that
+  // is not a number keeps a span and so keeps the read.
+  if (composite && centers.every((center) => !dabSpan(center, settings.size / 2, raster.width, raster.height))) {
+    ctx.putImageData(image, 0, 0);
+    return;
+  }
+
   // For Current Layer the source is a COPY, because the destination as it was is immutable to every dab and
   // `outputData` is the buffer the dabs write into. See `cloneDab`.
   const from = composite

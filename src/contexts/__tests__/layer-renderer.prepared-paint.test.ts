@@ -269,16 +269,64 @@ describe('a prepared paint', () => {
     expect(isAll(target, BLUE)).toBe(true);
   });
 
-  it('does not paint at all when the target is already not the owner’s', () => {
+  it('does not paint at all when the target is already not the owner’s: nothing is reserved, made or drawn', () => {
     const target = targetOf(4, 3, BLUE);
+    made.length = 0;
     const writes = trackResizes(target);
+    const admit = vi.fn((_needed: PaintAdmission) => true);
     const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
       stillCurrent: () => false,
+      admit,
     });
     expect(receipt).toBeNull();
+    expect(admit, 'no reservation is asked for a paint that cannot be made').not.toHaveBeenCalled();
+    expect(made, 'no staging surface and no copy').toHaveLength(0);
     expect(writes, 'the target was never resized').toEqual([]);
     expect(isAll(target, BLUE)).toBe(true);
+  });
+
+  it('makes no surface when the reservation itself ended what it was for', () => {
+    const target = targetOf(4, 3, BLUE);
+    made.length = 0;
+    let current = true;
+    const admit = vi.fn((_needed: PaintAdmission) => {
+      current = false;
+      return true;
+    });
+
+    expect(
+      prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, { stillCurrent: () => current, admit })
+    ).toBeNull();
+
+    expect(admit).toHaveBeenCalledTimes(1);
+    expect(made, 'the owner that admitted it is no longer there: no staging surface').toHaveLength(0);
+    expect(isAll(target, BLUE)).toBe(true);
+  });
+
+  it('makes no copy of the target when it was lost while the layers were drawn', () => {
+    const target = targetOf(4, 3, BLUE);
+    made.length = 0;
+    const writes = trackResizes(target);
+    let current = true;
+    const layer = layerOf(2, 2, RED);
+    const bitmap = layer.bitmap;
+    Object.defineProperty(layer, 'bitmap', {
+      configurable: true,
+      get: () => {
+        current = false;
+        return bitmap;
+      },
+    });
+
+    expect(prepare(target, [layer], crop(), undefined, 1, true, { stillCurrent: () => current })).toBeNull();
+
+    expect(
+      made,
+      'the staging surface was already made; the target is not copied for a paint that cannot be shown'
+    ).toHaveLength(1);
     expect(made.every((surface) => surface.width === 0 && surface.height === 0)).toBe(true);
+    expect(writes).toEqual([]);
+    expect(isAll(target, BLUE)).toBe(true);
   });
 });
 

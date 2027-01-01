@@ -126,6 +126,7 @@ import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registr
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
 import { captureDocumentSlice, applyDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
+import { reportQuietly } from './quiet-report.ts';
 import { SelectionClipboardCharge } from './selection-clipboard-charge.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
@@ -316,7 +317,7 @@ export type StoreData = {
    * page is issued (PEWORK-1672). The plan is a request by row identity and the state it was chosen against, not a timeline and not
    * a replay: the Store reads it once at the offer (what the caller does to its own objects afterwards is not its input), derives
    * the timeline from the accepted rows, makes the replay itself from those rows (there is nothing for a caller to offer: no layer,
-   * frame, selection or pixel), and publishes once per operation (a refused attempt does not use the operation up).
+   * frame, selection or pixel), and takes one offer per operation, whatever it came to (a refusal ends the intent; a fresh command has a fresh operation).
    *
    * What the host owes it: `plan.base` read from `getCurrentState()`; `operation.release()` in a `finally` after the outcome and
    * never inside `paint`, followed by whatever the page could not do while the command held it (the display backing grows only
@@ -1006,19 +1007,6 @@ function normalizeDurableProjection(projection: DurableProjection): DurableProje
   // their document out of StoreData prevents navigation, export, reorder, and
   // tool hydration from treating an inexact shadow as authoritative.
   return projection.status === 'current' ? projection : { ...projection, document: null };
-}
-
-/**
- * A diagnostic that cannot be made changes nothing: a logger that throws is not a reason to refuse what the Store accepted, to
- * publish what it refused, or to skip a cleanup that was going to run. Used wherever a report sits between a decision and what
- * has to follow it.
- */
-function reportQuietly(message: string, ...details: unknown[]): void {
-  try {
-    console.error(message, ...details);
-  } catch {
-    // Nothing is left to say it to.
-  }
 }
 
 /**
@@ -2285,10 +2273,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => ({
       contexts: new WeakMap<HistoryPlanCommit, HistoryPlanContext>(),
       accepted: new WeakSet<HistoryPlanCommit>(),
-      // One publication at a time per operation: a second composition would double the native peak for a result that cannot win.
-      inFlight: new WeakSet<EditorOperation>(),
-      // The operations whose one publication was accepted.
-      published: new WeakSet<EditorOperation>(),
+      // The operations that have been offered a plan: one offer per operation, whatever it came to. A second composition in flight
+      // would double the native peak for a result that cannot win, and an offer after a refusal or a debt would resume an intent the
+      // command has ended (a fresh command has a fresh operation).
+      attempted: new WeakSet<EditorOperation>(),
     }),
     []
   );
@@ -3350,8 +3338,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         presentationScope.trackPublishedLease(next.documentId, bitmap, release);
       latestStateRef.current = next;
       historyPlans.accepted.add(action);
-      // The command has had its one publication from this moment, whatever a later step reports or throws.
-      historyPlans.published.add(context.operation);
       try {
         rawDispatch(action);
       } finally {
@@ -3921,17 +3907,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     operation: EditorOperation,
     paint: (layers: LayersRecord, frame: DocumentFrame) => boolean
   ): Promise<HistoryPlanOutcome> => {
-    // One command is one publication: a second on one operation would put a second composition in flight for a result that cannot
-    // win, and once a plan is published the command has had its one. A refused attempt does not use it up.
-    if (historyPlans.inFlight.has(operation) || historyPlans.published.has(operation)) {
+    // One command is one offer: the owner is asked first, so an operation that is not this Store's (or not ready) is refused without
+    // being marked, and then the operation is marked before anything runs. A second offer on it, while the first is in flight or
+    // after it came to anything (a publication, a refusal, a debt, a throw), is refused before any producer starts: the intent a
+    // refusal ended is never resumed under the old owner, and the next command has its own operation.
+    if (!authority.ownsReadyOperation(operation) || historyPlans.attempted.has(operation)) {
       return { status: 'refused', reason: 'operation' };
     }
-    historyPlans.inFlight.add(operation);
-    try {
-      return await runHistoryPlan(plan, operation, paint);
-    } finally {
-      historyPlans.inFlight.delete(operation);
-    }
+    historyPlans.attempted.add(operation);
+    return await runHistoryPlan(plan, operation, paint);
   };
   const beginHistoryReplayPresentation = (documentId: string, documentRevision: number): number => {
     // A foreground Open owns the document from its reservation: a replay attempt is a mutation of the presentation, and a number
