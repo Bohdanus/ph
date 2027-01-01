@@ -27,6 +27,6 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
 
 ## Completion
 
-A task is done when its pull request against `main` on the mirror is open and a small set of tests covering the change has passed: the tests of the changed files, type check, lint, and the browser spec when the change is on screen. State in the pull request what was not run. Do not wait for CI, the full suites, landing or publication. Review happens on the pull request.
+Implementation is Done when the exact pull request against `main` on the mirror has been independently reviewed, material findings are resolved or explicitly dispositioned, and a focused relevant test set passes: the tests of the changed files, type check, lint, and the browser spec when the change is on screen. Record the candidate SHA and tree, the review and focused results, and what was not run. Do not wait merely for hosted CI, the full suites, landing or publication to mark implementation Done. Record publication and named CI separately. Code and implementation prerequisites are satisfied only by verified publication of the required scope to canonical origin and the mirror, not by Done, Review, or an open or merged mirror pull request. Preserve risk-specific safety, activation and required CI gates, protected serial paired delivery and all existing publication safeguards.
 
 Merged work still publishes through the [publication guide](docs/PUBLICATION-GUARD.md); attribute a CI failure with `node scripts/ci-brief.mjs <sha> --base <base-sha>`.
