@@ -2,7 +2,8 @@ import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolP
 import type { PaintBlendMode, PaintSettings, PaintToolName } from './brush.ts';
 import { drawLine } from '../util/draw.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
-import { decodeRasterSelectionMask, isRasterSelectionPixelSelected } from '../util/selection-mask.ts';
+import { readRasterSelectionMask } from '../util/selection-mask.ts';
+import { regionalSelectionMask } from '../util/selection-coverage.ts';
 import type { Ctx2D, Point, PositionedRasterSelectionMask, Selection, Size } from '../contexts/general-types.ts';
 import { alphaFromSignedDistance, createSelectionAlphaMask, getSelectionProcessorSnapshot } from '../util/selection.ts';
 
@@ -142,7 +143,7 @@ export function rebasePaintSelectionSnapshot(
 
 function rasterMaskHasSelectedPixelNearRaster(
   rasterMask: PositionedRasterSelectionMask,
-  packed: Uint8Array,
+  isSelected: (x: number, y: number) => boolean,
   width: number,
   height: number,
   featherRadius: number,
@@ -157,29 +158,24 @@ function rasterMaskHasSelectedPixelNearRaster(
   if (!integerOrigin) {
     // A moved raster mask can contribute only fractional coverage at a destination pixel. A
     // selected source pixel inside a ceil(featherRadius) bounding box may still be exactly at the
-    // feather's zero-alpha limit, so use the same padded alpha raster as the commit path before
-    // deciding whether this stroke would create a visible layer.
+    // feather's zero-alpha limit, so read the same padded alpha as the commit path before deciding
+    // whether this stroke would create a visible layer. A seed in the padding feathers into the
+    // stroke, so the mask is placed on the padded raster and only what it reaches of it is built;
+    // the helper keeps the whole padded raster for a reach over the selection pixel limit.
     const padding = Math.max(antiAlias ? 1 : 0, Math.ceil(featherRadius));
-    const expandedWidth = width + padding * 2;
-    const expandedHeight = height + padding * 2;
-    const expandedSelection = {
-      points: [],
-      rasterMask: {
-        ...rasterMask,
-        x: rasterMask.x + padding,
-        y: rasterMask.y + padding,
-      },
-    };
-    const expandedAlpha = createSelectionAlphaMask(
-      expandedSelection,
-      { width: expandedWidth, height: expandedHeight },
-      { featherRadius, antiAlias }
+    const moved = { ...rasterMask, x: rasterMask.x + padding, y: rasterMask.y + padding };
+    const mask = regionalSelectionMask(
+      { points: [], rasterMask: moved, featherRadius, antiAlias },
+      { width: width + padding * 2, height: height + padding * 2 }
     );
+    if (!mask) return false;
 
-    for (let y = 0; y < height; y += 1) {
-      const rowOffset = (y + padding) * expandedWidth + padding;
-      for (let x = 0; x < width; x += 1) {
-        if (expandedAlpha[rowOffset + x] > 0) return true;
+    const { alpha, bounds } = mask;
+    const lastX = Math.min(bounds.x + bounds.width, padding + width);
+    const lastY = Math.min(bounds.y + bounds.height, padding + height);
+    for (let y = Math.max(bounds.y, padding); y < lastY; y += 1) {
+      for (let x = Math.max(bounds.x, padding); x < lastX; x += 1) {
+        if (alpha[(y - bounds.y) * bounds.width + (x - bounds.x)]! > 0) return true;
       }
     }
 
@@ -195,7 +191,7 @@ function rasterMaskHasSelectedPixelNearRaster(
 
   for (let y = firstY; y < lastY; y += 1) {
     for (let x = firstX; x < lastX; x += 1) {
-      if (!isRasterSelectionPixelSelected(rasterMask, packed, x, y)) continue;
+      if (!isSelected(x, y)) continue;
       if (!integerOrigin) return true;
 
       const pixelX = rasterMask.x + x;
@@ -225,11 +221,11 @@ export function paintSelectionOverlapsRaster(selection: PaintSelectionSnapshot, 
 
   if (selection.rasterMask) {
     const { width: maskWidth, height: maskHeight, data } = selection.rasterMask;
-    const packed = decodeRasterSelectionMask({ width: maskWidth, height: maskHeight, data });
-    if (packed) {
+    const isSelected = readRasterSelectionMask({ width: maskWidth, height: maskHeight, data });
+    if (isSelected) {
       return rasterMaskHasSelectedPixelNearRaster(
         selection.rasterMask,
-        packed,
+        isSelected,
         width,
         height,
         featherRadius,
