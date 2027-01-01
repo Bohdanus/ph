@@ -1196,6 +1196,18 @@ export function createSelectionAlphaMask(
 }
 
 /**
+ * The region `createSelectionRegionMask` would allocate for a packed mask, found without allocating anything; `null` when
+ * the mask reaches no pixel of the raster.
+ */
+export function rasterSelectionRegionBounds(
+  mask: PositionedRasterSelectionMask,
+  featherRadius: number,
+  size: Size
+): Pos | null {
+  return getMaskedCopyBounds(rectContour(mask, mask), featherRadius, size);
+}
+
+/**
  * The coverage a raster operation should receive, computed only over the pixels the selection can
  * reach inside a `size` raster, halo included. `null` when it reaches none.
  *

@@ -169,6 +169,11 @@ export const TextEditOverlay = () => {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const caretOffsetRef = useRef<number | null>(null);
+  /**
+   * A composition one of whose updates was refused while a command held the page. What it finally spells is not an edit the user was
+   * allowed to make, so it is not adopted when it ends, even when the page is free by then.
+   */
+  const refusedCompositionRef = useRef(false);
   const handledFocusRequestIdRef = useRef(0);
 
   /**
@@ -434,48 +439,55 @@ export const TextEditOverlay = () => {
   /**
    * While a command holds the page the element takes no input: it is refused before the browser changes the element, which is
    * before anything is measured or published, and the user is told once (the page's own notice). A composition's updates cannot be
-   * cancelled, so those are left to `showAccepted` when the composition ends.
+   * cancelled, so those are left to `showAccepted` when the composition ends, and the composition is remembered as refused: one
+   * that finishes after the command is over must not bring its refused candidate back.
    */
   useEffect(() => {
     const host = hostRef.current;
     if (!editing || !host) return;
     const refuse = (event: Event) => {
-      if (refuseWhilePageOperationHeld() && event.cancelable) event.preventDefault();
+      if (!refuseWhilePageOperationHeld()) return;
+      const { inputType, isComposing } = event as InputEvent;
+      if (isComposing || inputType === 'insertCompositionText') refusedCompositionRef.current = true;
+      if (event.cancelable) event.preventDefault();
     };
     host.addEventListener('beforeinput', refuse);
     return () => host.removeEventListener('beforeinput', refuse);
   }, [editing]);
 
-  const handleCompositionEnd = useCallback(
-    (event: React.CompositionEvent<HTMLDivElement>) => {
-      if (refuseWhilePageOperationHeld()) showAccepted(event.currentTarget);
+  /** The element's text with its markup discarded, and the caret where it was. */
+  const flattenMarkup = useCallback(
+    (host: HTMLElement) => {
+      const caret = readCaretOffset(host);
+      host.textContent = host.textContent ?? '';
+      // Rewriting `textContent` throws the caret to the end of the string, so reading it AFTER the
+      // write would cache the position the user did not ask for and every later keystroke would
+      // land there. MEASURED consequence: a styled drop into the middle of a draft moved the caret
+      // to the end for the rest of the session.
+      if (caret !== null) restoreCaretOffset(host, caret);
+      caretOffsetRef.current = readCaretOffset(host);
     },
-    [showAccepted]
+    [readCaretOffset, restoreCaretOffset]
   );
 
   /**
    * Adopt whatever the browser put in the element, flattened.
    *
-   * The element is `contenteditable="true"` and this handler is the only thing standing between the
+   * The element is `contenteditable="true"` and this is the only thing standing between the
    * user and a second source of truth, so it does two jobs: it publishes the text, and it DISCARDS
    * markup. An IME is the ordinary reason a text node becomes a `<span>`; rewriting `textContent`
    * throws the markup away and costs the caret, which is the right trade for a rare event against the
    * wrong one for a common one.
+   *
+   * `input` is the event that brought the browser's edit, when one did: a plain character is checked against the
+   * element, which is how a character that the browser put in the wrong place is repaired. The end of a
+   * composition brings none.
    */
-  const handleInput = useCallback(
-    (event: FormEvent<HTMLDivElement>) => {
-      if ((event.nativeEvent as InputEvent).isComposing) return;
-      const host = hostRef.current;
-      if (!host) return;
-      // A command holds the page: the draft is frozen at the text it had, and what the browser has put in the element since is not kept.
-      if (refuseWhilePageOperationHeld()) {
-        showAccepted(host);
-        return;
-      }
-      const input = event.nativeEvent as InputEvent;
+  const adoptContent = useCallback(
+    (host: HTMLElement, input?: InputEvent) => {
       const previous = args?.text ?? '';
       const expectedOffset = caretOffsetRef.current;
-      if (input.inputType === 'insertText' && input.data && expectedOffset !== null) {
+      if (input?.inputType === 'insertText' && input.data && expectedOffset !== null) {
         const expected = `${previous.slice(0, expectedOffset)}${input.data}${previous.slice(expectedOffset)}`;
         if (expected !== host.textContent) {
           host.textContent = expected;
@@ -486,22 +498,67 @@ export const TextEditOverlay = () => {
         }
       }
       if (host.children.length > 0) {
-        const caret = readCaretOffset(host);
         const flat = host.textContent ?? '';
-        host.textContent = flat;
+        flattenMarkup(host);
         publish(flat);
-        // Rewriting `textContent` throws the caret to the end of the string, so reading it AFTER the
-        // write would cache the position the user did not ask for and every later keystroke would
-        // land there. MEASURED consequence: a styled drop into the middle of a draft moved the caret
-        // to the end for the rest of the session.
-        if (caret !== null) restoreCaretOffset(host, caret);
-        caretOffsetRef.current = readCaretOffset(host);
         return;
       }
       publish(host.textContent ?? '');
       caretOffsetRef.current = readCaretOffset(host);
     },
-    [args?.text, publish, readCaretOffset, restoreCaretOffset, showAccepted]
+    [args?.text, flattenMarkup, publish, readCaretOffset, restoreCaretOffset]
+  );
+
+  const handleInput = useCallback(
+    (event: FormEvent<HTMLDivElement>) => {
+      if ((event.nativeEvent as InputEvent).isComposing) {
+        if (refuseWhilePageOperationHeld()) refusedCompositionRef.current = true;
+        return;
+      }
+      const host = hostRef.current;
+      if (!host) return;
+      // A command holds the page: the draft is frozen at the text it had, and what the browser has put in the element since is not kept.
+      if (refuseWhilePageOperationHeld()) {
+        showAccepted(host);
+        return;
+      }
+      adoptContent(host, event.nativeEvent as InputEvent);
+    },
+    [adoptContent, showAccepted]
+  );
+
+  /** A new composition starts clean: only its own updates decide whether it was refused. */
+  const handleCompositionStart = useCallback(() => {
+    refusedCompositionRef.current = false;
+  }, []);
+
+  /**
+   * The end of an IME composition.
+   *
+   * Chrome sends the last `input` of a composition with `isComposing` still true, and only then `compositionend`, so `handleInput`
+   * has ignored every update of it: the text that was composed is in the element and in no draft. It is adopted here, as an input
+   * would have adopted it, unless the composition changed nothing (one that was cancelled is not an edit, and must not
+   * turn an untouched placeholder into text the user typed, with or without markup left behind). While a command holds the page, and
+   * after it when an update of the composition was refused meanwhile, the element is made to show the draft instead.
+   */
+  const handleCompositionEnd = useCallback(
+    (event: React.CompositionEvent<HTMLDivElement>) => {
+      const host = event.currentTarget;
+      const refused = refusedCompositionRef.current;
+      refusedCompositionRef.current = false;
+      if (refused || refuseWhilePageOperationHeld()) {
+        showAccepted(host);
+        return;
+      }
+      if ((host.textContent ?? '') === (args?.text ?? '')) {
+        // Nothing was composed. Markup the IME left is still discarded, but without a publication: that would take an untouched
+        // placeholder for text the user typed.
+        if (host.children.length > 0) flattenMarkup(host);
+        return;
+      }
+      adoptContent(host);
+    },
+    [adoptContent, args?.text, flattenMarkup, showAccepted]
   );
 
   /**
@@ -713,6 +770,7 @@ export const TextEditOverlay = () => {
       spellCheck={false}
       className={lift < 0 ? "before:block before:content-[''] before:mb-[var(--text-lift)]" : undefined}
       onInput={handleInput}
+      onCompositionStart={handleCompositionStart}
       onCompositionEnd={handleCompositionEnd}
       onPaste={handlePaste}
       onKeyDown={handleKeyDown}

@@ -151,6 +151,26 @@ async function exported(page: Page, name: string) {
   };
 }
 
+/** The History position of the stored recovery copy, or -1 while none is stored. */
+const autosavedHistoryIndex = (page: Page) =>
+  page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('lightshop-autosave', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('documents', { keyPath: 'key' });
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    try {
+      return await new Promise<number>((resolve, reject) => {
+        const request = db.transaction('documents', 'readonly').objectStore('documents').get('current');
+        request.onsuccess = () => resolve(request.result?.metadata.historyIndex ?? -1);
+        request.onerror = () => reject(request.error);
+      });
+    } finally {
+      db.close();
+    }
+  });
+
 async function switchTo(page: Page, index: number): Promise<void> {
   const tab = page.getByRole('tab').nth(index);
   await tab.click();
@@ -182,6 +202,9 @@ test.describe('the multi-photo preview', () => {
     await expectInk(page, [ON_FIRST]);
 
     await page.keyboard.press('v');
+    // New is also refused while an autosave is encoding or writing, and the stroke's starts a second after it. The
+    // stored copy says it has finished.
+    await expect.poll(() => autosavedHistoryIndex(page), { timeout: 30_000 }).toBe(1);
     await newImage(page, SIZE);
     await expect(tabs).toHaveCount(2, { timeout: 30_000 });
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');

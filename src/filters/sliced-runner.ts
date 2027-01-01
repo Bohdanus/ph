@@ -23,7 +23,9 @@
  *   partial leaves the runner. It cannot interrupt a running unit.
  * - **Release.** `job.dispose()` runs exactly once however the run ends (done, cancelled or a
  *   thrown error), so a cancelled or failed run keeps no buffer alive. A thrown error from a unit,
- *   from `onProgress` or from the scheduler rejects the promise unchanged.
+ *   from `onProgress` or from the scheduler rejects the promise unchanged, also when `dispose` then
+ *   throws too: that second error is only reported. A `dispose` that fails on its own rejects the
+ *   run, which therefore never answers done or cancelled for buffers it may not have released.
  *
  * The scheduler and the clock are injectable so tests are deterministic. Time never decides pixels:
  * a slower or busier machine changes how many units fit in a slice, not a single output byte.
@@ -135,12 +137,27 @@ export function waitForScheduler(yielder: () => Promise<void>, signal: AbortSign
 
 const clockNow = (): number => (typeof performance !== 'undefined' ? performance.now() : Date.now());
 
+/** Dispose of a job. After a run that failed, a failure here must not take the place of the run's own error. */
+const disposeJob = (job: Pick<SlicedJob<unknown>, 'dispose'>, runFailed: boolean): void => {
+  try {
+    job.dispose();
+  } catch (error) {
+    if (!runFailed) throw error;
+    try {
+      console.error('A failed filter job could not release its buffers either', error);
+    } catch {
+      // The run's own error is on its way out; a reporter that fails changes nothing.
+    }
+  }
+};
+
 /** Runs `job` in slices. See the header for the contract. */
 export async function runSliced<T>(job: SlicedJob<T>, options: SlicedRunOptions = {}): Promise<SlicedRunResult<T>> {
   const budget = options.sliceBudgetMs ?? SLICE_BUDGET_MS;
   const now = options.now ?? clockNow;
   const yielder = options.yieldToEventLoop ?? yieldToEventLoop;
   const { signal, onProgress } = options;
+  let failed = false;
   try {
     if (!Number.isFinite(budget) || budget <= 0) throw new RangeError('The slice budget must be a positive number.');
     if (!Number.isSafeInteger(job.unitCount) || job.unitCount < 0) {
@@ -166,7 +183,10 @@ export async function runSliced<T>(job: SlicedJob<T>, options: SlicedRunOptions 
     }
     if (signal?.aborted) return { status: 'cancelled', unitsDone: done, slices };
     return { status: 'done', value: job.result(), slices };
+  } catch (error) {
+    failed = true;
+    throw error;
   } finally {
-    job.dispose();
+    disposeJob(job, failed);
   }
 }
