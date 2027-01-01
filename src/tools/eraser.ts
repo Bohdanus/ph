@@ -12,10 +12,17 @@ import {
 } from '../util/brush-engine.ts';
 import { pixelIndex } from '../util/pixels.ts';
 import { parseHexColorBytes } from '../util/smudge-linear-color.ts';
-import { createSelectionAlphaMask } from '../util/selection.ts';
+import { createSelectionAlphaMask, createSelectionRegionMask } from '../util/selection.ts';
+import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from '../util/selection-mask.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
-import type { Point, PositionedRasterSelectionMask, SelectionPointPaths, Size } from '../contexts/general-types.ts';
+import type {
+  Point,
+  Pos,
+  PositionedRasterSelectionMask,
+  SelectionPointPaths,
+  Size,
+} from '../contexts/general-types.ts';
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 
 /**
@@ -355,6 +362,51 @@ const eraseWithFlow = (
   ctx.putImageData(image, region.left, region.top);
 };
 
+/** A selection's coverage over the one rectangle it is stored for; zero everywhere else in the raster. */
+interface EraserCoverage {
+  alpha: Uint8Array;
+  bounds: Pos;
+}
+
+/**
+ * A readable packed selection smaller than the raster is covered over its own rectangle and feather halo only. Every
+ * other selection keeps the whole-raster mask.
+ */
+const selectionCoverage = (selection: NonNullable<EraserToolArgs['selection']>, size: Size): EraserCoverage => {
+  // The raster as the masks measure it: whole pixels.
+  const raster = { width: Math.max(0, Math.floor(size.width)), height: Math.max(0, Math.floor(size.height)) };
+  const { rasterMask, featherRadius } = selection;
+  if (
+    rasterMask &&
+    Number.isFinite(featherRadius) &&
+    readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+  ) {
+    // The halo on both sides, and what a fractional origin can add. It must not fall short: the region is refused
+    // above the limit, where the whole-raster mask is not.
+    const margin = 2 * Math.ceil(Math.max(0, featherRadius)) + 2;
+    const reach = (rasterMask.width + margin) * (rasterMask.height + margin);
+    if (reach <= MAX_RASTER_SELECTION_PIXELS && reach < raster.width * raster.height) {
+      // A region the selection does not reach is still a selection: it covers nothing. The mask decides the region,
+      // so the outline is not read.
+      return (
+        createSelectionRegionMask({ ...selection, points: [] }, raster) ?? {
+          alpha: new Uint8Array(0),
+          bounds: { x: 0, y: 0, width: 0, height: 0 },
+        }
+      );
+    }
+  }
+  return { alpha: createSelectionAlphaMask(selection, raster, selection), bounds: { x: 0, y: 0, ...raster } };
+};
+
+const coverageAt = ({ alpha, bounds }: EraserCoverage, x: number, y: number): number => {
+  const column = x - bounds.x;
+  const row = y - bounds.y;
+  return column >= 0 && column < bounds.width && row >= 0 && row < bounds.height
+    ? alpha[row * bounds.width + column]! / 255
+    : 0;
+};
+
 /**
  * The Background's stroke. `ctx` holds the stroke erased out of an opaque sheet, so the alpha missing
  * from each pixel is how much of the background colour covers `original` there.
@@ -363,30 +415,32 @@ const paintBackground = (
   ctx: OffscreenCanvasRenderingContext2D,
   original: ImageData,
   [red, green, blue]: [number, number, number],
-  selectionMask: Uint8Array | null
+  selected: EraserCoverage | null
 ) => {
   const image = ctx.getImageData(0, 0, original.width, original.height);
   const from = original.data;
   const to = image.data;
 
-  for (let offset = 0; offset < to.length; offset += 4) {
-    const weight = ((255 - to[offset + 3]) / 255) * (selectionMask ? selectionMask[offset / 4] / 255 : 1);
-    const kept = (from[offset + 3] / 255) * (1 - weight);
-    const alpha = weight + kept;
+  for (let y = 0, offset = 0; y < original.height; y++) {
+    for (let x = 0; x < original.width; x++, offset += 4) {
+      const weight = ((255 - to[offset + 3]) / 255) * (selected ? coverageAt(selected, x, y) : 1);
+      const kept = (from[offset + 3] / 255) * (1 - weight);
+      const alpha = weight + kept;
 
-    // An untouched pixel keeps its bytes, a fully transparent one's colour channels included.
-    if (!(weight > 0)) {
-      to[offset] = from[offset];
-      to[offset + 1] = from[offset + 1];
-      to[offset + 2] = from[offset + 2];
-      to[offset + 3] = from[offset + 3];
-      continue;
+      // An untouched pixel keeps its bytes, a fully transparent one's colour channels included.
+      if (!(weight > 0)) {
+        to[offset] = from[offset];
+        to[offset + 1] = from[offset + 1];
+        to[offset + 2] = from[offset + 2];
+        to[offset + 3] = from[offset + 3];
+        continue;
+      }
+
+      to[offset] = Math.round((red * weight + from[offset] * kept) / alpha);
+      to[offset + 1] = Math.round((green * weight + from[offset + 1] * kept) / alpha);
+      to[offset + 2] = Math.round((blue * weight + from[offset + 2] * kept) / alpha);
+      to[offset + 3] = Math.round(alpha * 255);
     }
-
-    to[offset] = Math.round((red * weight + from[offset] * kept) / alpha);
-    to[offset + 1] = Math.round((green * weight + from[offset + 1] * kept) / alpha);
-    to[offset + 2] = Math.round((blue * weight + from[offset + 2] * kept) / alpha);
-    to[offset + 3] = Math.round(alpha * 255);
   }
 
   ctx.putImageData(image, 0, 0);
@@ -404,11 +458,9 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
   if (sourceBitmap) ctx.drawImage(sourceBitmap, 0, 0, size.width, size.height);
 
   const { mode } = eraserArgs;
-  const selectionMask = eraserArgs.selection
-    ? createSelectionAlphaMask(eraserArgs.selection, size, eraserArgs.selection)
-    : null;
+  const selected = eraserArgs.selection ? selectionCoverage(eraserArgs.selection, size) : null;
   const paint = eraserArgs.backgroundPaint;
-  const original = selectionMask || paint !== undefined ? ctx.getImageData(0, 0, size.width, size.height) : null;
+  const original = selected || paint !== undefined ? ctx.getImageData(0, 0, size.width, size.height) : null;
   if (paint !== undefined) {
     ctx.fillStyle = '#fff';
     ctx.fillRect(0, 0, size.width, size.height);
@@ -459,17 +511,18 @@ const eraseInto = (canvas: OffscreenCanvas, params: ProcessorToolParams | Creato
     }
 
     if (paint !== undefined && original) {
-      paintBackground(ctx as OffscreenCanvasRenderingContext2D, original, parseHexColorBytes(paint), selectionMask);
-    } else if (selectionMask && original) {
+      paintBackground(ctx as OffscreenCanvasRenderingContext2D, original, parseHexColorBytes(paint), selected);
+    } else if (selected && original) {
       const image = ctx.getImageData(0, 0, size.width, size.height);
-      for (let index = 0; index < selectionMask.length; index++) {
-        const offset = index * 4;
-        const coverage = selectionMask[index] / 255;
-        const erasedAlpha = original.data[offset + 3] - image.data[offset + 3];
-        image.data[offset + 3] = Math.round(original.data[offset + 3] - erasedAlpha * coverage);
-        image.data[offset] = original.data[offset];
-        image.data[offset + 1] = original.data[offset + 1];
-        image.data[offset + 2] = original.data[offset + 2];
+      for (let y = 0, offset = 0; y < image.height; y++) {
+        for (let x = 0; x < image.width; x++, offset += 4) {
+          const coverage = coverageAt(selected, x, y);
+          const erasedAlpha = original.data[offset + 3] - image.data[offset + 3];
+          image.data[offset + 3] = Math.round(original.data[offset + 3] - erasedAlpha * coverage);
+          image.data[offset] = original.data[offset];
+          image.data[offset + 1] = original.data[offset + 1];
+          image.data[offset + 2] = original.data[offset + 2];
+        }
       }
       ctx.putImageData(image, 0, 0);
     }
