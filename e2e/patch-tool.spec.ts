@@ -37,4 +37,32 @@ test.describe('Patch Tool', () => {
     await redo.click();
     await expect(undo).toBeEnabled();
   });
+
+  test('adds no history for a click, or for a drag released where it started', async ({ page }) => {
+    await page.goto('/', { waitUntil: 'domcontentloaded' });
+    const canvas = getWorkspaceCanvas(page);
+    await expect(canvas).toBeVisible();
+    const box = await canvas.boundingBox();
+    if (!box) throw new Error('workspace canvas has no bounding box');
+
+    await clickToolButton(page, 'draw');
+    await drawLine(page, box, 220, 180, 240, 180, { steps: 4 });
+    await clickToolButton(page, 'rectangular-selection');
+    await drawLine(page, box, 260, 190, 300, 225, { steps: 8 });
+    await openToolFlyout(page, 'spot-healing');
+    await selectFromFlyout(page, { toolName: 'patch', label: 'Patch Tool' });
+
+    await page.mouse.click(box.x + 280, box.y + 207);
+    await page.mouse.move(box.x + 280, box.y + 207);
+    await page.mouse.down();
+    await page.mouse.move(box.x + 350, box.y + 207, { steps: 8 });
+    await page.mouse.move(box.x + 280, box.y + 207, { steps: 8 });
+    await page.mouse.up();
+
+    // Only the stroke and the selection are on the timeline.
+    const undo = page.getByTestId('undo-button');
+    await undo.click();
+    await undo.click();
+    await expect(undo).toBeDisabled();
+  });
 });

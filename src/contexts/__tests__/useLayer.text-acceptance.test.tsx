@@ -10,7 +10,8 @@ import { act, renderHook } from '@testing-library/react';
 import type { PropsWithChildren } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { installTrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
+import { installTrackedCanvas, TrackedCanvas, zeroings } from '../../__tests__/fixtures/trackedCanvas.ts';
+import { clearTextRasterCache, textRasterCacheHoldings } from '../../tools/text.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, REPLACE_LAYER_SOURCE_ACTION } from '../../util/constants.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
@@ -115,6 +116,7 @@ function Providers({ children }: PropsWithChildren) {
 }
 
 function setup() {
+  clearTextRasterCache();
   installTrackedCanvas();
   const real = toolProcessors.text.imageProcessor;
   const build = { during: null as (() => void) | null, rasters: [] as Array<{ width: number; height: number }> };
@@ -172,6 +174,15 @@ function setup() {
 }
 type Setup = ReturnType<typeof setup>;
 
+function expectCachedTextIntact(raster: { width: number; height: number }) {
+  expect(raster).toBeInstanceOf(TrackedCanvas);
+  const canvas = raster as TrackedCanvas;
+  expect(textRasterCacheHoldings()).toContain(canvas);
+  expect([canvas.width, canvas.height]).toEqual(canvas.constructedAs);
+  expect(canvas.width * canvas.height).toBeGreaterThan(0);
+  expect(zeroings(canvas)).toBe('0w/0h');
+}
+
 function takePage(label: string) {
   const taken = openPhysicalScope().holdOperation(label);
   if (!('held' in taken)) throw new Error(`the page was refused: ${taken.refused}`);
@@ -218,6 +229,7 @@ function editingAnAcceptedLayer(test: Setup): { layer: Layer; draft: ReturnType<
 }
 
 afterEach(() => {
+  clearTextRasterCache();
   retired.canvases.length = 0;
   faults.beforeDispatch = faults.afterDispatch = faults.presentation = null;
   building.planning = building.item = building.permit = null;
@@ -254,7 +266,7 @@ describe('a new Text layer', () => {
     expect(told, 'the refusal that was said is the page\u2019s notice').toHaveLength(0);
   });
 
-  it('is refused at the Store after the build, and then keeps the draft, the overlay and the timeline and gives back only its own raster', () => {
+  it('is refused at the Store after the build, and then keeps the draft, the overlay and the timeline and keeps the shared cached raster intact', () => {
     const test = setup();
     const draft = test.result.current.tool.getToolArgs('text');
     const before = test.live();
@@ -276,7 +288,7 @@ describe('a new Text layer', () => {
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
     expect(test.overlayContext, 'the overlay was not cleared').not.toHaveBeenCalled();
     expect(test.build.rasters).toHaveLength(1);
-    expect(retired.canvases, 'the rejected raster was given back').toContain(test.build.rasters[0]);
+    expectCachedTextIntact(test.build.rasters[0]!);
 
     test.build.during = null;
     (command as unknown as { release(): void }).release();
@@ -284,6 +296,8 @@ describe('a new Text layer', () => {
       made = test.result.current.layers.createLayerFromTool({ args: draft! });
     });
     expect(made, 'a fresh retry is accepted').not.toBeNull();
+    expect(test.build.rasters.at(-1)).toBe(test.build.rasters[0]);
+    expectCachedTextIntact(test.build.rasters.at(-1)!);
     expect(test.live().history).toHaveLength(before.history.length + 1);
   });
 
@@ -328,7 +342,7 @@ describe('a new Text layer', () => {
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
     expect(test.overlayContext).not.toHaveBeenCalled();
     expect(test.build.rasters).toHaveLength(1);
-    expect(retired.canvases, 'the raster built for the refused write was given back').toContain(test.build.rasters[0]);
+    expectCachedTextIntact(test.build.rasters[0]!);
     command.release();
   });
 
@@ -416,7 +430,7 @@ describe('a replaced Text source', () => {
     expect(test.live().history).toBe(before.history);
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
     expect(test.build.rasters).toHaveLength(1);
-    expect(retired.canvases, 'the raster built for the refused write was given back').toContain(test.build.rasters[0]);
+    expectCachedTextIntact(test.build.rasters[0]!);
     (command as unknown as { release(): void }).release();
   });
 
@@ -764,6 +778,7 @@ describe('a Text flush that meets a fault', () => {
     expect(retired.canvases, 'the accepted raster is the layer\u2019s and is kept').not.toContain(
       test.build.rasters[0]
     );
+    expectCachedTextIntact(test.build.rasters[0]!);
 
     faults.afterDispatch = faults.presentation = null;
     test.overlayContext.mockReset();
@@ -793,7 +808,7 @@ describe('a Text flush that meets a fault', () => {
     command.release();
   });
 
-  it('keeps the draft and gives back the raster built for it when the dispatch throws before the Store accepted it, and the retry writes once', () => {
+  it('keeps the draft and keeps the shared cached raster when the dispatch throws before the Store accepted it, and the retry writes once', () => {
     const test = setup();
     const draft = test.result.current.tool.getToolArgs('text');
     const before = test.live();
@@ -804,14 +819,16 @@ describe('a Text flush that meets a fault', () => {
     expect(test.live().history).toBe(before.history);
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
     expect(test.build.rasters).toHaveLength(1);
-    expect(retired.canvases, 'the unaccepted raster was retired').toContain(test.build.rasters[0]);
+    expectCachedTextIntact(test.build.rasters[0]!);
 
     faults.beforeDispatch = null;
     expect(flush(test)).not.toBeNull();
+    expect(test.build.rasters.at(-1)).toBe(test.build.rasters[0]);
+    expectCachedTextIntact(test.build.rasters.at(-1)!);
     expect(test.live().history).toHaveLength(before.history.length + 1);
   });
 
-  it('keeps a replaced Text source once the Store accepted it, whatever ran after, and gives back the raster when it did not', () => {
+  it('keeps a replaced Text source once the Store accepted it, whatever ran after, and preserves the shared cached raster when it did not', () => {
     const test = setup();
     const { layer } = editingAnAcceptedLayer(test);
     test.result.current.store.previewLayers.current[layer.id] = { layer } as never;
@@ -835,6 +852,7 @@ describe('a Text flush that meets a fault', () => {
     expect(retired.canvases, 'the accepted replacement raster is the layer\u2019s and is kept').not.toContain(
       test.build.rasters.at(-1)
     );
+    expectCachedTextIntact(test.build.rasters.at(-1)!);
 
     // The same layer is opened again with other text.
     test.publishDraft({
@@ -849,15 +867,13 @@ describe('a Text flush that meets a fault', () => {
     expect(() => flush(test)).toThrow('before the receipt');
     expect(test.live().history).toBe(afterFirst.history);
     expect(test.result.current.tool.getToolArgs('text')?.editingLayerId).toBe(layer.id);
-    expect(retired.canvases, 'the replacement raster that was not accepted was given back').toContain(
-      test.build.rasters.at(-1)
-    );
+    expectCachedTextIntact(test.build.rasters.at(-1)!);
   });
 
   it.each([
     ['the history entry cannot be built', () => void (building.item = failing('entry failed'))],
     ['the permit of the command cannot be given', () => void (building.permit = failing('permit failed'))],
-  ])('gives back the replacement raster and keeps the draft when %s before the dispatch', (_name, arm) => {
+  ])('keeps the shared replacement raster and the draft when %s before the dispatch', (_name, arm) => {
     const test = setup();
     const { layer } = editingAnAcceptedLayer(test);
     const command = takeOwn(test.authority);
@@ -872,7 +888,7 @@ describe('a Text flush that meets a fault', () => {
     expect(test.live().history, 'nothing was written').toBe(before.history);
     expect(test.live().layers[layer.id]).toBe(before.layers[layer.id]);
     expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
-    expect(retired.canvases, 'the replacement raster was given back').toContain(test.build.rasters.at(-1));
+    expectCachedTextIntact(test.build.rasters.at(-1)!);
     command.release();
   });
 
@@ -927,5 +943,101 @@ describe('a Text flush that meets a fault', () => {
     expect(flush(test)).not.toBeNull();
 
     expect(test.overlayContext, 'the writer stopped before clearing it, so the flush does').toHaveBeenCalled();
+  });
+});
+
+describe('a refused Text write and another layer on the same cached raster', () => {
+  const create = (test: Setup) => {
+    let made: Layer | null = null;
+    act(() => {
+      made = test.result.current.layers.createLayerFromTool({ args: test.result.current.tool.getToolArgs('text')! });
+    });
+    return made as Layer | null;
+  };
+  /** What the Text creator hands out for layer A is the canvas its cache keeps; A holds that same one. */
+  const acceptedOnCache = (test: Setup) => {
+    const layer = create(test);
+    if (!layer) throw new Error('The first layer was not accepted');
+    const shared = test.build.rasters.at(-1)!;
+    expect(test.live().layers[layer.id]!.tmpCanvas).toBe(shared);
+    return { layer, shared };
+  };
+  const refusals = [
+    [
+      'the Store refuses it after the build',
+      (test: Setup) => {
+        let held: { release(): void } | undefined;
+        test.build.during = () => {
+          held ??= takePage('undo') as unknown as { release(): void };
+        };
+        return () => {
+          test.build.during = null;
+          held?.release();
+        };
+      },
+    ],
+    [
+      'the dispatch throws before the Store accepted it',
+      () => {
+        faults.beforeDispatch = failing('before the receipt');
+        return () => {
+          faults.beforeDispatch = null;
+        };
+      },
+    ],
+  ] as const;
+
+  it.each(refusals)(
+    'keeps the first layer’s pixels when a second one of the same key is turned down because %s',
+    (_why, arm) => {
+      const test = setup();
+      const { layer, shared } = acceptedOnCache(test);
+      const before = test.live();
+      const disarm = arm(test);
+      try {
+        let second: Layer | null = null;
+        try {
+          second = create(test);
+        } catch (error) {
+          expect(error).toEqual(new Error('before the receipt'));
+        }
+        expect(second).toBeNull();
+      } finally {
+        disarm();
+      }
+      expect(test.build.rasters.at(-1), 'both writes asked for the same raster').toBe(shared);
+      expect(test.live().history).toBe(before.history);
+      expect(test.live().layers[layer.id]!.tmpCanvas).toBe(shared);
+      expectCachedTextIntact(shared);
+
+      expect(create(test)?.tmpCanvas, 'the next write is handed the same whole raster').toBe(shared);
+      expectCachedTextIntact(shared);
+    }
+  );
+
+  it.each(refusals)('keeps them when another layer’s source is replaced by the same text and %s', (_why, arm) => {
+    const test = setup();
+    const { layer, shared } = acceptedOnCache(test);
+    const sameText = test.result.current.tool.getToolArgs('text')!;
+    test.publishDraft({ text: 'Other text' });
+    const other = create(test);
+    if (!other) throw new Error('The second layer was not accepted');
+    test.publishDraft({ text: (sameText as { text: string }).text, editingLayerId: other.id });
+    const before = test.live();
+    const disarm = arm(test);
+    try {
+      try {
+        expect(flush(test)).toBeNull();
+      } catch (error) {
+        expect(error).toEqual(new Error('before the receipt'));
+      }
+    } finally {
+      disarm();
+    }
+    expect(test.build.rasters.at(-1), 'the replacement asked for the first layer’s raster').toBe(shared);
+    expect(test.live().history).toBe(before.history);
+    expect(test.live().layers[other.id]).toBe(before.layers[other.id]);
+    expect(test.live().layers[layer.id]!.tmpCanvas).toBe(shared);
+    expectCachedTextIntact(shared);
   });
 });
