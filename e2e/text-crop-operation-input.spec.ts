@@ -158,6 +158,24 @@ for (const command of ['ready', 'waiting'] as const) {
       expect(await capturesOf(page)).toBeGreaterThan(0);
     });
 
+    // A press inside the box selects text in the editor, so there is nothing for it to do after the command either.
+    test('a drag inside the draft box changes nothing', async ({ page }) => {
+      await openText(page);
+      const before = { draft: await draftShape(page), pixels: await pixelsOf(page), captures: 0 };
+      await countCaptures(page);
+      await takeCommand(page, command);
+
+      await drag(page, [300, 150], [420, 150]);
+
+      expect({
+        draft: await draftShape(page),
+        pixels: await pixelsOf(page),
+        captures: await capturesOf(page),
+      }).toEqual(before);
+      await expect(historyRows(page)).toHaveCount(1);
+      await finishCommand(page);
+    });
+
     for (const { what, from, to, rowsAfter } of TEXT_DRAGS) {
       test(`a drag ${what} changes nothing, and works after the command`, async ({ page }) => {
         await openText(page);
@@ -217,9 +235,12 @@ for (const command of ['ready', 'waiting'] as const) {
       await expect(draftOf(page)).toHaveText('Wave!');
     });
 
-    // Chromium ends a composition with a final input still marked as composing, which the editor does not publish. So this
-    // holds today for the same reason the last case of this file fails, and whatever closes that one has to keep it.
-    test('a composition refused during the command and finished after it is not kept', async ({ page }) => {
+    // Chromium ends a composition with a final input still marked as composing, which the editor does not publish (the
+    // last case of this file). So nothing of this one reaches the draft, and whatever closes that has to keep it so.
+    test('a composition refused during the command and finished after it leaves no trace', async ({
+      page,
+      consolePolice,
+    }) => {
       await openText(page);
       const session = await page.context().newCDPSession(page);
       await session.send('Input.imeSetComposition', composing('k'));
@@ -229,9 +250,16 @@ for (const command of ['ready', 'waiting'] as const) {
 
       await finishCommand(page);
       await session.send('Input.insertText', { text: 'か' });
+      const shownAfterRelease = await draftOf(page).textContent();
 
+      // It is not part of the draft: the next key is typed into what was there before.
       await typeAtEnd(page, '!');
       await expect(draftOf(page)).toHaveText('Wave!');
+
+      // A marked failure hides what fails after the body, so the console is judged here first.
+      consolePolice.assertClean(test.info());
+      test.fail(true, 'a composition that outlasts the command stays on screen until the next key');
+      expect(shownAfterRelease).toBe('Wave');
     });
   });
 
