@@ -9,6 +9,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BitmapSource } from '../general-types.ts';
 import { captureRasterBacking, restoreRasterBacking } from '../raster-backing.ts';
 
+// Where a read starts inside its buffer: 0 is what a browser returns, 1 cannot be viewed as words, 4 can, off the base.
+let readShift = 0;
+
 class SoftCanvas {
   readonly data: Uint8ClampedArray;
   readonly width: number;
@@ -28,7 +31,9 @@ class SoftCanvas {
         }
       },
       getImageData(x: number, y: number, width: number, height: number) {
-        const data = new Uint8ClampedArray(width * height * 4);
+        const buffer = new ArrayBuffer(readShift + width * height * 4 + 4);
+        new Uint8Array(buffer).fill(0xa5);
+        const data = new Uint8ClampedArray(buffer, readShift, width * height * 4);
         for (let row = 0; row < height; row++) {
           const start = ((row + y) * canvas.width + x) * 4;
           data.set(canvas.data.subarray(start, start + width * 4), row * width * 4);
@@ -189,6 +194,19 @@ function check(seed: number, mode: Mode) {
 describe('raster backing against an independent reference model', () => {
   it.each(['identity', 'edit', 'grow', 'eraser'] as const)('matches the reference for 150 seeded %s cases', (mode) => {
     for (let i = 0; i < 150; i++) check(i * 7919 + 13, mode);
+  });
+
+  it.each([1, 4])('matches the reference when a read starts %s bytes into its buffer', (shift) => {
+    readShift = shift;
+    try {
+      for (let i = 0; i < 150; i++) {
+        check(i * 7919 + 13, 'edit');
+        check(i * 7919 + 13, 'grow');
+        check(i * 7919 + 13, 'identity');
+      }
+    } finally {
+      readShift = 0;
+    }
   });
 
   it('rounds partial eraser coverage to the nearest alpha', () => {
