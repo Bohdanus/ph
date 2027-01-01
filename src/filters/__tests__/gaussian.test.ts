@@ -593,7 +593,16 @@ describe('gaussianBlurRgba8 with 16-bit pass-1 buffers', () => {
     expect(mismatches).toEqual([]);
   });
 
-  it('allocates 8 bytes of pass-1 buffer per pixel', () => {
+  // PEWORK-2126: pass 1 keeps only the rows pass 2 can still read, min(height, taps) of them.
+  it.each([
+    // [width, height, radius, rows held]: taps are 5, 19 and 385.
+    [640, 480, 0.5, 5],
+    [640, 480, 3, 19],
+    [640, 19, 3, 19],
+    [640, 7, 3, 7],
+    [40, 300, 64, 300],
+    [40, 500, 64, 385],
+  ])('allocates 8 bytes of pass-1 buffer per pixel of the rows it holds (%ix%i, r = %s)', (width, height, r, rows) => {
     const allocated: number[] = [];
     class Counted16 extends Uint16Array {
       constructor(length: number) {
@@ -610,10 +619,35 @@ describe('gaussianBlurRgba8 with 16-bit pass-1 buffers', () => {
     vi.stubGlobal('Uint16Array', Counted16);
     vi.stubGlobal('Uint32Array', Counted32);
 
-    const width = 640;
-    const height = 480;
-    gaussianBlurRgba8(new Uint8ClampedArray(width * height * 4), width, height, 0.5);
+    gaussianBlurRgba8(new Uint8ClampedArray(width * height * 4), width, height, r);
 
-    expect(allocated).toEqual([width * height * 6, width * height * 2]);
+    expect(allocated).toEqual([width * rows * 6, width * rows * 2]);
+  });
+
+  it('equals the full-height reference when the held rows wrap, at and around one kernel of height', () => {
+    const random = mulberry32(2126);
+    const byte = () => Math.floor(random() * 256);
+    const alphas = [byte, () => 255, () => [0, 1, 254, 255][Math.floor(random() * 4)]];
+    const mismatches: string[] = [];
+    let wrapped = 0;
+    // Taps are 5, 7, 13, 19 and 37, so the heights fall below, on and far above each of them.
+    for (const radius of [0.4, 1, 2, 3, 6])
+      for (const height of [4, 5, 6, 13, 18, 19, 20, 38, 39, 40, 97])
+        for (const width of [1, 2, 11]) {
+          const alpha = alphas[Math.floor(random() * alphas.length)]!;
+          const src = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) =>
+            i % 4 === 3 ? alpha() : [0, 255, byte()][Math.floor(random() * 3)]!
+          );
+          const given = src.slice();
+          if (height > 2 * Math.ceil(3 * radius) + 1) wrapped += 1;
+
+          const got = gaussianBlurRgba8(src, width, height, radius);
+
+          const want = wideScratchBlur(src, width, height, radius);
+          if (got.some((value, i) => value !== want[i])) mismatches.push(`${width}x${height} r = ${radius}`);
+          expect(src).toEqual(given);
+        }
+    expect(mismatches).toEqual([]);
+    expect(wrapped).toBeGreaterThan(60);
   });
 });

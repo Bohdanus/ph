@@ -1,10 +1,10 @@
 /**
- * PEWORK-1928, OPEN DEFECT: the Store refuses an edit while another file is being opened, but `updateLayerByTool` answers
- * true whether or not its dispatch was taken. Filter Gallery's OK then reports success and closes, and no pixel changed.
+ * PEWORK-1928: the Store refuses an edit while another file is being opened. `updateLayerByTool` answers by the Store's
+ * receipt (PEWORK-1255), so Filter Gallery's OK answers no and stays open instead of reporting success.
  *
- * The `it.fails` cases state the wanted behaviour and turn red once it holds: make them ordinary and delete the cases that
- * pin today's behaviour. The real Store, layer writer and dialog session run; the filter processor is stubbed (jsdom has
- * no GPU) and the other file's Open is its real custody in the page's scope, with no file decoded.
+ * Still open: the filter runs while another file already holds the page. The `it.fails` case states the wanted behaviour
+ * and turns red once it holds. The real Store, layer writer and dialog session run; the filter processor is stubbed (jsdom
+ * has no GPU) and the other file's Open is its real custody in the page's scope, with no file decoded.
  */
 import { act, render } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
@@ -137,15 +137,7 @@ describe('filter OK while the Store refuses edits', () => {
   ] as const;
 
   for (const [when, whileProcessing, beforeOk] of cases) {
-    it(`PEWORK-1928, as it is today: a file that ${when} leaves OK successful with nothing applied`, async () => {
-      const { outcome, processed } = openSession(whileProcessing);
-      beforeOk();
-
-      expect(await outcome()).toEqual({ ok: true, added: 0, closed: 1 });
-      expect(processed).toHaveBeenCalledTimes(1);
-    });
-
-    it.fails(`PEWORK-1928: a file that ${when} makes OK answer no and stay open, and OK works afterwards`, async () => {
+    it(`PEWORK-1928: a file that ${when} makes OK answer no and stay open, and OK works afterwards`, async () => {
       const { outcome } = openSession(whileProcessing);
       beforeOk();
 
