@@ -1009,6 +1009,19 @@ function normalizeDurableProjection(projection: DurableProjection): DurableProje
 }
 
 /**
+ * A diagnostic that cannot be made changes nothing: a logger that throws is not a reason to refuse what the Store accepted, to
+ * publish what it refused, or to skip a cleanup that was going to run. Used wherever a report sits between a decision and what
+ * has to follow it.
+ */
+function reportQuietly(message: string, ...details: unknown[]): void {
+  try {
+    console.error(message, ...details);
+  } catch {
+    // Nothing is left to say it to.
+  }
+}
+
+/**
  * The settler of a deferred conversion's assets, for one edit: it settles them against what the edit published (a document: they
  * are kept, and the document's other assets reconciled) or against nothing (`null`: only the conversion's own registrations are
  * released). It runs at most once, however many exits of the edit reach for it. A failure to settle is reported and never replaces
@@ -1028,11 +1041,8 @@ function conversionSettler(projection: DurableProjection): (published: DurableDo
       if (published) settlement.commit(published);
       else settlement.rollback();
     } catch (error) {
-      try {
-        console.error('Unable to settle the assets of a durable conversion', error);
-      } catch {
-        // A report that cannot be made must not replace the error that was already leaving.
-      }
+      // A report that cannot be made must not replace the error that was already leaving.
+      reportQuietly('Unable to settle the assets of a durable conversion', error);
     }
   };
 }
@@ -1798,7 +1808,7 @@ function buildDurableDocument(
     try {
       deferred?.rollback();
     } catch (settleError) {
-      console.error('Unable to release the assets of a durable conversion that failed', settleError);
+      reportQuietly('Unable to release the assets of a durable conversion that failed', settleError);
     }
     return {
       status: 'unavailable' as const,
@@ -3309,7 +3319,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         // keeps. The rasters are the state's own, borrowed.
         painted = paint(detachLayersForPaint(next.layers), cloneDocumentFrame(next.documentFrame));
       } catch (error) {
-        console.error('Unable to draw the plan of a History command', error);
+        reportQuietly('Unable to draw the plan of a History command', error);
       }
       if (!painted) {
         context.refusal = 'paint';
@@ -3741,7 +3751,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         dpr: currentDevicePixelRatio(),
       });
     } catch (error) {
-      console.error('History replay is unavailable', error);
+      reportQuietly('History replay is unavailable', error);
       return { status: 'refused', reason: 'replay', failure: historyReplayFailure(error) };
     }
     // Asked again where the replay is over and before the conversion, which registers assets of its own: the replay is native work, and
@@ -3763,7 +3773,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       built = appendBoundaryDiagnostics(converted, []);
     } catch (error) {
       settle?.(null);
-      console.error('Unable to convert the plan of a History command', error);
+      reportQuietly('Unable to convert the plan of a History command', error);
       return refused('conversion');
     }
 
@@ -3838,7 +3848,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             try {
               detached?.release();
             } catch (cleanupError) {
-              console.error('Unable to release refused durable presentation layers', cleanupError);
+              reportQuietly('Unable to release refused durable presentation layers', cleanupError);
             }
             detached = undefined;
             holdings = [];
@@ -3861,42 +3871,47 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const context: HistoryPlanContext = { holdings, operation, paint, refusal: null };
       historyPlans.contexts.set(action, context);
       if (!submitOwnWrite(operation, action)) return refused('operation');
+      let dispatchFault: { error: unknown } | undefined;
       try {
         dispatchInternalAction(action);
       } catch (error) {
-        // A fault after the Store accepted is reported, never a reason to undo or to publish again.
-        if (!historyPlans.accepted.has(action)) {
-          console.error('Unable to publish the plan of a History command', error);
+        dispatchFault = { error };
+      }
+      // Decided on what the Store accepted, and before anything is reported: what was composed belongs to the accepted state from
+      // the moment it took the action, so no report, however it ends, may leave it to the cleanup below. A fault after the Store
+      // accepted is reported, never a reason to undo or to publish again.
+      const taken = historyPlans.accepted.has(action);
+      if (taken) {
+        published = true;
+        detached = undefined;
+        if (dispatchFault) reportQuietly('A History plan was published and a later step failed', dispatchFault.error);
+      } else {
+        if (dispatchFault) {
+          reportQuietly('Unable to publish the plan of a History command', dispatchFault.error);
           return refused('stale');
         }
-        console.error('A History plan was published and a later step failed', error);
+        return refused(context.refusal ?? 'stale');
       }
-      if (!historyPlans.accepted.has(action)) return refused(context.refusal ?? 'stale');
-      published = true;
-      detached = undefined;
       // Reported once the replay is accepted, as the hook does: skipping a malformed entry is right, and doing it silently is a user
       // edit that vanished unnoticed.
       for (const diagnostic of replayRun.diagnostics) {
-        try {
-          console.error(`History replay skipped an entry (${diagnostic.code})`, diagnostic.error);
-        } catch {
-          // A report that cannot be made is not a reason to un-publish.
-        }
+        reportQuietly(`History replay skipped an entry (${diagnostic.code})`, diagnostic.error);
       }
       return { status: 'published', presentation: presentation?.record.status === 'durable' ? 'durable' : 'legacy' };
     } catch (error) {
-      console.error('Unable to publish the plan of a History command', error);
+      reportQuietly('Unable to publish the plan of a History command', error);
       return refused('conversion');
     } finally {
+      // Each cleanup is its own: one that throws, and a report of it that throws, leaves the others to run.
       try {
         if (!published) detached?.release();
       } catch (cleanupError) {
-        console.error('Unable to release refused durable presentation layers', cleanupError);
+        reportQuietly('Unable to release refused durable presentation layers', cleanupError);
       }
       try {
         whileReleasing(() => composite?.release());
       } catch (cleanupError) {
-        console.error('Unable to retire durable composition backing', cleanupError);
+        reportQuietly('Unable to retire durable composition backing', cleanupError);
       }
       settle?.(published ? built.document : null);
     }
