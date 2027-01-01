@@ -72,6 +72,7 @@ import type { ToolArgs, ToolName } from './tool-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import { updateHistoryTimeline, type HistoryTimeline } from './history-timeline.ts';
 import { buildHistoryReplay } from './history-replay-build.ts';
+import { detachLayersForPaint } from './paint-view.ts';
 import { RasterFrameMismatchError } from './raster-frame.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import {
@@ -3304,8 +3305,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Drawn before anything is installed, so a canvas that cannot be drawn leaves the accepted state, leases and selector alone.
       let painted = false;
       try {
-        // A frame of its own: the drawing cannot move the one the state keeps.
-        painted = paint(next.layers, cloneDocumentFrame(next.documentFrame));
+        // A view of its own: the metadata is detached and frozen and the frame a copy, so the drawing cannot move what the state
+        // keeps. The rasters are the state's own, borrowed.
+        painted = paint(detachLayersForPaint(next.layers), cloneDocumentFrame(next.documentFrame));
       } catch (error) {
         console.error('Unable to draw the plan of a History command', error);
       }

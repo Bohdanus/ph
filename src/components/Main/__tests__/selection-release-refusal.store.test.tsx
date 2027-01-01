@@ -170,8 +170,8 @@ const pointer = (element: HTMLElement, type: string, x: number, y: number, init:
 
 const enter = () => fireEvent.keyDown(document, { key: 'Enter' });
 
-function expectRefused() {
-  expect(live().history.at(-1)?.id).toBe('outer');
+function expectRefused(lastEntry = 'outer') {
+  expect(live().history.at(-1)?.id).toBe(lastEntry);
   expect(api.status).toMatchObject({
     refusal: { code: 'commit-refused' },
     scope: commandStatusScope(live()),
@@ -201,10 +201,11 @@ const magneticArgs = {
 };
 
 describe('a path built click by click', () => {
+  // The magnetic lasso read the picture, so only a transition that leaves the pixels alone keeps its path (PEWORK-2173).
   it.each([
-    ['the polygonal lasso', PolygonClickToolArea as Area, { toolName: 'polygonal-lasso' }],
-    ['the magnetic lasso', FeatherMagneticLassoToolArea as Area, magneticArgs],
-  ])('is kept by %s when its finish is refused, and the next finish commits it', (_name, area, args) => {
+    ['the polygonal lasso', PolygonClickToolArea as Area, { toolName: 'polygonal-lasso' }, editOpacity, 'outer'],
+    ['the magnetic lasso', FeatherMagneticLassoToolArea as Area, magneticArgs, promote, 'open'],
+  ])('is kept by %s when its finish is refused, and the next finish commits it', (_name, area, args, edit, last) => {
     const element = mount(area, args);
     for (const [x, y] of [
       [5, 5],
@@ -214,8 +215,8 @@ describe('a path built click by click', () => {
       pointer(element, 'pointerdown', x!, y!);
     expect(live().selectionDraft.status).toBe('draft');
 
-    duringRelease(() => void enter());
-    expectRefused();
+    duringRelease(() => void enter(), edit);
+    expectRefused(last);
     expect(live().selections).toHaveLength(0);
     expect(live().selectionDraft.status).toBe('draft');
 
