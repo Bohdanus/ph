@@ -2,7 +2,7 @@ import { type PointerEvent, type RefObject, useEffect } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { admitMagicWandClick } from '../../contexts/magic-wand-admission.ts';
-import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
+import { isPaintedForOtherDocument, paintedDocument } from '../../contexts/painted-document.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import type { Point, Selection } from '../../contexts/general-types.ts';
@@ -32,6 +32,7 @@ export const MagicWandToolArea = ({ className, overlayCtxRef }: MagicWandToolAre
       selections,
       totalSize,
       documentId,
+      documentRevision,
       documentFrame: currentFrame,
       renderSelector,
       getCurrentState,
@@ -69,7 +70,20 @@ export const MagicWandToolArea = ({ className, overlayCtxRef }: MagicWandToolAre
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || args.toolName !== 'magic-wand') return;
     // The canvas is reused from photo to photo, so one still marked with another document is as stale as a pending one.
-    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvasRef.current, documentId)) return;
+    const canvas = canvasRef.current;
+    const paint = canvas ? paintedDocument(canvas) : null;
+    const isCurrentClick = () => {
+      const live = getCurrentState();
+      return (
+        live.documentId === documentId &&
+        live.documentRevision === documentRevision &&
+        live.renderSelector.source !== 'pending' &&
+        canvasRef.current === canvas &&
+        (!canvas || paintedDocument(canvas) === paint) &&
+        !isPaintedForOtherDocument(canvas, live.documentId)
+      );
+    };
+    if (renderSelector.source === 'pending' || !isCurrentClick()) return;
 
     event.preventDefault();
 
@@ -78,31 +92,27 @@ export const MagicWandToolArea = ({ className, overlayCtxRef }: MagicWandToolAre
 
     // Asked before the readback: a refused click allocates nothing and changes nothing. While the Store releases what an
     // accepted transition left it refuses the commit, so nothing is read for it either.
-    const admission = admitMagicWandClick(
-      canvasRef.current,
-      totalSize,
-      args.contiguous,
-      isReleasingBackings?.() ?? false
-    );
+    const admission = admitMagicWandClick(canvas, totalSize, args.contiguous, isReleasingBackings?.() ?? false);
     if (!admission.ok) {
       // Reported for the live state: the footer may not have rendered the edit whose releases are running.
       reportAppendRefusal(admission.refusal, commandStatusScope(getCurrentState()));
       return;
     }
-    clearCommandStatus();
     try {
-      selectAt(seed);
+      if (!isCurrentClick()) return;
+      clearCommandStatus();
+      selectAt(seed, canvas);
     } finally {
       admission.release();
     }
   };
 
-  function selectAt(seed: Point) {
+  function selectAt(seed: Point, canvas: HTMLCanvasElement | null) {
     dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'magic-wand' } });
 
     let selection: Selection | null;
     try {
-      const result = createMagicWandSelectionFromCanvas(canvasRef.current, seed, totalSize, {
+      const result = createMagicWandSelectionFromCanvas(canvas, seed, totalSize, {
         smoothing: args.smoothing,
         tolerance: args.tolerance,
         contiguous: args.contiguous,

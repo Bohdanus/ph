@@ -40,6 +40,7 @@ vi.mock('../../../contexts/StoreContext.tsx', async (importOriginal) => {
 });
 
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
+import { markPaintedDocument } from '../../../contexts/painted-document.ts';
 import { useHistory } from '../../../contexts/useHistory.ts';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { createLayerSource } from '../../../contexts/layer-utils.ts';
@@ -493,3 +494,76 @@ describe('the memory a click asks for', () => {
 function fail(message: string): never {
   throw new Error(message);
 }
+
+describe('Magic Wand refuses old pixels even when the previous DOM handler is still mounted', () => {
+  it('refuses the old click after the actual Store accepts a new photo in the same turn', () => {
+    mount();
+    const canvas = editor().store.canvasRef.current!;
+    markPaintedDocument(canvas, live().documentId);
+    let before!: ReturnType<typeof documentState>;
+    act(() => {
+      const next = payload();
+      next.documentId = 'wand-b';
+      next.history = [{ ...next.history[0]!, id: 'open-wand-b' }];
+      editor().dispatch({ type: 'REPLACE_DOCUMENT', payload: next });
+      expect(live().documentId).toBe('wand-b');
+      expect(editor().store.canvasRef.current).toBe(canvas);
+      before = documentState();
+      getImageData.mockClear();
+      processor.mockClear();
+      dispatched.length = 0;
+      expect(toolArea.isConnected).toBe(true);
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 0.5, clientY: 0.5 });
+    });
+    expect(live().documentId).toBe('wand-b');
+    expect({
+      reads: getImageData.mock.calls.length,
+      compute: processor.mock.calls.length,
+      actions: dispatched,
+      state: documentState(),
+    }).toEqual({ reads: 0, compute: 0, actions: [], state: before });
+    markPaintedDocument(canvas, 'wand-b');
+    const blue = picture();
+    for (let i = 0; i < blue.data.length; i += 4) blue.data.set([0, 0, 255, 255], i);
+    getImageData.mockReturnValueOnce(blue);
+    click();
+    expect(live().history).toHaveLength(before.history.length + 1);
+    expect(live().selections).toHaveLength(1);
+    expect(live().selections[0].metadata?.magicWand).toMatchObject({
+      sampleColor: { r: 0, g: 0, b: 255, a: 255 },
+      selectedPixelCount: 12,
+    });
+  });
+  it.each(['foreign', 'same-document'] as const)(
+    'refuses stale click after the retirement callback changes the %s paint',
+    (mode) => {
+      mount();
+      const canvas = editor().store.canvasRef.current!;
+      markPaintedDocument(canvas, live().documentId);
+      const before = documentState();
+      let settle = false,
+        callbackCount = 0;
+      expect(
+        openPhysicalScope().retire({}, () => {
+          if (!settle) return false;
+          callbackCount++;
+          markPaintedDocument(canvas, mode === 'foreign' ? 'wand-old' : live().documentId);
+          return true;
+        })
+      ).toBe(false);
+      settle = true;
+      click();
+      expect(callbackCount).toBe(1);
+      expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
+      expect({
+        reads: getImageData.mock.calls.length,
+        compute: processor.mock.calls.length,
+        actions: dispatched,
+        state: documentState(),
+      }).toEqual({ reads: 0, compute: 0, actions: [], state: before });
+      markPaintedDocument(canvas, live().documentId);
+      click();
+      expect(live().history).toHaveLength(before.history.length + 1);
+    }
+  );
+});

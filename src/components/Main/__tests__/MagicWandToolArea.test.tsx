@@ -41,6 +41,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
     {
       canvasRef: { current: sourceCanvas },
       documentId: 'doc-A',
+      documentRevision: 0,
       containerRef: { current: document.createElement('div') },
       selections: storeState.selections,
       activeSelectionId: null,
@@ -50,6 +51,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       history: [],
       historyIndex: 0,
       getCurrentState: () => ({
+        documentId: 'doc-A',
+        documentRevision: 0,
+        renderSelector: storeState.renderSelector,
         selections: storeState.selections,
         activeSelectionId: null,
         totalSize: { width: 6, height: 6 },
