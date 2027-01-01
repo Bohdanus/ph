@@ -11,7 +11,7 @@ import {
   syncColorSamplerFrame,
 } from '../../tools/color-sampler-store.ts';
 import { documentFrameSize } from '../../contexts/document-frame.ts';
-import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
+import { captureSamplingSource } from './samplingSource.ts';
 
 type EyedropperToolAreaProps = {
   className?: string;
@@ -71,9 +71,16 @@ const shiftClickPlacesSampler = (event: PointerEvent<HTMLDivElement>): boolean =
  * the rounded backing bitmap.
  */
 export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
-  const [{ canvasRef, containerRef, totalSize, documentId, documentFrame, renderSelector }, dispatch] = useStore();
+  const [store, dispatch] = useStore();
+  const { containerRef, totalSize, documentId, documentRevision, documentFrame } = store;
   const { toolArgs } = useCurrentTool();
-  const dragRef = useRef<{ pointerId: number; allowShiftGesture: boolean } | null>(null);
+  /** The press, with the photo it began on: a later move or release is never about another one. */
+  const dragRef = useRef<{
+    pointerId: number;
+    allowShiftGesture: boolean;
+    documentId: string;
+    documentRevision: number;
+  } | null>(null);
 
   const args = toolArgs as EyedropperToolArgs;
 
@@ -85,7 +92,11 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
       imageSize: totalSize,
     });
 
-  const sampleAtEvent = (event: PointerEvent<HTMLDivElement>, allowShiftGesture: boolean) => {
+  const sampleAtEvent = (
+    event: PointerEvent<HTMLDivElement>,
+    allowShiftGesture: boolean,
+    source: ReturnType<typeof captureSamplingSource>
+  ) => {
     if (args.toolName !== 'eyedropper') return;
 
     if (args.sampleAllLayers) {
@@ -93,7 +104,7 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
       return;
     }
 
-    const canvas = canvasRef.current;
+    const { canvas } = source;
     if (!canvas) return;
 
     // The composited canvas is drawn in FRAME space: it is sized by `documentFrameSize` and each
@@ -131,7 +142,7 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
     // A pending replay keeps the previous accepted pixels visible until the target is rendered.
     // Refuse foreground samples and sampler placements during that interval. The canvas is also reused from
     // photo to photo, so refuse one still marked with another document.
-    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvas, documentId)) return;
+    if (!source.mayReadPixels()) return;
 
     // Adobe's Shift-click path, resolved BEFORE the readback below because it does not use this
     // tool's sample at all: it places a sampler, which is the Color Sampler's store and overlay.
@@ -139,6 +150,7 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
     // pixel a point names.
     if (shiftClick) {
       const samplerReadback = readColorSampler(canvas, { x: centerX, y: centerY }, args.sampleSize, frameSize);
+      if (!source.mayReadPixels()) return;
       if (!samplerReadback.ok) {
         console.error(samplerReadback.reason, 'the color sampler cannot read the composited canvas');
         return;
@@ -150,6 +162,7 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
     }
 
     const readback = readColorSampler(canvas, { x: centerX, y: centerY }, args.sampleSize, frameSize);
+    if (!source.mayReadPixels()) return;
     if (!readback.ok) {
       console.error(EYEDROPPER_READBACK_UNAVAILABLE, 'the eyedropper cannot read the composited canvas');
       return;
@@ -169,19 +182,39 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
     if (args.toolName !== 'eyedropper') return;
 
     event.preventDefault();
-    if (!isPointerDownValid(event)) return;
-    dragRef.current = { pointerId: event.pointerId, allowShiftGesture: !shiftClickPlacesSampler(event) };
-    sampleAtEvent(event, true);
+    const source = captureSamplingSource(store);
+    if (!source.isCurrent() || !isPointerDownValid(event)) return;
+    // Admission calls out (the viewport measurement, pointer capture), and another photo can be accepted from there.
+    if (!source.isCurrent()) {
+      releasePointer();
+      return;
+    }
+    dragRef.current = {
+      pointerId: event.pointerId,
+      allowShiftGesture: !shiftClickPlacesSampler(event),
+      documentId,
+      documentRevision,
+    };
+    sampleAtEvent(event, true, source);
+  };
+
+  const continueDrag = (event: PointerEvent<HTMLDivElement>, source: ReturnType<typeof captureSamplingSource>) => {
+    const drag = dragRef.current;
+    if (!drag?.allowShiftGesture) return;
+    if (drag.documentId !== documentId || drag.documentRevision !== documentRevision) return;
+    sampleAtEvent(event, false, source);
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const source = captureSamplingSource(store);
     if (!isPointerMoveValid(event)) return;
-    if (dragRef.current?.allowShiftGesture) sampleAtEvent(event, false);
+    continueDrag(event, source);
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    const source = captureSamplingSource(store);
     if (!isPointerUpValid(event)) return;
-    if (dragRef.current?.allowShiftGesture) sampleAtEvent(event, false);
+    continueDrag(event, source);
     dragRef.current = null;
   };
 
