@@ -1,4 +1,4 @@
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SpotHealingToolArea } from '../SpotHealingToolArea.tsx';
 import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
@@ -148,4 +148,29 @@ describe('SpotHealingToolArea pointer cancellation', () => {
     expect(state.updateLayerByTool).not.toHaveBeenCalled();
     expect(state.cancelLayerPreview).toHaveBeenCalledOnce();
   });
+
+  it.each([true, false])(
+    'keeps the successor preview cancellable after the prior commit resolves %s',
+    async (accepted) => {
+      let resolve!: (value: boolean) => void;
+      state.updateLayerByTool.mockReturnValueOnce(
+        new Promise<boolean>((done) => {
+          resolve = done;
+        })
+      );
+      const { container, toolArea } = renderArea();
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 7, clientX: 10, clientY: 20 });
+      fireEvent.pointerMove(toolArea, { pointerId: 7, clientX: 30, clientY: 40 });
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 7, clientX: 30, clientY: 40 });
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 8, clientX: 11, clientY: 21 });
+      fireEvent.pointerMove(toolArea, { pointerId: 8, clientX: 31, clientY: 41 });
+      await act(async () => {
+        resolve(accepted);
+      });
+      fireEvent.pointerCancel(container, { pointerId: 8 });
+      expect(state.tempUpdateLayer).toHaveBeenCalledTimes(2);
+      expect(state.updateLayerByTool).toHaveBeenCalledOnce();
+      expect(state.cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('base');
+    }
+  );
 });

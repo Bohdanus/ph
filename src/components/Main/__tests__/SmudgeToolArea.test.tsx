@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { SmudgeToolArea } from '../SmudgeToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { SmudgeToolArgs } from '../../../tools/smudge.ts';
@@ -281,6 +281,55 @@ describe('SmudgeToolArea', () => {
     storeState.layers = { base: makeLayer('base') };
     storeState.activeLayerId = 'base';
     toolState.toolArgs = smudgeArgs();
+  });
+
+  it.each([true, false])(
+    'keeps the successor preview cancellable after the prior commit resolves %s',
+    async (accepted) => {
+      let resolve!: (value: boolean) => void;
+      updateLayerByToolMock.mockReturnValueOnce(
+        new Promise<boolean>((done) => {
+          resolve = done;
+        })
+      );
+      const host = document.createElement('div');
+      document.body.appendChild(host);
+      attachedHosts.push(host);
+      storeState.containerRef = { current: host };
+      const { toolArea } = renderArea({ container: host });
+      stroke(toolArea, [10, 10], [12, 12]);
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 2, clientX: 20, clientY: 20 });
+      fireEvent.pointerMove(toolArea, { pointerId: 2, clientX: 22, clientY: 22 });
+      await act(async () => {
+        resolve(accepted);
+      });
+      fireEvent.pointerCancel(host, { pointerId: 2 });
+      expect(tempUpdateLayerMock).toHaveBeenCalledTimes(2);
+      expect(updateLayerByToolMock).toHaveBeenCalledOnce();
+      expect(cancelLayerPreviewMock).toHaveBeenCalledExactlyOnceWith('base');
+    }
+  );
+
+  it('retains the successor settings after the prior commit resolves', async () => {
+    let resolve!: (value: boolean) => void;
+    updateLayerByToolMock.mockReturnValueOnce(
+      new Promise<boolean>((done) => {
+        resolve = done;
+      })
+    );
+    const { toolArea, view } = renderArea();
+    stroke(toolArea, [10, 10], [12, 12]);
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 2, clientX: 20, clientY: 20 });
+    toolState.toolArgs = { ...smudgeArgs(), size: 99 };
+    view.rerender(<SmudgeToolArea className="test-smudge-area" overlayCtxRef={{ current: null }} />);
+    await act(async () => {
+      resolve(true);
+    });
+    fireEvent.pointerMove(toolArea, { pointerId: 2, clientX: 22, clientY: 22 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 2, clientX: 22, clientY: 22 });
+    expect(previewCalls().at(-1)?.toolArgs.size).toBe(24);
+    expect(commitCalls().at(-1)?.toolArgs.size).toBe(24);
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(2);
   });
 
   it('writes nothing at all for a stroke over the bedrock layer', () => {
