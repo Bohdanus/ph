@@ -1,5 +1,5 @@
 // src/components/SidebarRight/LayersTab.tsx
-import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -27,6 +27,7 @@ import {
 } from '../../util/constants.ts';
 import ConfirmDialog from '../ConfirmDialog/ConfirmDialog.tsx';
 import LayerThumbnail from './LayerThumbnail.tsx';
+import { useLayerPercentGesture } from './useLayerPercentGesture.ts';
 
 type UpdateLayer = ReturnType<typeof useLayers>['updateLayer'];
 
@@ -213,51 +214,11 @@ type LayerOpacityControlProps = {
 };
 
 function LayerFillOpacityControl({ layer, updateLayer }: { layer: Layer; updateLayer: UpdateLayer }) {
-  const [draftPercent, setDraftPercent] = useState<number | null>(null);
-  const pointerOwnerRef = useRef<number | null>(null);
-  const currentFillOpacity = layer.fillOpacity ?? 1;
-  const fillOpacityPercent = draftPercent ?? Math.round(currentFillOpacity * 100);
-
-  function finishGesture() {
-    const fillOpacity = draftPercent;
-    setDraftPercent(null);
-    if (layer.locked || layer.isBedrock || fillOpacity === null) return;
-    const nextFillOpacity = fillOpacity / 100;
-    if (currentFillOpacity !== nextFillOpacity) {
-      updateLayer(layer.id, { fillOpacity: nextFillOpacity }, SET_LAYER_FILL_OPACITY_ACTION);
-    }
-  }
-
-  function handlePointerDown(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== null && pointerOwnerRef.current !== event.pointerId) {
-      event.preventDefault();
-      return;
-    }
-    pointerOwnerRef.current = event.pointerId;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  }
-
-  function finishPointerGesture(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== event.pointerId) return;
-    pointerOwnerRef.current = null;
-    finishGesture();
-  }
-
-  function cancelPointerGesture(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== event.pointerId) return;
-    pointerOwnerRef.current = null;
-    setDraftPercent(null);
-  }
-
-  function finishKeyboardGesture() {
-    if (pointerOwnerRef.current !== null) return;
-    finishGesture();
-  }
-
-  function finishBlur() {
-    if (pointerOwnerRef.current !== null) return;
-    finishGesture();
-  }
+  const { percent: fillOpacityPercent, inputProps } = useLayerPercentGesture(
+    layer,
+    layer.fillOpacity ?? 1,
+    (fillOpacity) => updateLayer(layer.id, { fillOpacity }, SET_LAYER_FILL_OPACITY_ACTION)
+  );
 
   return (
     <div className="flex items-center gap-1 text-xs text-gray-600 dark:text-white">
@@ -279,15 +240,7 @@ function LayerFillOpacityControl({ layer, updateLayer }: { layer: Layer; updateL
             step="1"
             value={fillOpacityPercent}
             disabled={layer.locked || layer.isBedrock}
-            onChange={(event) => {
-              if (!layer.locked && !layer.isBedrock) setDraftPercent(Number(event.currentTarget.value));
-            }}
-            onPointerDown={handlePointerDown}
-            onPointerUp={finishPointerGesture}
-            onPointerCancel={cancelPointerGesture}
-            onLostPointerCapture={cancelPointerGesture}
-            onKeyUp={finishKeyboardGesture}
-            onBlur={finishBlur}
+            {...inputProps}
             className="min-w-0 flex-1"
           />
           <output aria-live="polite" className="text-gray-800 dark:text-white">
@@ -300,55 +253,9 @@ function LayerFillOpacityControl({ layer, updateLayer }: { layer: Layer; updateL
 }
 
 function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacityControlProps) {
-  const [draftPercent, setDraftPercent] = useState<number | null>(null);
-  const pointerOwnerRef = useRef<number | null>(null);
-  const opacityPercent = draftPercent ?? Math.round(layer.opacity * 100);
-
-  function finishGesture() {
-    const opacity = draftPercent;
-    setDraftPercent(null);
-    if (layer.locked || layer.isBedrock || opacity === null) return;
-    const nextOpacity = opacity / 100;
-    if (layer.opacity !== nextOpacity) {
-      updateLayer(layer.id, { opacity: nextOpacity }, SET_LAYER_OPACITY_ACTION);
-    }
-  }
-
-  function handlePointerDown(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== null && pointerOwnerRef.current !== event.pointerId) {
-      event.preventDefault();
-      return;
-    }
-    pointerOwnerRef.current = event.pointerId;
-    // Range controls do not have to receive implicit pointer capture in every
-    // browser. Explicit capture keeps the owner's terminal event on this input
-    // even if a drag blurs it or leaves its bounds.
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  }
-
-  function finishPointerGesture(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== event.pointerId) return;
-    pointerOwnerRef.current = null;
-    finishGesture();
-  }
-
-  function cancelPointerGesture(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== event.pointerId) return;
-    pointerOwnerRef.current = null;
-    setDraftPercent(null);
-  }
-
-  function finishKeyboardGesture() {
-    if (pointerOwnerRef.current !== null) return;
-    finishGesture();
-  }
-
-  function finishBlur() {
-    // Pointer-owned drags can blur when capture or focus moves mid-gesture. Only
-    // their own up/cancel event may end the draft; blur ends keyboard edits only.
-    if (pointerOwnerRef.current !== null) return;
-    finishGesture();
-  }
+  const { percent: opacityPercent, inputProps } = useLayerPercentGesture(layer, layer.opacity, (opacity) =>
+    updateLayer(layer.id, { opacity }, SET_LAYER_OPACITY_ACTION)
+  );
 
   return (
     <div className="flex flex-col gap-1 px-1">
@@ -372,15 +279,7 @@ function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacit
                 step="1"
                 value={opacityPercent}
                 disabled={layer.locked || layer.isBedrock}
-                onChange={(event) => {
-                  if (!layer.locked && !layer.isBedrock) setDraftPercent(Number(event.currentTarget.value));
-                }}
-                onPointerDown={handlePointerDown}
-                onPointerUp={finishPointerGesture}
-                onPointerCancel={cancelPointerGesture}
-                onLostPointerCapture={cancelPointerGesture}
-                onKeyUp={finishKeyboardGesture}
-                onBlur={finishBlur}
+                {...inputProps}
                 className="min-w-0 flex-1"
               />
               <output aria-live="polite" className="text-gray-800 dark:text-white">
@@ -852,7 +751,7 @@ export default function LayersTab() {
     >
       {activeLayer && (
         <LayerOpacityControl
-          key={activeLayer.id}
+          key={`${documentId}/${activeLayer.id}`}
           layer={activeLayer}
           updateLayer={updateLayer}
           textEditActive={textEditActive}
