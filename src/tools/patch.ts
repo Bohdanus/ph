@@ -50,24 +50,31 @@ export const patch =
           { x: Math.round(donorPoint.x + (x - rect.left)), y: Math.round(donorPoint.y + (y - rect.top)) },
           size
         );
-      // Writing may sample the output buffer itself only if no written pixel is ever a donor. The rounding and
-      // clamping in donorPixel are monotone, so the donors of the two target corners bound every donor read
-      // while writing; the drag distance alone does not, because clamping can bring a far donor back. Anything
-      // unproven samples an untouched copy.
-      const donorMissesTarget = (): boolean => {
+      // The rounding and clamping in donorPixel are monotone, so the donors of the two target corners bound every donor
+      // read while writing; the drag distance alone does not, because clamping can bring a far donor back. Nothing is
+      // bounded for unproven geometry.
+      const donorBounds = () => {
         const geometry = [sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height, donorPoint.x, donorPoint.y];
         if (!geometry.every(Number.isFinite) || !Number.isInteger(size.width) || !Number.isInteger(size.height))
-          return false;
-        if (target.left > target.right || target.top > target.bottom) return false;
+          return null;
+        if (target.left > target.right || target.top > target.bottom) return null;
         const first = donorPixel(target.left, target.top);
         const last = donorPixel(target.right, target.bottom);
-        return last.x < target.left || first.x > target.right || last.y < target.top || first.y > target.bottom;
+        return { left: first.x, top: first.y, right: last.x, bottom: last.y };
       };
-      const sourceData = donorMissesTarget() ? image.data : new Uint8ClampedArray(image.data);
+      const bounds = donorBounds();
+      // Bounded geometry solves on the output buffer itself, before anything is written to it; anything else samples an
+      // untouched copy throughout.
+      let sampled = {
+        data: bounds ? image.data : new Uint8ClampedArray(image.data),
+        left: 0,
+        top: 0,
+        width: size.width,
+      };
 
       const donorAt = (x: number, y: number) => {
         const point = donorPixel(x, y);
-        return readRgba(sourceData, point.x, point.y, size.width);
+        return readRgba(sampled.data, point.x - sampled.left, point.y - sampled.top, sampled.width);
       };
       // Seamless (Poisson) cloning of the donor over the patch rectangle; the destination is read
       // before any pixel is written.
@@ -76,7 +83,7 @@ export const patch =
         height: size.height,
         span: target,
         isInside: () => true,
-        destination: sourceData,
+        destination: sampled.data,
         guidance: (x, y, out) => {
           const donor = donorAt(x, y);
           out[0] = donor.r;
@@ -85,6 +92,24 @@ export const patch =
           out[3] = donor.a;
         },
       });
+
+      // Writing changes the buffer, so donors the target overlaps are set aside first: only the box the written pixels
+      // sample. A donor clear of the target is never written to and stays where it is.
+      if (
+        bounds &&
+        bounds.right >= target.left &&
+        bounds.left <= target.right &&
+        bounds.bottom >= target.top &&
+        bounds.top <= target.bottom
+      ) {
+        const width = bounds.right - bounds.left + 1;
+        const snapshot = new Uint8ClampedArray(width * (bounds.bottom - bounds.top + 1) * 4);
+        for (let y = bounds.top; y <= bounds.bottom; y++) {
+          const start = (y * size.width + bounds.left) * 4;
+          snapshot.set(image.data.subarray(start, start + width * 4), (y - bounds.top) * width * 4);
+        }
+        sampled = { data: snapshot, left: bounds.left, top: bounds.top, width };
+      }
 
       forEachPixelInRect(size, rect, (x, y, byteOffset) => {
         const localX = x - rect.left;
