@@ -125,12 +125,14 @@ export function unsharpMaskFromBlur(
 }
 
 /**
- * High Pass of `source` given its Gaussian blur `blurred`, both straight-alpha RGBA8 of one size.
- * Returns new pixels; neither input is changed.
+ * High Pass combine, written into `out`. `out` may be the private Gaussian result: each colour channel is read before
+ * that index is replaced, and no later iteration reads it. Alpha always comes from the original source.
  */
-export function highPassFromBlur(source: Uint8ClampedArray, blurred: Uint8ClampedArray): Uint8ClampedArray {
-  checkPair(source, blurred);
-  const out = new Uint8ClampedArray(source.length);
+function combineHighPass(
+  source: Uint8ClampedArray,
+  blurred: Uint8ClampedArray,
+  out: Uint8ClampedArray
+): Uint8ClampedArray {
   for (let i = 0; i < source.length; i += 4) {
     out[i] = source[i]! - blurred[i]! + 128;
     out[i + 1] = source[i + 1]! - blurred[i + 1]! + 128;
@@ -138,6 +140,15 @@ export function highPassFromBlur(source: Uint8ClampedArray, blurred: Uint8Clampe
     out[i + 3] = source[i + 3]!;
   }
   return out;
+}
+
+/**
+ * High Pass of `source` given its Gaussian blur `blurred`, both straight-alpha RGBA8 of one size.
+ * Returns new pixels; neither input is changed.
+ */
+export function highPassFromBlur(source: Uint8ClampedArray, blurred: Uint8ClampedArray): Uint8ClampedArray {
+  checkPair(source, blurred);
+  return combineHighPass(source, blurred, new Uint8ClampedArray(source.length));
 }
 
 /**
@@ -162,5 +173,8 @@ export function unsharpMask(image: SharpenImage, amount: number, radius: number,
 export function highPass(image: SharpenImage, radius: number): SharpenImage {
   checkRadius(radius);
   const { width, height, data } = image;
-  return { width, height, data: highPassFromBlur(data, gaussianBlurRgba8(data, width, height, radius)) };
+  const blurred = gaussianBlurRgba8(data, width, height, radius);
+  checkPair(data, blurred);
+  // The blur is a private buffer this call made, so the result takes its place.
+  return { width, height, data: combineHighPass(data, blurred, blurred) };
 }
