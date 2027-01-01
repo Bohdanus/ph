@@ -682,6 +682,52 @@ describe('PhotoCarousel magnification', () => {
     expect(scales()).toEqual([1, 1, 1]);
   });
 
+  const [a, b, c, d, e] = five;
+  const f = { id: 'f', label: 'f.jpg', dirty: false };
+  it.each([
+    ['the hovered photo is closed', [a, c, d, e]],
+    ['an earlier photo is closed', [b, c, d, e]],
+    ['the photos are reordered', [b, a, c, d, e]],
+    ['one photo replaces another', [a, f, c, d, e]],
+    ['a photo is inserted', [f, a, b, c, d, e]],
+  ])('drops a running wait when %s', (_, next) => {
+    const { rerenderWith } = mount(five);
+    hover(1);
+    advance(DWELL_MS - 1);
+    rerenderWith(next, 'c');
+    advance(DWELL_MS * 2);
+    expect(scales()).toEqual(next.map(() => 1));
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('drops the magnification and its collapse grace when the list changes', () => {
+    const { rerenderWith } = mount(five);
+    hover(2);
+    advance(DWELL_MS);
+    leaveStrip();
+    advance(100);
+    rerenderWith([b, c, d, e], 'b');
+    expect(scales()).toEqual([1, 1, 1, 1]);
+    hover(2);
+    advance(DWELL_MS - 1);
+    expect(scales()).toEqual([1, 1, 1, 1]);
+    advance(1);
+    advance(1000);
+    expect(scales()[2]).toBe(1.5);
+  });
+
+  it("keeps a running wait when only the photos' details change", () => {
+    const { rerenderWith } = mount(five);
+    hover(2);
+    advance(400);
+    rerenderWith(
+      five.map((photo) => ({ ...photo, label: `new ${photo.label}`, dirty: true })),
+      'a'
+    );
+    advance(DWELL_MS - 400);
+    expect(scales()[2]).toBe(1.5);
+  });
+
   it('leaves no timer behind when it unmounts mid-wait', () => {
     const { unmount } = mount(five);
     hover(2);
