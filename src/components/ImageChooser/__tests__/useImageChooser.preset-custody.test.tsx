@@ -2,6 +2,7 @@ import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
+import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 import { createOpenDecodeLane, type OpenDecodeLane } from '../../../contexts/open-decode-lane.ts';
 import { documentImportRevision } from '../../../hooks/useApp.ts';
 import { useImageChooser, type ImageChooserController } from '../useImageChooser.ts';
@@ -42,16 +43,22 @@ const file = (name: string) => new File(['x'], name, { lastModified: 1 });
 
 let reports: { dropped: ReturnType<typeof vi.fn>; busy: ReturnType<typeof vi.fn> };
 
-function mount() {
-  const onComplete = vi.fn();
-  reports = { dropped: vi.fn(), busy: vi.fn() };
-  host.lane = createOpenDecodeLane(
+/** A real lane on the page's own scope, which the Store's writes are judged by. */
+function makeLane(): OpenDecodeLane {
+  return createOpenDecodeLane(
     () =>
       new Promise(() => {
         // A decode that never ends: the custody stays held.
       }),
-    { ...reports, started: vi.fn(), idle: vi.fn() } as Parameters<typeof createOpenDecodeLane>[1]
+    { ...reports, started: vi.fn(), idle: vi.fn() } as Parameters<typeof createOpenDecodeLane>[1],
+    openPhysicalScope()
   );
+}
+
+function mount() {
+  const onComplete = vi.fn();
+  reports = { dropped: vi.fn(), busy: vi.fn() };
+  host.lane = makeLane();
   const mounted = renderHook(() => ({ chooser: useImageChooser({ onComplete }), store: useStore()[0] }), {
     wrapper: StoreProvider,
   });
@@ -74,6 +81,7 @@ afterEach(() => {
   host.lane?.unmount();
   host.lane = null;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('a preset takes the open custody', () => {
@@ -176,6 +184,53 @@ describe('Custom size reports completion only for a New that created a document'
 
     expect(documentImportRevision()).toBe(before);
     expect(onComplete).not.toHaveBeenCalled();
+    expect(custodyIsFree()).toBe(true);
+  });
+});
+
+describe.each(['preset', 'custom'] as const)('late lower refusal of %s New', (route) => {
+  it('does not complete onto the empty editor if the exact reservation ends during blank preparation', async () => {
+    const { result, onComplete } = mount();
+    const before = result.current.store.getCurrentState();
+    const revision = documentImportRevision();
+    const Canvas = globalThis.OffscreenCanvas;
+    let fired = 0;
+    class LateRefusalCanvas extends Canvas {
+      constructor(width: number, height: number) {
+        super(width, height);
+        if (width === size.width && height === size.height && fired === 0) {
+          fired++;
+          host.lane!.unmount();
+        }
+      }
+    }
+    vi.stubGlobal('OffscreenCanvas', LateRefusalCanvas);
+    const create = async () => {
+      if (route === 'preset') act(() => result.current.chooser.createPreset(preset));
+      else {
+        host.openNewImageDialog.mockResolvedValue(blank);
+        await act(async () => result.current.chooser.openCustom());
+      }
+    };
+    await create();
+    expect(fired).toBe(1);
+    const live = result.current.store.getCurrentState();
+    expect(live.documentId).toBe(before.documentId);
+    expect(live.hasImage).toBe(false);
+    expect(live.history).toBe(before.history);
+    expect({ completed: onComplete.mock.calls.length, revision: documentImportRevision() }).toEqual({
+      completed: 0,
+      revision,
+    });
+
+    // The ended reservation holds nothing back: a new lane takes an ordinary New, which creates once and completes once.
+    host.lane = makeLane();
+    await create();
+    const created = result.current.store.getCurrentState();
+    expect(created.hasImage).toBe(true);
+    expect(created.totalSize).toEqual(size);
+    expect(documentImportRevision()).toBe(revision + 1);
+    expect(onComplete).toHaveBeenCalledTimes(1);
     expect(custodyIsFree()).toBe(true);
   });
 });
