@@ -621,3 +621,123 @@ describe('resizeCanvas at a ratio of 1', () => {
     expect(getTransform()).toEqual({ a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 });
   });
 });
+
+/** A canvas that records both axes' writes in one list, with the backing size each write leaves. */
+function createAxisTrace(width: number, height: number) {
+  const size = { width, height };
+  const writes: Array<['width' | 'height', number]> = [];
+  let largest = width * height;
+  const axis = (name: 'width' | 'height') => ({
+    get: () => size[name],
+    set: (value: number) => {
+      writes.push([name, value]);
+      size[name] = value;
+      largest = Math.max(largest, size.width * size.height);
+    },
+    configurable: true,
+  });
+  const canvas = Object.defineProperties({}, { width: axis('width'), height: axis('height') }) as HTMLCanvasElement;
+  return { canvas, writes, largest: () => largest };
+}
+
+// PEWORK-2164: each write allocates at once, so one axis growing before the other shrinks passes through a canvas
+// larger than either end (100x4000 to 4000x100 through 4000x4000).
+describe('resizeCanvas when one axis grows and the other shrinks', () => {
+  it('writes the shrinking height before the growing width', () => {
+    const { canvas, writes, largest } = createAxisTrace(100, 4000);
+
+    resizeCanvas(canvas, 4000, 100);
+
+    expect(writes).toEqual([
+      ['height', 100],
+      ['width', 4000],
+    ]);
+    expect(largest()).toBe(400_000);
+  });
+
+  it('writes the shrinking width before the growing height', () => {
+    const { canvas, writes, largest } = createAxisTrace(4000, 100);
+
+    resizeCanvas(canvas, 100, 4000);
+
+    expect(writes).toEqual([
+      ['width', 100],
+      ['height', 4000],
+    ]);
+    expect(largest()).toBe(400_000);
+  });
+
+  it('never passes through more pixels than the larger end, over sizes and ratios', () => {
+    let seed = 2164;
+    const next = (limit: number) => {
+      seed = (seed * 48271) % 2147483647;
+      return seed % limit;
+    };
+    let mixed = 0;
+    for (let trial = 0; trial < 600; trial++) {
+      const ratio = [0.8, 1, 1.25, 1.5, 2][next(5)]!;
+      const from = { width: next(3000), height: next(3000) };
+      const to = { width: next(2000), height: next(2000) };
+      const { canvas, writes, largest } = createAxisTrace(from.width, from.height);
+
+      resizeCanvas(canvas, to.width, to.height, ratio);
+
+      const end = { width: Math.round(to.width * ratio), height: Math.round(to.height * ratio) };
+      expect({ width: canvas.width, height: canvas.height }).toEqual(end);
+      expect(largest()).toBeLessThanOrEqual(Math.max(from.width * from.height, end.width * end.height));
+      expect(new Set(writes.map(([name]) => name)).size, 'each axis at most once').toBe(writes.length);
+      if ((end.width - from.width) * (end.height - from.height) < 0) mixed += 1;
+    }
+    expect(mixed).toBeGreaterThan(100);
+  });
+
+  it.each([
+    ['both grow', 10, 10, 20, 30],
+    ['both shrink', 20, 30, 10, 10],
+  ])('keeps width first when %s', (_, width, height, toWidth, toHeight) => {
+    const { canvas, writes } = createAxisTrace(width, height);
+
+    resizeCanvas(canvas, toWidth, toHeight);
+
+    expect(writes.map(([name]) => name)).toEqual(['width', 'height']);
+  });
+
+  it.each([
+    ['a negative height', 200, -5],
+    ['a NaN height', 200, Number.NaN],
+    ['an infinite width', Number.POSITIVE_INFINITY, 5],
+  ])('passes %s through as before, width first', (_, toWidth, toHeight) => {
+    const { canvas, writes } = createAxisTrace(100, 50);
+
+    resizeCanvas(canvas, toWidth, toHeight);
+
+    expect(writes).toEqual([
+      ['width', toWidth],
+      ['height', toHeight],
+    ]);
+  });
+
+  it('does not grow the width when the canvas refuses the shrink without a word', () => {
+    const { canvas, writes } = createAxisTrace(100, 4000);
+    Object.defineProperty(canvas, 'height', { get: () => 4000, set: () => undefined });
+
+    expect(() => resizeCanvas(canvas, 4000, 100)).toThrow('Canvas height was not resized before width growth');
+
+    expect(writes).toEqual([]);
+  });
+
+  it('does not grow the width when the shrink throws, and keeps that error', () => {
+    const { canvas, writes } = createAxisTrace(100, 4000);
+    const boom = new Error('no backing store');
+    Object.defineProperty(canvas, 'height', {
+      get: () => 4000,
+      set: () => {
+        throw boom;
+      },
+    });
+
+    expect(() => resizeCanvas(canvas, 4000, 100)).toThrow(boom);
+
+    expect(writes).toEqual([]);
+  });
+});

@@ -273,6 +273,13 @@ describe('useApp PSD replacement', () => {
     const { document, dispatch } = setup(['Masks are unsupported']);
     const confirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
     const startedAtRevision = documentImportRevision();
+    // The layer command publishes an accepted blank document, which is what lets a New overtake.
+    mocks.createBlankLayer.mockImplementationOnce(() => {
+      Object.assign(mocks.useStore()[0].getCurrentState(), {
+        documentId: 'blank-document',
+        totalSize: { width: 10, height: 10 },
+      });
+    });
     useApp().setBlankImage({ size: { width: 10, height: 10 }, color: '#ffffff', opacity: 1, isBedrock: true });
     expect(documentImportRevision()).not.toBe(startedAtRevision);
 

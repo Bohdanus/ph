@@ -155,11 +155,18 @@ describe('tagged and untagged RGB: preserve encoded-sample comparisons without c
     expect(resources(cases[2]).get(1039)).not.toEqual(resources(cases[3]).get(1039));
     // Independent LittleCMS conversion of the exact profile bytes; same numbers are not same appearance.
     expect(rgba(WIDE_TO_SRGB_REFERENCE)).not.toEqual(STRIP);
-    for (const input of cases) {
+    const dropped = 'Embedded PSD color profile is not preserved; appearance may differ.';
+    const warnings = [
+      [],
+      ['PSD explicitly has no color profile; its untagged status is not preserved and appearance may differ.'],
+      [dropped],
+      [dropped],
+    ];
+    for (const [index, input] of cases.entries()) {
       const opened = await loadPsd(input);
-      // Current unsupported-metadata behavior, not acceptable appearance preservation.
+      // The metadata is still dropped, now with a warning; the samples stay as the file has them.
       expect(pixels(opened)).toEqual([STRIP]);
-      expect(opened.warnings).toEqual([]);
+      expect(opened.warnings).toEqual(warnings[index]);
       const exported = await savePsd(opened.layers, opened.size);
       expect(resources(exported).has(1039)).toBe(false);
       expect(resources(exported).has(1041)).toBe(false);
@@ -223,6 +230,7 @@ describe('profile metadata independent of pixel mode and resolution', () => {
     const opened = await loadPsd(input);
     expect(pixels(opened)).toEqual([repeated]);
     expect(opened.warnings).toEqual([
+      'Embedded PSD color profile is not preserved; appearance may differ.',
       'Grayscale PSD converted to RGB.',
       'No leaf layers; imported the flattened composite image.',
     ]);

@@ -3,12 +3,15 @@ export type LayerRenderOutcome =
   | 'published-with-skips'
   | 'staging-context-missing'
   | 'required-layer-bitmap-missing'
+  | 'required-layer-unrenderable'
   | 'composition-failed'
   | 'target-context-missing'
   | 'snapshot-failed'
   | 'target-context-missing-restored'
   | 'publish-failed-restored'
   | 'restore-failed'
+  | 'admission-refused'
+  | 'target-stale'
   | 'uncaught-error';
 
 export interface LayerRenderTelemetry {
