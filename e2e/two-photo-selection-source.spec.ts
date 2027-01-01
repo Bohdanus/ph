@@ -185,6 +185,10 @@ const REGION_TOOLS: readonly RegionTool[] = [
       }
       await page.locator('#quick-selection-size').focus();
       await page.locator('#quick-selection-size').press('Home');
+      // The slider publishes its value a frame later, and the controlled input shows the old one until then. A stroke
+      // started sooner paints with the default brush, which reaches past the seed's region.
+      const size = page.locator('#quick-selection-size');
+      await expect(size).toHaveValue((await size.getAttribute('min'))!);
     },
     select: async (page) => {
       const from = await pagePoint(page, SEED);
