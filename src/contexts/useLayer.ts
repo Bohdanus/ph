@@ -1,6 +1,8 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import { retireCanvas } from './retire-canvas.ts';
+import { FreshBacking } from './physical-backing-custody.ts';
+import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
 import { useCallback, useEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
@@ -180,6 +182,20 @@ export type OwnedSubmit = EditorOperation;
 
 /** Whether the Store accepted the exact action a writer dispatched, recorded even when the dispatch threw (PEMSG-11350). */
 type WriteReceipt = { accepted: boolean };
+
+/**
+ * Gives back the canvas of a blank layer the Store never took (PEWORK-2167). A reset that fails stays owed to the page, which
+ * refuses new heavy work until a retry zeroes the canvas. It never throws: the caller's own answer or error stands.
+ */
+function retireRefusedBlank(canvas: { width: number; height: number }) {
+  try {
+    const backing = new FreshBacking(getWorkspaceLedger(), canvas.width, canvas.height, 0, { reserve: false });
+    backing.bind(canvas as OffscreenCanvas);
+    backing.release();
+  } catch (error) {
+    console.error('Releasing the canvas of a refused new layer failed', error);
+  }
+}
 type SmallCapsDraftPreviewResult = LayerDrawResult | 'unavailable' | 'overlay-deferred';
 type SmallCapsEditLayerMode = 'preserve' | 'show-committed' | 'hide-committed';
 
@@ -657,20 +673,26 @@ export const useLayers = () => {
       const replacementId = uuidv4();
       const outgoingPreviews = previewLayersRef.current;
       previewLayersRef.current = {};
-      dispatch({
-        type: 'REPLACE_DOCUMENT',
-        payload: {
-          documentId: replacementId,
-          result: newDocument.result,
-          history: [entry],
-          updates: { ...newDocumentUpdates(layer, newDocument), selectionClipboard: null },
-        },
-      });
-      // A replacement the store refused leaves the live document as it was: its previews stay and its layer is not drawn over it.
-      if (getCurrentState().documentId !== replacementId) {
-        previewLayersRef.current = outgoingPreviews;
-        return false;
+      let accepted = false;
+      try {
+        dispatch({
+          type: 'REPLACE_DOCUMENT',
+          payload: {
+            documentId: replacementId,
+            result: newDocument.result,
+            history: [entry],
+            updates: { ...newDocumentUpdates(layer, newDocument), selectionClipboard: null },
+          },
+        });
+      } finally {
+        // Read even when the dispatch threw: a fault after acceptance leaves the replacement live. A replacement the store
+        // refused, by answer or by throwing first, leaves the live document as it was: its previews stay.
+        accepted = getCurrentState().documentId === replacementId;
+        if (receipt) receipt.accepted = accepted;
+        if (!accepted) previewLayersRef.current = outgoingPreviews;
       }
+      // Its layer is not drawn over a document that refused it.
+      if (!accepted) return false;
       requestPresentation(layer);
       return true;
     }
@@ -687,14 +709,15 @@ export const useLayers = () => {
     };
     // A command's own write spends its permit on this exact object, once, right before it is dispatched; no permit, no dispatch.
     if (owned && !submitOwnWrite(owned, action)) return false;
+    let answered: boolean | undefined;
     try {
       dispatch(action);
     } finally {
       // Recorded even when the dispatch threw: the Store's receipt for this exact action tells the caller whether a fault came
       // before the write or after it.
-      if (receipt) receipt.accepted = wasDocumentEditAccepted(action);
+      if (receipt) receipt.accepted = answered = wasDocumentEditAccepted(action);
     }
-    if (!wasDocumentEditAccepted(action)) return false;
+    if (!(answered ?? wasDocumentEditAccepted(action))) return false;
     requestPresentation(layer);
     return true;
   };
@@ -797,25 +820,33 @@ export const useLayers = () => {
       issuedNames: replaceDocument ? [] : namesInHistory(),
     });
 
-    _addLayer(
-      newLayer,
-      {
-        layerId: newLayer.id,
-        layerName: newLayer.name,
-        actionName: NEW_LAYER_ACTION,
-        layerSource: source,
-        ...(layerInsertionAnchor !== undefined ? { insertAfterLayerId: layerInsertionAnchor } : {}),
-      },
-      replaceDocument
-        ? {
-            size: 'size' in params ? params.size : { width: params.pos.width, height: params.pos.height },
-            hasUnsavedChanges: newDocumentOptions.hasUnsavedChanges ?? true,
-            fileName: '',
-            resolution: newDocumentOptions.resolution,
-          }
-        : undefined,
-      currentLayers
-    );
+    const receipt: WriteReceipt = { accepted: false };
+    try {
+      _addLayer(
+        newLayer,
+        {
+          layerId: newLayer.id,
+          layerName: newLayer.name,
+          actionName: NEW_LAYER_ACTION,
+          layerSource: source,
+          ...(layerInsertionAnchor !== undefined ? { insertAfterLayerId: layerInsertionAnchor } : {}),
+        },
+        replaceDocument
+          ? {
+              size: 'size' in params ? params.size : { width: params.pos.width, height: params.pos.height },
+              hasUnsavedChanges: newDocumentOptions.hasUnsavedChanges ?? true,
+              fileName: '',
+              resolution: newDocumentOptions.resolution,
+            }
+          : undefined,
+        currentLayers,
+        undefined,
+        receipt
+      );
+    } finally {
+      if (!receipt.accepted && newLayer.tmpCanvas) retireRefusedBlank(newLayer.tmpCanvas);
+    }
+    return receipt.accepted;
   };
 
   const createLayerFromBitmap = async (
