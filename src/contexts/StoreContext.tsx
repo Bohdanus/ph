@@ -126,6 +126,7 @@ import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registr
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
 import { captureDocumentSlice, applyDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
+import { reportQuietly } from './quiet-report.ts';
 import { SelectionClipboardCharge } from './selection-clipboard-charge.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
@@ -1006,19 +1007,6 @@ function normalizeDurableProjection(projection: DurableProjection): DurableProje
   // their document out of StoreData prevents navigation, export, reorder, and
   // tool hydration from treating an inexact shadow as authoritative.
   return projection.status === 'current' ? projection : { ...projection, document: null };
-}
-
-/**
- * A diagnostic that cannot be made changes nothing: a logger that throws is not a reason to refuse what the Store accepted, to
- * publish what it refused, or to skip a cleanup that was going to run. Used wherever a report sits between a decision and what
- * has to follow it.
- */
-function reportQuietly(message: string, ...details: unknown[]): void {
-  try {
-    console.error(message, ...details);
-  } catch {
-    // Nothing is left to say it to.
-  }
 }
 
 /**
