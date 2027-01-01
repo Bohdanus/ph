@@ -101,6 +101,7 @@ function settleWhatIsOwed() {
   disarmCanvasFaults();
   setCanvasFaults({});
   openPhysicalScope().retryUnsettledMemory();
+  expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
   resetOpenPhysicalScopeForTests();
 }
 
@@ -214,7 +215,9 @@ const errorTexts = () =>
 
 type Seen = {
   entries: number;
+  initialPixels: string;
   pixels: string;
+  debt: boolean;
   errors: string[];
   uncaught: string[];
   fired: readonly string[];
@@ -229,6 +232,7 @@ type Seen = {
 
 async function click(env: Env, at: [number, number], faults: readonly CanvasFault[]): Promise<Seen> {
   const before = now().store.history.length;
+  const initialPixels = pixelsOf(env.paint);
   consoleError.mockClear();
   uncaught = [];
   made = installFaultCanvas({ cpuSelectionMask: true });
@@ -244,7 +248,9 @@ async function click(env: Env, at: [number, number], faults: readonly CanvasFaul
   const free = scratch.filter((canvas) => !held.has(canvas));
   return {
     entries: now().store.history.length - before,
+    initialPixels,
     pixels: pixelsOf(env.paint),
+    debt: openPhysicalScope().hasUnsettledMemory(),
     errors: errorTexts(),
     uncaught: [...uncaught],
     fired: firedCanvasFaults(),
@@ -286,7 +292,7 @@ describe('a fill click that finishes', () => {
 
 describe('a fill click whose scratch surfaces cannot be resized', () => {
   it.each(CLICKS.flatMap(([name, args]) => RESIZE.map(([side, kind]) => [name, side, args, kind] as const)))(
-    '%s: the fill still lands, and nothing is logged, when it cannot resize %s',
+    '%s: refuses before commit when %s remains owed, then a fresh click succeeds',
     async (_name, _side, args, kind) => {
       const clean = await openDocument();
       clean.arm(args);
@@ -296,15 +302,20 @@ describe('a fill click whose scratch surfaces cannot be resized', () => {
       const env = await openDocument();
       env.arm(args);
       const seen = await click(env, [0, 0], [{ kind }]);
-
-      expect(seen.entries).toBe(1);
-      expect(seen.pixels).toBe(expected.pixels);
-      expect(seen.errors).toEqual([]);
+      expect(seen.debt).toBe(true);
+      expect(seen.entries).toBe(0);
+      expect(seen.pixels).toBe(seen.initialPixels);
       expect(seen.uncaught).toEqual([]);
-      expect(seen.scratch).toEqual(expected.scratch);
-      // Both sides were still tried, once, on every scratch surface.
       expect(seen.notGivenBack).toEqual([]);
       expect(seen.usesAfterRelease).toEqual([]);
+      const next = openPhysicalScope().holdHeavy('independent producer after fault is lifted');
+      expect(next).not.toBeNull();
+      next?.();
+      expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
+      const fresh = await click(env, [0, 0], []);
+      expect(fresh.entries).toBe(expected.entries);
+      expect(fresh.pixels).toBe(expected.pixels);
+      expect(fresh.errors).toEqual(expected.errors);
     }
   );
 });
@@ -360,10 +371,19 @@ describe('a fill click that meets a fault in one of its scratch surfaces', () =>
             });
           if (twin.errors.filter((text) => text === refusedPresentation).length > 1)
             problems.push(`${at}: the refused presentation was reported more than once`);
-          if (visible(plain) !== visible(twin, kind === 'nullContext'))
+          if (twin.debt && twin.entries === 0) {
+            if (twin.pixels !== twin.initialPixels) problems.push(`${at}: refused click changed pixels`);
+            if (
+              twin.fired.includes(`${kind}#${ordinal}`) &&
+              !twin.errors.some((text) => plain.errors.some((original) => original === text)) &&
+              plain.errors.length > 0
+            )
+              problems.push(`${at}: reached primary error was not preserved`);
+          } else if (visible(plain) !== visible(twin, kind === 'nullContext')) {
             problems.push(
-              `${at}: resize failures changed what the click did: ${visible(plain)} became ${visible(twin)}`
+              `${at}: resize failures changed an accepted result: ${visible(plain)} became ${visible(twin)}`
             );
+          }
           if (twin.errors.some((text) => text.includes(RESIZE_TEXT)))
             problems.push(`${at}: a resize error reached the log`);
         }
@@ -430,7 +450,7 @@ const mulberry = (seed: number) => {
 };
 
 describe('seeded clicks', () => {
-  it(`a release fault is invisible to the history, the pixels and the log: ${SEEDS} seeds`, async () => {
+  it(`keeps accepted results and refuses unsettled preflight without changing pixels: ${SEEDS} seeds`, async () => {
     const problems: string[] = [];
     let faultedTwins = 0;
     for (let seed = 1; seed <= SEEDS; seed++) {
@@ -476,12 +496,11 @@ describe('seeded clicks', () => {
       plainEnv.arm(args);
       const plain = await click(plainEnv, at, primary);
       plainEnv.unmount();
-      if (release.length === 0) continue;
       const twinEnv = await openDocument(paintPos);
       twinEnv.arm(args);
       const twin = await click(twinEnv, at, [...primary, ...release]);
       twinEnv.unmount();
-      faultedTwins += 1;
+      if (release.length > 0) faultedTwins += 1;
 
       const seen = (value: Seen) =>
         JSON.stringify({
@@ -490,7 +509,17 @@ describe('seeded clicks', () => {
           uncaught: value.uncaught,
           errors: value.errors.filter((text) => !text.includes(RESIZE_TEXT)),
         });
-      if (seen(plain) !== seen(twin)) problems.push(`seed ${seed}: ${seen(plain)} became ${seen(twin)}`);
+      if (twin.debt && twin.entries === 0) {
+        if (twin.pixels !== twin.initialPixels) problems.push(`seed ${seed}: refused click changed pixels`);
+        if (twin.uncaught.length) problems.push(`seed ${seed}: refused click threw ${twin.uncaught}`);
+        const reachedPrimary = primary.some(
+          (fault) => 'ordinal' in fault && twin.fired.includes(`${fault.kind}#${fault.ordinal}`)
+        );
+        if (reachedPrimary && plain.errors.some((error) => !twin.errors.includes(error)))
+          problems.push(`seed ${seed}: reached primary diagnostic changed: ${plain.errors} / ${twin.errors}`);
+      } else if (seen(plain) !== seen(twin)) {
+        problems.push(`seed ${seed}: ${seen(plain)} became ${seen(twin)}`);
+      }
       if (twin.errors.some((text) => text.includes(RESIZE_TEXT)))
         problems.push(`seed ${seed}: the resize error reached the log`);
       if (twin.notGivenBack.length || plain.notGivenBack.length)

@@ -31,6 +31,7 @@ import {
   type PresentationDrawTarget,
   type PresentationOperation,
 } from './presentation-evaluator.ts';
+import { reportQuietly } from './quiet-report.ts';
 import { drawLine } from '../util/draw.ts';
 import { setupDrawCtx, type DrawToolArgs } from '../tools/draw.ts';
 import { drawShape, normalizeFigure, setShapeCtx, type ShapeToolArgs } from '../tools/shape.ts';
@@ -584,7 +585,7 @@ function retireRenderSurface(surface: SnapshotSurface | null): boolean {
     return retireScratch(surface);
   } catch (error) {
     // The receipt could not be taken: the surface may still hold its pixels. The outcome being reported stays.
-    console.error('Unable to retire a temporary render surface', error);
+    reportQuietly('Unable to retire a temporary render surface', error);
     return false;
   }
 }
@@ -617,7 +618,7 @@ function snapshotVisibleCanvas(canvas: HTMLCanvasElement, backingSize: Size): Sn
     transferred = true;
     return snapshot;
   } catch (error) {
-    console.error('Unable to snapshot the visible runtime layer presentation', error);
+    reportQuietly('Unable to snapshot the visible runtime layer presentation', error);
     return null;
   } finally {
     if (!transferred) retireRenderSurface(snapshot);
@@ -700,7 +701,7 @@ function restoreVisibleCanvas(
     }
     return true;
   } catch (error) {
-    console.error('Unable to restore runtime layer presentation', error);
+    reportQuietly('Unable to restore runtime layer presentation', error);
     return false;
   }
 }
@@ -915,6 +916,11 @@ function prepareLayersPaintAttempt(
     telemetry.documentHeight = size.height;
   }
   const previousSize = { width: canvas.width, height: canvas.height };
+  // A target that is not the paint's any more starts nothing: no reservation, no staging surface, no draw, no copy.
+  if (!holdsTarget(preparation.stillCurrent)) {
+    if (telemetry) telemetry.outcome = 'target-stale';
+    return null;
+  }
   if (preparation.admit) {
     const next = backingOf(size, backingScale);
     const needed: PaintAdmission = {
@@ -925,6 +931,11 @@ function prepareLayersPaintAttempt(
     // A size that is not a number cannot be reserved: refuse it rather than let the owner compare against NaN.
     if (!Object.values(needed).every(Number.isFinite) || !answers(() => preparation.admit!(needed))) {
       if (telemetry) telemetry.outcome = 'admission-refused';
+      return null;
+    }
+    // The admission is the owner's own code and may have ended what it was admitting.
+    if (!holdsTarget(preparation.stillCurrent)) {
+      if (telemetry) telemetry.outcome = 'target-stale';
       return null;
     }
   }
@@ -947,7 +958,7 @@ function prepareLayersPaintAttempt(
       )
     ) {
       if (telemetry) telemetry.outcome = 'staging-geometry-mismatch';
-      console.error('The staging surface did not take the backing it was resized to');
+      reportQuietly('The staging surface did not take the backing it was resized to');
       return null;
     }
 
@@ -978,7 +989,7 @@ function prepareLayersPaintAttempt(
             skippedLayers += 1;
             if (telemetry) telemetry.skippedLayerCount += 1;
             if (!isPreview) {
-              console.error('skipped layer without bitmap', layer.id);
+              reportQuietly('skipped layer without bitmap', layer.id);
             }
           }
         } catch (error) {
@@ -997,7 +1008,7 @@ function prepareLayersPaintAttempt(
               telemetry.failedLayerId = layer.id;
               telemetry.outcome = 'required-layer-unrenderable';
             }
-            console.error(
+            reportQuietly(
               'refused a paint that would leave out a layer whose filter cannot be applied',
               layer.id,
               error
@@ -1007,7 +1018,7 @@ function prepareLayersPaintAttempt(
           if (error instanceof FilterArgumentUnrenderableError) {
             skippedLayers += 1;
             if (telemetry) telemetry.skippedLayerCount += 1;
-            console.error('skipped layer whose filter arguments cannot be rendered', layer.id, error);
+            reportQuietly('skipped layer whose filter arguments cannot be rendered', layer.id, error);
             continue;
           }
           if (!(error instanceof CanvasFilterUnsupportedError)) {
@@ -1016,7 +1027,7 @@ function prepareLayersPaintAttempt(
           }
           skippedLayers += 1;
           if (telemetry) telemetry.skippedLayerCount += 1;
-          console.error('skipped layer whose filter this browser cannot apply', layer.id, error);
+          reportQuietly('skipped layer whose filter this browser cannot apply', layer.id, error);
         }
       }
     } catch (error) {
@@ -1027,7 +1038,7 @@ function prepareLayersPaintAttempt(
       ) {
         throw error;
       }
-      console.error('Unable to compose runtime layer presentation', error);
+      reportQuietly('Unable to compose runtime layer presentation', error);
       return null;
     }
 
@@ -1046,6 +1057,11 @@ function prepareLayersPaintAttempt(
       const validationContext = canvas.getContext('2d');
       if (!validationContext) {
         if (telemetry) telemetry.outcome = 'target-context-missing';
+        return null;
+      }
+      // The staging draw and the validation took time in which the target may have moved on: no copy is made of one that has.
+      if (!holdsTarget(preparation.stillCurrent)) {
+        if (telemetry) telemetry.outcome = 'target-stale';
         return null;
       }
       targetPhase = 'snapshot';
@@ -1128,8 +1144,8 @@ function prepareLayersPaintAttempt(
         }
         if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
         if (!restored && snapshot) {
-          console.error('Unable to publish runtime layer presentation', error);
           // The target is cleared or partial and could not be put back: the only copy stays with the owner, not retired below.
+          // The receipt is made, and the copy detached from this function's cleanup, before anything is reported.
           const failure = failureOf(
             holdPaint(
               canvas,
@@ -1143,12 +1159,13 @@ function prepareLayersPaintAttempt(
             )
           );
           snapshot = null;
+          reportQuietly('Unable to publish runtime layer presentation', error);
           return failure;
         }
       } else if (telemetry) {
         telemetry.outcome = targetPhase === 'snapshot' ? 'snapshot-failed' : 'target-context-missing';
       }
-      console.error('Unable to publish runtime layer presentation', error);
+      reportQuietly('Unable to publish runtime layer presentation', error);
       return null;
     }
   } finally {

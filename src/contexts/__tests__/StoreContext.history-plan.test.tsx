@@ -27,6 +27,7 @@ import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { MaterializedLayer } from '../materialization.ts';
 import { pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { DocumentPresentationScope } from '../layer-presentation.ts';
+import { createHistoryPaint } from '../history-paint-host.ts';
 import {
   StoreProvider,
   useStore,
@@ -2232,6 +2233,94 @@ describe('a diagnostic that cannot be made changes nothing the command decided',
 
     expect(outcome).toEqual({ status: 'published', presentation: 'legacy' });
     operation.release();
+    mounted.unmount();
+  });
+});
+
+describe('the host paint of a command, settled with the answer of the real Store', () => {
+  /** The visible canvas at the size the cropped document has now; the plan below is for the whole first row. */
+  function visibleCanvas() {
+    const canvas = document.createElement('canvas');
+    canvas.width = cropped.width;
+    canvas.height = cropped.height;
+    return canvas;
+  }
+  const hostOf = (mounted: Mounted, operation: EditorOperation, canvas: HTMLCanvasElement) =>
+    createHistoryPaint({
+      canvas: () => canvas,
+      devicePixelRatio: () => 1,
+      holdsTarget: () => mounted.rendered().ownsReadyOperation(operation),
+    });
+
+  it('accepts the paint of a published command: the canvas shows the target and the copy is given back', async () => {
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(composed().composite);
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const canvas = visibleCanvas();
+    const host = hostOf(mounted, operation, canvas);
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation, host.paint);
+
+    expect(outcome.status).toBe('published');
+    expect([canvas.width, canvas.height], 'the canvas shows the first row').toEqual([frame.width, frame.height]);
+    expect(host.settle(outcome.status === 'published')).toEqual({ state: 'accepted', copyGivenBack: true });
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('puts the canvas back, as the same owner and before it releases the page, when the Store refused after the paint', async () => {
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(composed().composite);
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const canvas = visibleCanvas();
+    const host = hostOf(mounted, operation, canvas);
+    const before = mounted.store();
+    let debt: ReturnType<typeof oweMemory> | undefined;
+
+    // The drawing has drawn, and leaves memory owing: the Store refuses the publication after it.
+    const outcome = await publish(mounted, planTo(mounted, 0), operation, (layers, shown) => {
+      const drawn = host.paint(layers, shown);
+      expect([canvas.width, canvas.height], 'it did paint the target').toEqual([frame.width, frame.height]);
+      debt = oweMemory();
+      return drawn;
+    });
+
+    expect(outcome).toEqual({ status: 'refused', reason: 'memory' });
+    expect(mounted.store(), 'nothing was installed').toBe(before);
+    expect(operation.isHeld(), 'the page is still held: the host restores before it lets go').toBe(true);
+
+    expect(host.settle(false)).toEqual({ state: 'restored' });
+
+    expect([canvas.width, canvas.height], 'the canvas shows the accepted state again').toEqual([
+      cropped.width,
+      cropped.height,
+    ]);
+    expect(host.held()).toBe(false);
+    operation.release();
+    debt?.settle();
+    mounted.unmount();
+  });
+
+  it('leaves a canvas the command no longer holds alone when the command ended inside the drawing', async () => {
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(composed().composite);
+    const mounted = mountOpen();
+    const operation = hold(mounted);
+    const canvas = visibleCanvas();
+    const host = hostOf(mounted, operation, canvas);
+
+    const outcome = await publish(mounted, planTo(mounted, 0), operation, (layers, shown) => {
+      const drawn = host.paint(layers, shown);
+      operation.release();
+      return drawn;
+    });
+
+    expect(outcome).toEqual({ status: 'refused', reason: 'operation' });
+    expect(host.settle(false), 'no owner is left to put pixels back for').toEqual({
+      state: 'left',
+      restore: 'not-current',
+    });
+    expect([canvas.width, canvas.height], 'and the canvas was not written over').toEqual([frame.width, frame.height]);
+    expect(host.held()).toBe(false);
     mounted.unmount();
   });
 });

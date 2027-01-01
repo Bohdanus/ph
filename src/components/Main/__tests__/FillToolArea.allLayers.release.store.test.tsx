@@ -4,6 +4,7 @@ import { useLayoutEffect } from 'react';
 
 import { FILL_TOOL_ALL_LAYERS_UNAVAILABLE, FillToolArea } from '../FillToolArea.tsx';
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
+import { readBacking } from '../../../contexts/background-layer.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
 import { createCommittedRectangleSelection } from '../../../util/selection.ts';
@@ -108,6 +109,7 @@ const addLayer = async (name: string, pos: Pos, colour: (x: number, y: number) =
 function settleWhatIsOwed() {
   setCanvasFaults({});
   openPhysicalScope().retryUnsettledMemory();
+  expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
   resetOpenPhysicalScopeForTests();
 }
 
@@ -126,7 +128,7 @@ async function openDocument(paintPos: Pos = full) {
     now().store.toolOverlayRef.current = document.createElement('canvas');
     now().store.previewLayers.current = {};
   });
-  await addLayer('Background', full, (_x, y) => (y === 5 ? GREEN : WHITE), true);
+  const background = await addLayer('Background', full, (_x, y) => (y === 5 ? GREEN : WHITE), true);
   await addLayer('lines', full, (x) => (x === 3 ? BLACK : CLEAR));
   const paint = await addLayer('paint', paintPos, () => CLEAR);
   act(() => now().dispatch({ type: 'SET_COLOR', payload: '#ff0000' }));
@@ -136,7 +138,7 @@ async function openDocument(paintPos: Pos = full) {
     toolState.toolArgs = args;
     view.rerender(tree());
   };
-  return { paint, click, arm };
+  return { background, paint, click, arm };
 }
 
 const bucket = (overrides: Partial<FillToolArgs> = {}): FillToolArgs => ({
@@ -364,17 +366,53 @@ describe('Paint Bucket All Layers gives back what its question made', () => {
     expect(pixelsOf(paint)).toEqual(expected(full, () => true));
   });
 
+  it('does not convert or erase the Background while a private readback is owed', async () => {
+    const { background, click, arm } = await openDocument();
+    await run(() => now().layers.setActiveLayer(background));
+    arm(bucket({ toolName: 'magic-eraser', sampleAllLayers: false }));
+    // Prime the real opacity classification before fault injection, so the fault targets Fill's readback, not that scan.
+    expect(readBacking(now().store.layers[background]!, now().store.history)).toBe('background');
+    const entries = now().store.history.length;
+    const before = pixelsOf(background);
+    const canvases = installTrackedCanvas({ throwOnResize: true });
+    await click(0, 0);
+    expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
+    expect(now().store.history).toHaveLength(entries);
+    expect(now().store.layers[background]?.isBedrock).toBe(true);
+    expect(pixelsOf(background)).toEqual(before);
+    const outstanding = canvases.filter((canvas) => canvas.width || canvas.height);
+    expect(outstanding.length).toBeGreaterThan(0);
+    setCanvasFaults({});
+    openPhysicalScope().retryUnsettledMemory();
+    expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
+    expect(outstanding.every((canvas) => canvas.width === 0 && canvas.height === 0)).toBe(true);
+    await click(0, 0);
+    expect(now().store.history).toHaveLength(entries + 1);
+    expect(now().store.layers[background]?.isBedrock).toBe(false);
+    expect(pixelsOf(background)).not.toEqual(before);
+  });
+
   it.each([
     ['all layers', bucket({ contiguous: false, tolerance: 255 })],
     ['the active layer', bucket({ sampleAllLayers: false })],
-  ])('surfaces that cannot be resized do not turn a fill of %s into a refusal', async (_name, args) => {
+  ])('unsettled surfaces refuse a fill of %s until retry', async (_name, args) => {
     const { paint, click, arm } = await openDocument();
     arm(args);
     const entries = now().store.history.length;
-    installTrackedCanvas({ throwOnResize: true });
-
+    const canvases = installTrackedCanvas({ throwOnResize: true });
+    const pixelsBefore = pixelsOf(paint);
     await click(0, 0);
-
+    expect(now().store.history.length).toBe(entries);
+    expect(pixelsOf(paint)).toEqual(pixelsBefore);
+    expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
+    expect(openPhysicalScope().holdHeavy('unrelated work')).toBeNull();
+    const outstanding = canvases.filter((c) => c.width !== 0 || c.height !== 0);
+    expect(outstanding.length).toBeGreaterThan(0);
+    setCanvasFaults({});
+    openPhysicalScope().retryUnsettledMemory();
+    expect(outstanding.every((c) => c.width === 0 && c.height === 0)).toBe(true);
+    expect(openPhysicalScope().hasUnsettledMemory()).toBe(false);
+    await click(0, 0);
     expect(now().store.history.length).toBe(entries + 1);
     expect(pixelsOf(paint)).toEqual(expected(full, () => true));
     expect(consoleError).not.toHaveBeenCalled();
