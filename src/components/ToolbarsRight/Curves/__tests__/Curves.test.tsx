@@ -515,7 +515,7 @@ describe('Curves panel', () => {
       expect(moved[1]![1]).toBeCloseTo(0.8, 6);
 
       mockSetToolArgs.mockClear();
-      fireEvent.pointerUp(plot, { pointerId: 1 });
+      fireEvent.pointerUp(plot, { clientX: 55, clientY: 20, pointerId: 1 });
       fireEvent.pointerMove(plot, { clientX: 70, clientY: 10, pointerId: 1 });
       expect(mockSetToolArgs).not.toHaveBeenCalled();
     });
