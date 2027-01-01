@@ -334,8 +334,59 @@ describe('demand rule pressure and unknown queues', () => {
     assert.equal(next({ reviews: [review('P2', 900)], freeAgents: 1 }), 'implementation');
     assert.equal(next({ reviews: [review('P1', 5)], implementations: [work('P2')] }), 'review');
     assert.equal(next({ reviews: [review('P0', 5)], implementations: [work(null)] }), 'review');
-    assert.equal(next({ reviews: [review('P2', 5)], implementations: [work(null)] }), 'implementation');
-    assert.equal(next({ reviews: [review('P2', 90)], implementations: [work(null)] }), 'review');
+  });
+
+  it('lets a known review priority win over an implementation of unknown priority', () => {
+    for (const priority of ['P1', 'P2', 'P3']) {
+      assert.equal(next({ reviews: [review(priority, 5)], implementations: [work(null)] }), 'review');
+    }
+    assert.equal(next({ reviews: [review(null, 5)], implementations: [work(null)] }), 'implementation');
+  });
+
+  const hidden = (priority, ageMinutes = 5, reason = 'writer-custody-unknown') => ({
+    lane: 'unknown',
+    priority,
+    ageMinutes,
+    reason,
+  });
+
+  it('is unknown only when a row it cannot judge could change the answer', () => {
+    // Never review work, whatever GitHub answers.
+    assert.equal(next({ reviews: [hidden(null, 900, 'mergeability-unknown')] }), 'implementation');
+    assert.equal(next({ reviews: [hidden(null, 900, 'mergeability-unknown')], implementations: [] }), 'idle');
+    // Too low or too fresh to outweigh the implementation.
+    assert.equal(next({ reviews: [hidden('P3', 900)] }), 'implementation');
+    assert.equal(next({ reviews: [hidden('P1', 5)] }), 'implementation');
+    // It could be aged or higher-priority work.
+    assert.equal(next({ reviews: [hidden('P1', 900)] }), 'unknown');
+    assert.equal(next({ reviews: [hidden('P1', null)] }), 'unknown');
+    assert.equal(next({ reviews: [hidden('P0', 900), review('P3', 1)] }), 'unknown');
+    assert.equal(next({ reviews: [hidden('P1', 900), review('P1', 5)] }), 'unknown');
+    // It cannot take back review advice.
+    assert.equal(next({ reviews: [hidden('P0', 900), review('P1', 90)] }), 'review');
+  });
+
+  it('lets a P0 implementation through whatever the queue hides', () => {
+    const root = { ...work('P0'), root: true };
+    const extra = { implementations: [root], rootUnstaffed: true };
+    assert.equal(next({ ...extra, reviews: [hidden(null)] }), 'implementation');
+    assert.equal(next({ ...extra, reviews: [hidden('P0', 900), review('P3', 1)] }), 'implementation');
+    assert.equal(next({ reviews: [], implementations: [work('P0')], inventoryComplete: false }), 'implementation');
+    assert.equal(next({ reviews: [hidden('P0')], implementations: [work('P0')] }), 'implementation');
+  });
+
+  it('names the review to take, which is the one that presses', () => {
+    const numbered = (number, priority, ageMinutes) => ({ ...review(priority, ageMinutes), number });
+    const pick = (reviews, priority) =>
+      chooseNextWork({ reviews, implementations: [work(priority)], freeAgents: 5, inventoryComplete: true });
+    assert.deepEqual(pick([numbered(3, 'P3', 1), numbered(8, null, 900)], 'P2'), {
+      next: 'review',
+      reason: 'oldest-review-aged',
+      number: 8,
+    });
+    assert.equal(pick([numbered(3, 'P1', 5), numbered(8, 'P2', 500)], 'P1').number, 3);
+    assert.equal(pick([numbered(3, 'P3', 1), numbered(8, 'P1', 1)], 'P2').number, 8);
+    assert.equal(pick([numbered(3, 'P3', 1)], 'P1').number, undefined);
   });
 
   it('is not idle while an implementation has unknown eligibility', () => {
@@ -364,7 +415,7 @@ describe('--queue', () => {
     });
     const table = invoke(['--queue', '-'], JSON.stringify(value));
     assert.equal(table.status, 0);
-    assert.match(table.stdout, /^next: review \(no-eligible-implementation\)$/m);
+    assert.match(table.stdout, /^next: review PR 1 \(no-eligible-implementation\)$/m);
     assert.match(table.stdout, /^needs-review \| 1 \| bbbbbbbbbbbb \| P0 \| 60 \| passed \| review$/m);
     const json = invoke(['--queue', '-', '--json'], JSON.stringify(value));
     assert.equal(JSON.parse(json.stdout).rows[0].lane, 'needs-review');

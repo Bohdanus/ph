@@ -33,6 +33,8 @@ export const LANES = Object.freeze([
 const ACTIONABLE = new Set(['needs-repair', 'needs-review']);
 export const AGED_MINUTES = 30;
 const UNRANKED = 4;
+/** Reasons of an unknown row that no answer can turn into review or repair work at the same head. */
+const NEVER_REVIEW_WORK = new Set(['mergeability-unknown']);
 
 const PRIORITY = /^P[0-3]$/;
 const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -237,12 +239,15 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
  * workers actually free, or null. lastLane/consecutive: this tier's recent picks. rootUnstaffed: the P0 root
  * lacks a worker. inventoryComplete: both queues were read in full, so counts and ages may show pressure.
  *
- * Order: P0 beats anything that is not P0. Two known priorities that differ decide next (P1 review over P2
- * implementation and the reverse, whatever the waits), except that a review of unknown priority is not known to
- * be lower, so those still press. Otherwise, at the same or an unknown tier: the unstaffed root, then the turn
- * after two picks of one lane (other lane's oldest wait >= 30 minutes), then actionable reviews >= free workers,
- * or the oldest actionable review waiting > 30 minutes. With no actionable review, an incomplete or partly
- * unknown review queue gives unknown, never implementation or idle.
+ * Order: P0 beats anything that is not P0. A known review priority beats a lower or unknown implementation
+ * priority. A known higher implementation priority beats the review, except that a review of unknown priority is
+ * not known to be lower, so those still press. Otherwise: the unstaffed root, then the turn after two picks of
+ * one lane (other lane's oldest wait >= 30 minutes), then actionable reviews >= free workers, or the oldest
+ * actionable review waiting > 30 minutes. Review advice carries the PR number to take.
+ *
+ * A P0 implementation is let through whatever the review queue hides. Otherwise the answer is unknown when
+ * there is no actionable review and the queue is incomplete or stale, or when an unknown row, taken as work,
+ * would turn the advice into review.
  */
 export function chooseNextWork({
   reviews,
@@ -253,50 +258,59 @@ export function chooseNextWork({
   rootUnstaffed = false,
   inventoryComplete = false,
 }) {
-  const pick = (next, reason) => ({ next, reason });
+  const pick = (next, reason, row) => ({ next, reason, ...(row?.number && { number: row.number }) });
   const actionable = reviews.filter((row) => ACTIONABLE.has(row.lane)).sort(byUrgency);
-  const review = actionable[0];
   if (!Array.isArray(implementations)) {
     // Nothing outranks P0, but an unstaffed root might tie with it.
-    return review?.priority === 'P0' && !rootUnstaffed
-      ? pick('review', 'p0-review')
+    return actionable[0]?.priority === 'P0' && !rootUnstaffed
+      ? pick('review', 'p0-review', actionable[0])
       : pick('unknown', 'implementation-queue-unknown');
   }
   const eligible = implementations.filter((item) => item.eligible === true).sort(byUrgency);
   const implementation = eligible[0];
-  if (!review) {
-    if (inventoryComplete !== true || reviews.some((row) => row.lane === 'unknown'))
-      return pick('unknown', 'review-queue-unknown');
-    if (implementation) return pick('implementation', 'no-actionable-review');
-    return implementations.some((item) => typeof item.eligible !== 'boolean')
-      ? pick('unknown', 'implementation-eligibility-unknown')
-      : pick('idle', 'nothing-eligible');
-  }
-  if (!implementation) return pick('review', 'no-eligible-implementation');
+  const workRank = priorityRank(implementation?.priority);
 
-  const reviewRank = priorityRank(review.priority);
-  const workRank = priorityRank(implementation.priority);
-  if (reviewRank === 0 && workRank !== 0) return pick('review', 'higher-priority');
-  if (workRank === 0 && reviewRank !== 0) return pick('implementation', 'higher-priority');
-  let waiting = actionable;
-  if (reviewRank !== UNRANKED && workRank !== UNRANKED) {
-    if (reviewRank < workRank) return pick('review', 'higher-priority');
+  /** The rule over a given set of review work, most urgent first. */
+  const decide = (work) => {
+    const review = work[0];
+    if (!review) {
+      if (implementation) return pick('implementation', 'no-actionable-review');
+      return implementations.some((item) => typeof item.eligible !== 'boolean')
+        ? pick('unknown', 'implementation-eligibility-unknown')
+        : pick('idle', 'nothing-eligible');
+    }
+    if (!implementation) return pick('review', 'no-eligible-implementation', review);
+
+    const reviewRank = priorityRank(review.priority);
+    if (workRank === 0 && reviewRank !== 0) return pick('implementation', 'higher-priority');
+    if (reviewRank < workRank) return pick('review', 'higher-priority', review);
+    let waiting = work;
     if (reviewRank > workRank) {
-      waiting = actionable.filter((row) => priorityRank(row.priority) === UNRANKED);
+      waiting = work.filter((row) => priorityRank(row.priority) === UNRANKED);
       if (!waiting.length) return pick('implementation', 'higher-priority');
     }
-  }
-  if (rootUnstaffed && implementation.root) return pick('implementation', 'root-unstaffed');
-  if (lastLane === 'review' && consecutive >= 2 && oldestAge(eligible) >= AGED_MINUTES)
-    return pick('implementation', 'aged-implementation-turn');
-  if (lastLane === 'implementation' && consecutive >= 2 && oldestAge(waiting) >= AGED_MINUTES)
-    return pick('review', 'aged-review-turn');
-  if (inventoryComplete === true) {
-    if (Number.isSafeInteger(freeAgents) && freeAgents >= 0 && waiting.length >= Math.max(1, freeAgents))
-      return pick('review', 'review-demand-meets-capacity');
-    if (oldestAge(waiting) > AGED_MINUTES) return pick('review', 'oldest-review-aged');
-  }
-  return pick('implementation', 'normal-next-implementation');
+    if (rootUnstaffed && implementation.root) return pick('implementation', 'root-unstaffed');
+    if (lastLane === 'review' && consecutive >= 2 && oldestAge(eligible) >= AGED_MINUTES)
+      return pick('implementation', 'aged-implementation-turn');
+    if (lastLane === 'implementation' && consecutive >= 2 && oldestAge(waiting) >= AGED_MINUTES)
+      return pick('review', 'aged-review-turn', waiting[0]);
+    if (inventoryComplete === true) {
+      if (Number.isSafeInteger(freeAgents) && freeAgents >= 0 && waiting.length >= Math.max(1, freeAgents))
+        return pick('review', 'review-demand-meets-capacity', waiting[0]);
+      if (oldestAge(waiting) > AGED_MINUTES) return pick('review', 'oldest-review-aged', waiting[0]);
+    }
+    return pick('implementation', 'normal-next-implementation');
+  };
+
+  const advice = decide(actionable);
+  if (workRank === 0) return advice;
+  if (!actionable.length && inventoryComplete !== true) return pick('unknown', 'review-queue-unknown');
+  // Would the rows nobody can judge change the answer if they were work? An unknown wait may be a long one.
+  const hidden = reviews
+    .filter((row) => row.lane === 'unknown' && !NEVER_REVIEW_WORK.has(row.reason))
+    .map((row) => ({ ...row, ageMinutes: row.ageMinutes ?? Number.MAX_SAFE_INTEGER }));
+  const possible = decide([...actionable, ...hidden].sort(byUrgency));
+  return advice.next !== 'review' && possible.next === 'review' ? pick('unknown', 'review-queue-unknown') : advice;
 }
 
 /** Lanes with nothing to pick up are listed by reason, so a worker does not read a line for each. */
@@ -317,7 +331,9 @@ export function formatReviewQueue(report) {
     `PR queue ${report.repository} acquired ${show(report.acquiredAt)}`,
     `counts: ${counts}`,
     `oldest actionable minutes: ${show(report.oldestActionableAgeMinutes)}`,
-    ...(report.next ? [`next: ${report.next.next} (${report.next.reason})`] : []),
+    ...(report.next
+      ? [`next: ${report.next.next}${report.next.number ? ' PR ' + report.next.number : ''} (${report.next.reason})`]
+      : []),
     'lane | pr | head | priority | age-min | checks | reason',
     ...report.rows
       .filter((row) => !LISTED_BY_REASON.has(row.lane))
