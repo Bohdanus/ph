@@ -434,6 +434,7 @@ export const isSecondPhotoOpenFeatureEnabled = () => true;
 export function reserveBlankPhoto() {
   return { ok: false, reason: 'unqualified', message: 'This stand-in admits no new blank image.' };
 }
+export const newPhotoSubmitRefusal = () => 'This stand-in admits no new blank image.';
 
 export async function reserveSecondPhotoOpen(file, outgoingPhoto) {
   const ledger = getWorkspaceLedger();
