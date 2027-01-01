@@ -389,7 +389,7 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       return false;
     }
     // Per composite pixel: the composite (4), the pixels read back (4) and the flood's working set (8). Then the mask over
-    // the layer's raster.
+    // the layer's raster, which is not built when the raster lies exactly on the composite: then this is an upper bound.
     return preflight(composite.width * composite.height * 16 + size.width * size.height, () =>
       matchesComposite(layerBounds, size, layerSeed)
     );

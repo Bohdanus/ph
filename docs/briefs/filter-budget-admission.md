@@ -9,6 +9,7 @@ qualified profile exists, replay never refused by admission, 2 s replay freeze c
 typed GPU-only refusal, the CPU fallback after a `FilterShaderError` removed from `tools/filter.ts`) is on main.
 Until then a failed GPU run falls back to the CPU reference, which allocates outside this plan (the CPU Gaussian
 holds about 20N more). The admission wiring must not land before it.
+Met since: PEWORK-1027 has landed, and a filter with a GPU form no longer falls back to the CPU.
 
 ## Contract
 

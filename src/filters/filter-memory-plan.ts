@@ -28,10 +28,8 @@ import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
  * absorb all of that, the baseline included; the stress harness measures it in-app with a realistic
  * document loaded (brief, stress list).
  *
- * VALID ONLY WITHOUT A CPU FALLBACK. Today `tools/filter.ts` (`runFilterOnGpuOrCpu`, and the v1 path)
- * falls back to the CPU reference after a `FilterShaderError`, which allocates outside this plan (the
- * CPU Gaussian holds about 20N more). The CPU bound holds only once PEWORK-1027 (A1/A2: typed GPU-only
- * refusal, fallback removed) is on main; the admission wiring must not land before it.
+ * VALID ONLY WITHOUT A CPU FALLBACK: a CPU retry would allocate outside this plan. There is none
+ * (PEWORK-1027): a filter with a GPU form runs on the GPU or is refused with a typed error.
  *
  * GPU textures alive at the high-water mark of one runner call (`webgl2-filter-runner.ts`: every
  * texture lives until `RunResources.dispose()` in the `finally`, so the peak is the sum of what the
