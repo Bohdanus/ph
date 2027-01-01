@@ -4,7 +4,7 @@
 // current-tool read are stubbed. Every test passes at HEAD ae0018a1e.
 //
 // A refusal is produced the way production can produce one: a store write lands in the same task as the release, so the
-// release handler still holds the previous render's writer (`renderSnapshotIsCurrent` false), or a lock refuses a replacement.
+// release handler still holds the previous render's writer (`renderSnapshotIsCurrent` false).
 import { act, fireEvent, render } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +13,7 @@ import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import type { Layer } from '../../../contexts/layer-types.ts';
 import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import { toolProcessors, type ToolResult } from '../../../tools/toolProcessors.ts';
-import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION, REPLACE_LAYER_SOURCE_ACTION } from '../../../util/constants.ts';
+import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import { DrawToolArea } from '../DrawToolArea.tsx';
 import { ShapeToolArea } from '../ShapeToolArea.tsx';
 
@@ -335,78 +335,46 @@ describe('ShapeToolArea against the real store (PEWORK-617 scope C)', () => {
     expect(previewSurvived(overlay)).toBe(false);
   });
 
-  describe('a drag onto the active shape layer replaces its source', () => {
+  describe('a drag from the corner of the active shape layer is a new layer (PEWORK-1322)', () => {
     const existing = () => {
       const { overlay } = mount('shape');
       dragRect();
       return { id: layerIds()[0]!, overlay };
     };
 
-    it('an accepted replacement appends exactly one REPLACE_LAYER_SOURCE_ACTION entry and swaps the raster', () => {
+    it('appends one NEW_LAYER_ACTION entry and leaves the first shape as it was', () => {
       const { id } = existing();
       const before = live().store.layers[id]!;
       currentToolArgs.value = { ...rectangle(), color: '#ff0000' };
       act(() => live().dispatch({ type: 'BATCH_UPDATES', payload: { activeLayerId: id } }));
 
+      // The same two points as the first drag, so the origin and the extent are both identical.
       dragRect();
 
-      expect(layerIds()).toEqual([id]);
-      expect(live().store.layers[id]!.tmpCanvas).toBe(rasters[1]);
-      expect(live().store.layers[id]!.tmpCanvas).not.toBe(before.tmpCanvas);
-      expect(live().store.history).toHaveLength(2);
-      expect(live().store.history[1]).toMatchObject({ actionName: REPLACE_LAYER_SOURCE_ACTION, layerId: id });
-      expect(live().store.historyIndex).toBe(1);
-      // The stored source carries the new colour AND the same rebased geometry the first commit stored.
-      const stored = (layer: Layer | undefined) => (layer?.source?.kind === 'tool' ? layer.source.args : undefined);
-      expect(stored(live().store.layers[id])).toMatchObject({ color: '#ff0000' });
-      expect(stored(live().store.layers[id])).toMatchObject({
-        start: (stored(before) as { start: unknown }).start,
-        end: (stored(before) as { end: unknown }).end,
-      });
-    });
-
-    it('a drag at the same x but another y creates a second layer instead of replacing the active one', () => {
-      const { id } = existing();
-      act(() => live().dispatch({ type: 'BATCH_UPDATES', payload: { activeLayerId: id } }));
-
-      press(10, 120);
-      drag(50, 160);
-      release(50, 160);
-
       expect(layerIds()).toHaveLength(2);
+      expect(layerIds()).toContain(id);
+      expect(live().store.layers[id]!.tmpCanvas).toBe(before.tmpCanvas);
+      expect(live().store.layers[id]!.source).toEqual(before.source);
       expect(live().store.history).toHaveLength(2);
       expect(live().store.history[1]).toMatchObject({ actionName: NEW_LAYER_ACTION });
     });
 
-    it('a refused replacement (locked layer) appends nothing and leaves the preview painted; unlocking then retrying lands once', () => {
+    it('draws a new layer over a locked active shape without touching it', () => {
       const { id, overlay } = existing();
-      currentToolArgs.value = { ...rectangle(), color: '#ff0000' };
       act(() => {
         live().dispatch({
           type: 'BATCH_UPDATES',
           payload: { activeLayerId: id, layers: { [id]: { ...live().store.layers[id]!, locked: true } } },
         });
       });
-      const rasterBefore = live().store.layers[id]!.tmpCanvas;
+      const before = live().store.layers[id]!;
 
       dragRect();
 
-      expect(live().store.history).toHaveLength(1);
-      expect(live().store.layers[id]!.tmpCanvas).toBe(rasterBefore);
-      expect(layerIds()).toEqual([id]);
-      expect(previewSurvived(overlay)).toBe(true);
-
-      act(() => {
-        live().dispatch({
-          type: 'BATCH_UPDATES',
-          payload: { layers: { [id]: { ...live().store.layers[id]!, locked: false } } },
-        });
-      });
-      dragRect();
-
+      expect(layerIds()).toHaveLength(2);
+      expect(live().store.layers[id]!.tmpCanvas).toBe(before.tmpCanvas);
+      expect(live().store.layers[id]!.source).toEqual(before.source);
       expect(live().store.history).toHaveLength(2);
-      expect(live().store.history[1]).toMatchObject({ actionName: REPLACE_LAYER_SOURCE_ACTION, layerId: id });
-      expect(layerIds()).toEqual([id]);
       expect(previewSurvived(overlay)).toBe(false);
     });
   });
