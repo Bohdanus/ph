@@ -946,7 +946,8 @@ describe('Recover when the offered copy is no longer stored', () => {
     await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
     await settle();
 
-    expect(double.writes.length).toBe(before + 1);
+    expect(double.writes.slice(before), 'the later work, once').toEqual(['k:doc-B:1:0']);
+    expect(double.slot!.metadata).toMatchObject({ documentId: 'doc-B', historyIndex: 1 });
   });
 
   it('puts the notice away when asked', async () => {
@@ -1012,7 +1013,8 @@ describe('Recover finds the offered copy gone while newer work is held back (PEW
     });
     expect(tab.api.autosaveMetadata).toBeNull();
     expect(goneNotice()).not.toBeNull();
-    expect(double.writes).not.toEqual([]);
+    expect(double.writes, 'the held work itself, once').toEqual(['k:doc-B:1:0']);
+    expect(double.slot!.metadata).toMatchObject({ fileName: 'mine.psd', documentId: 'doc-B', historyIndex: 1 });
     expect(laneIsFree()).toBe(true);
   });
 
