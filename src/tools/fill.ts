@@ -117,6 +117,24 @@ type FillMatch = {
 type FillRegion = FillMatch & { imageData: ImageData };
 
 /**
+ * The indices in `0..count` whose coordinate is within `first..last`, as a half-open span. `coordinateAt` must never
+ * decrease. It is searched as it stands: solving it for the index would round differently.
+ */
+const indexSpan = (count: number, coordinateAt: (index: number) => number, first: number, last: number) => {
+  const firstReaching = (target: number): number => {
+    let low = 0;
+    let high = count;
+    while (low < high) {
+      const middle = Math.floor((low + high) / 2);
+      if (coordinateAt(middle) >= target) high = middle;
+      else low = middle + 1;
+    }
+    return low;
+  };
+  return { start: firstReaching(first), end: firstReaching(last + 1) };
+};
+
+/**
  * The recorded click is `point - origin`; adding the origin back can land one ulp under the whole number it started
  * from when the raster starts on a fraction, and the seed is floored: that would ask about the neighbouring pixel.
  */
@@ -169,16 +187,50 @@ export const createAllLayersFillMask = (
     size.height === height;
   if (onComposite && region.bounds) return { mask: region.mask, bounds: region.bounds };
 
-  const mask = new Uint8Array(size.width * size.height);
   const scaleX = layerBounds.width / size.width;
   const scaleY = layerBounds.height / size.height;
+  // The composite pixel under the centre of a raster pixel.
+  const columnAt = (x: number) => Math.floor(layerBounds.x - sample.x + (x + 0.5) * scaleX);
+  const rowAt = (y: number) => Math.floor(layerBounds.y - sample.y + (y + 0.5) * scaleY);
+
+  // Only raster pixels over the match's bounds can be hits. That needs both lookups never to decrease, and a raster and
+  // bounds that make sense; anything else is projected whole.
+  const found = region.bounds;
+  const restrictTo =
+    found &&
+    size.width > 0 &&
+    size.height > 0 &&
+    isRasterSelectionSizeWithinBudget(size.width, size.height) &&
+    [sample.x, sample.y, layerBounds.x, layerBounds.y, scaleX, scaleY].every(Number.isFinite) &&
+    scaleX > 0 &&
+    scaleY > 0 &&
+    [found.left, found.top, found.right, found.bottom].every(Number.isInteger) &&
+    found.left >= 0 &&
+    found.top >= 0 &&
+    found.left <= found.right &&
+    found.top <= found.bottom &&
+    found.right < width &&
+    found.bottom < height
+      ? found
+      : null;
+  const columns = restrictTo
+    ? indexSpan(size.width, columnAt, restrictTo.left, restrictTo.right)
+    : { start: 0, end: size.width };
+  const rows = restrictTo
+    ? indexSpan(size.height, rowAt, restrictTo.top, restrictTo.bottom)
+    : { start: 0, end: size.height };
+  if (restrictTo && (columns.start === columns.end || rows.start === rows.end)) return null;
+
+  // A restricted projection builds its mask at the first hit: holes in the match can leave it with none.
+  let mask = restrictTo ? null : new Uint8Array(size.width * size.height);
   const bounds = { left: size.width, top: size.height, right: -1, bottom: -1 };
-  for (let y = 0; y < size.height; y++) {
-    const row = Math.floor(layerBounds.y - sample.y + (y + 0.5) * scaleY);
+  for (let y = rows.start; y < rows.end; y++) {
+    const row = rowAt(y);
     if (row < 0 || row >= height) continue;
-    for (let x = 0; x < size.width; x++) {
-      const column = Math.floor(layerBounds.x - sample.x + (x + 0.5) * scaleX);
+    for (let x = columns.start; x < columns.end; x++) {
+      const column = columnAt(x);
       if (column < 0 || column >= width || !region.mask[row * width + column]) continue;
+      mask ??= new Uint8Array(size.width * size.height);
       mask[y * size.width + x] = 1;
       bounds.left = Math.min(bounds.left, x);
       bounds.top = Math.min(bounds.top, y);
@@ -187,7 +239,7 @@ export const createAllLayersFillMask = (
     }
   }
 
-  return bounds.right < 0 ? null : { mask, bounds };
+  return mask && bounds.right >= 0 ? { mask, bounds } : null;
 };
 
 /**
