@@ -56,6 +56,7 @@ const paintStrokeHandlers = vi.hoisted(() => ({
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
+      previewLayers: { current: {} },
       activeLayerId: state.activeLayerId,
       containerRef: state.containerRef,
       layers: state.layers,
