@@ -12,7 +12,8 @@ import { fieldOf, stubPixelOffscreenCanvas } from '../../../__tests__/fixtures/p
 
 const SIZE = 8;
 const BUSY = /could not start while other work is using memory/;
-const OWED = /could not be released\. Save your work and reload the page/;
+const OWED =
+  /could not be released, so editing and saving may be blocked\. If you have to reload the page, unsaved changes may be lost/;
 const SKIN = [200, 200, 200] as const;
 
 const staged = vi.hoisted((): { results: ProcessorStaging[] } => ({ results: [] }));

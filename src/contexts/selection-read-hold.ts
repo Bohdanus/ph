@@ -23,7 +23,8 @@ export function holdPageForSelectionRead(label: string, releasingBackings: boole
     return {
       ok: false,
       code: 'over-memory-budget',
-      reason: 'memory from an earlier operation could not be released. Save your work and reload the page.',
+      reason:
+        'memory from an earlier operation could not be released, so editing and saving may be blocked. If you have to reload the page, unsaved changes may be lost.',
     };
   }
   const release = holdForegroundMemory(label);

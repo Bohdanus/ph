@@ -208,7 +208,7 @@ const notice = () => screen.queryByTestId('file-open-notice')?.textContent ?? ''
 /** What a refused command is told while a named file is being opened; `An image` while a command is still asking. */
 const busyAbout = (holder: string) => `${holder === '' ? 'An image' : `"${holder}"`} is still being opened`;
 const stillOpening = (name: string) =>
-  `"${name}" is still opening. Save your work and reload the page to open another file.`;
+  `"${name}" is still opening, so saving and opening may be blocked. If you have to reload the page, unsaved changes may be lost.`;
 const chooserCount = () => pickerClicks.mock.calls.length;
 const started = () => decodes.map((decode) => decode.name);
 const materialised = () => bitmaps.flatMap((bitmap) => (bitmap.tag ? [bitmap.tag] : []));
