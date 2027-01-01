@@ -39,6 +39,7 @@ import {
   releaseDraftPreview,
   type FilterPreviewDraft,
 } from './filter-gallery-draft.ts';
+import { pageView, type HeavyRelease } from '../contexts/open-physical-scope.ts';
 import { readLayerFilterRasterInBands } from './filter-layer-raster.ts';
 import { filterDialogGpuRefusal, filterGpuRefusal } from './filter-gpu-refusal.ts';
 import { filterDialogAdmissionRefusal, filterLiveGpuState } from './filter-run-admission.ts';
@@ -662,7 +663,7 @@ export const useFilterDialog = ({
 
   const ok = useCallback(async (): Promise<RasterCommandResult> => {
     const stale = { ok: false, refusal: rasterCommandFailure('filter', 'nothing-to-apply', label) } as const;
-    if (closedRef.current || abortRef.current) return stale;
+    if (closedRef.current || abortRef.current || committingRef.current) return stale;
     cancelPending();
     const session = sessionRef.current;
     if (!session || !isCurrentSession(session)) {
@@ -690,45 +691,60 @@ export const useFilterDialog = ({
       requestPreview();
       return { ok: false, refusal: refusedToCommit };
     }
+    // PEWORK-2058: a sliced run owns the page from before its first read until its commit has settled, so no Open,
+    // Switch or other full-frame job allocates beside the layer's read, the sliced output and the commit's own stages.
+    let releasePage: HeavyRelease | null = null;
     if (sliced) {
-      setStatus(null);
-      const unfinished = await runSlicedComputation(session, built);
-      if (unfinished) return unfinished;
+      releasePage = pageView().holdHeavy(`${label} filter`);
+      if (!releasePage) {
+        const refusal = rasterCommandFailure('filter', 'busy', label);
+        setStatus(refusal);
+        return { ok: false, refusal };
+      }
     }
-    // The commit replaces the preview: remove it (only the session's own) first.
-    releaseOwnPreview();
-    committingRef.current = true;
-    let committed: boolean;
-    let gpuFailure: GpuFailureReason | null;
     try {
-      // The processor runs in the synchronous part of the commit, so the scope sees this commit's own
-      // GPU failure and no other run's.
-      const started = asOwnRun(() =>
-        withGpuRunScope(() =>
-          liveRef.current.layerCallbacks.updateLayerByTool({
-            id: built.layerId,
-            toolArgs: built.toolArgs,
-          })
-        )
-      );
-      gpuFailure = started.gpuFailure;
-      committed = await started.value;
+      if (sliced) {
+        setStatus(null);
+        const unfinished = await runSlicedComputation(session, built);
+        if (unfinished) return unfinished;
+      }
+      // The commit replaces the preview: remove it (only the session's own) first.
+      releaseOwnPreview();
+      committingRef.current = true;
+      let committed: boolean;
+      let gpuFailure: GpuFailureReason | null;
+      try {
+        // The processor runs in the synchronous part of the commit, so the scope sees this commit's own
+        // GPU failure and no other run's.
+        const started = asOwnRun(() =>
+          withGpuRunScope(() =>
+            liveRef.current.layerCallbacks.updateLayerByTool({
+              id: built.layerId,
+              toolArgs: built.toolArgs,
+            })
+          )
+        );
+        gpuFailure = started.gpuFailure;
+        committed = await started.value;
+      } finally {
+        committingRef.current = false;
+        // The bytes are for this one commit: whether or not it went through, they are not kept.
+        if (sliced) clearPrecomputedFilterResult();
+      }
+      if (!committed) {
+        const refusal = gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused', label);
+        setStatus(refusal);
+        requestPreview();
+        return { ok: false, refusal };
+      }
+      rememberedParams.set(type, { ...values });
+      // The commit moved the history index: the session is complete, not stale, and owns no preview.
+      sessionRef.current = null;
+      close();
+      return RASTER_COMMAND_OK;
     } finally {
-      committingRef.current = false;
-      // The bytes are for this one commit: whether or not it went through, they are not kept.
-      if (sliced) clearPrecomputedFilterResult();
+      releasePage?.();
     }
-    if (!committed) {
-      const refusal = gpuRunRefusal(gpuFailure) ?? rasterCommandFailure('filter', 'commit-refused', label);
-      setStatus(refusal);
-      requestPreview();
-      return { ok: false, refusal };
-    }
-    rememberedParams.set(type, { ...values });
-    // The commit moved the history index: the session is complete, not stale, and owns no preview.
-    sessionRef.current = null;
-    close();
-    return RASTER_COMMAND_OK;
   }, [
     admissionRefusal,
     asOwnRun,

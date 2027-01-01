@@ -21,6 +21,7 @@ import {
 } from '../../filters/precomputed-filter-result.ts';
 import { studioFilterWhole } from '../../filters/studio-bands.ts';
 import type { SlicedRunOptions } from '../../filters/sliced-runner.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
 
 // The default reader (no `readRaster` injected) reads the layer in bands with a yield between them; the test gives it two
 // bands so the run has a point at which OK has been pressed and nothing has been planned yet (PEWORK-248 follow-up).
@@ -1225,5 +1226,112 @@ describe('the wait between the last slice and the commit', () => {
     expect(actions(result)).toEqual(history);
     expect(runs).toEqual([]);
     failed.mockRestore();
+  });
+});
+
+describe('the page a sliced OK holds (PEWORK-2058)', () => {
+  /** Whether something else could start a full-frame job now. */
+  const othersRefused = () => {
+    const other = pageView().holdHeavy('another full-frame job');
+    other?.();
+    return other === null;
+  };
+
+  it('is held from before the first read until the commit has settled, and free after', async () => {
+    dialogOptions = { slicedRun: slicedRun(gatedYield) };
+    const { result } = openDialog();
+    setSurface(result);
+    const held: boolean[] = [];
+    readRaster.mockImplementationOnce(() => {
+      held.push(othersRefused());
+      return raster();
+    });
+    const real = processorSpy.getMockImplementation()!;
+    processorSpy.mockImplementation((params: unknown) => (args: ToolArgs) => {
+      held.push(othersRefused());
+      return (real(params) as (value: ToolArgs) => unknown)(args);
+    });
+    expect(othersRefused()).toBe(false);
+
+    const run = await startOk(result);
+    held.push(othersRefused());
+    while (run.outcome() === undefined) await run.release();
+
+    expect(codeOf(run.outcome())).toBe('ok');
+    expect(held, 'at the read, between slices, in the commit').toEqual([true, true, true]);
+    expect(othersRefused()).toBe(false);
+  });
+
+  it('refuses OK, with nothing read, while other work holds the page, and runs once that has ended', async () => {
+    const { result } = openDialog();
+    setSurface(result);
+    const history = actions(result);
+    const other = pageView().holdHeavy('another full-frame job')!;
+
+    const refused = await okToEnd(result);
+
+    expect(codeOf(refused)).toBe('busy');
+    expect(dialog(result).status?.message).toContain('cannot start while other work is running');
+    expect(readRaster).not.toHaveBeenCalled();
+    expect(actions(result)).toEqual(history);
+    expect(onClose).not.toHaveBeenCalled();
+
+    other();
+    expect(codeOf(await okToEnd(result))).toBe('ok');
+  });
+
+  it('refuses a second OK made from inside the commit: one run, one state', async () => {
+    const { result } = openDialog();
+    setSurface(result);
+    const history = actions(result);
+    let nested: Promise<RasterCommandResult> | undefined;
+    const real = processorSpy.getMockImplementation()!;
+    processorSpy.mockImplementation((params: unknown) => (args: ToolArgs) => {
+      nested ??= dialog(result).ok();
+      return (real(params) as (value: ToolArgs) => unknown)(args);
+    });
+
+    expect(codeOf(await okToEnd(result))).toBe('ok');
+
+    expect(codeOf(await nested)).toBe('nothing-to-apply');
+    expect(readRaster).toHaveBeenCalledTimes(1);
+    expect(actions(result)).toHaveLength(history.length + 1);
+  });
+
+  it.each(['cancel', 'close', 'unmount'] as const)('is free after a %s mid-run', async (how) => {
+    dialogOptions = { slicedRun: slicedRun(gatedYield) };
+    const { result, close, unmount } = openDialog();
+    setSurface(result);
+    const run = await startOk(result);
+    expect(othersRefused()).toBe(true);
+
+    if (how === 'cancel') act(() => dialog(result).cancel());
+    else if (how === 'close') close();
+    else act(() => unmount());
+    await settle();
+    // A job already planned is let go when its scheduler wakes; the page stays held until then.
+    while (run.outcome() === undefined) await run.release();
+
+    expect(othersRefused()).toBe(false);
+  });
+
+  it.each(['read', 'commit'] as const)('is free after the %s throws', async (where) => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { result } = openDialog();
+    setSurface(result);
+    const fail = () => {
+      throw new Error(`${where} failed`);
+    };
+    if (where === 'read') readRaster.mockImplementationOnce(fail);
+    else processorSpy.mockImplementation(() => fail);
+
+    await act(async () => {
+      await dialog(result)
+        .ok()
+        .catch(() => undefined);
+    });
+
+    expect(othersRefused()).toBe(false);
+    error.mockRestore();
   });
 });
