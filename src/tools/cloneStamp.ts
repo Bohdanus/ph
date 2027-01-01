@@ -6,7 +6,7 @@ import {
   type BrushTipSettings,
 } from '../util/brush-engine.ts';
 import { blendPixel, clampPointToSize, forEachPixelInRect, pixelIndex, readRgba } from '../util/pixels.ts';
-import { createSelectionAlphaMask } from '../util/selection.ts';
+import { selectionCoverage, type SelectionCoverage } from '../util/selection-coverage.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import { PAINT_FLOW_MAX, PAINT_FLOW_MIN } from '../util/brush-airbrush.ts';
 import { retireCanvas } from '../contexts/retire-canvas.ts';
@@ -229,7 +229,7 @@ const cloneDab = (
   center: Point,
   offset: Point,
   settings: BrushTipSettings,
-  selectionMask: Uint8Array | null
+  coverageAt: SelectionCoverage
 ): void => {
   const radius = settings.size / 2;
   const span = dabSpan(center, radius, raster.width, raster.height);
@@ -247,11 +247,11 @@ const cloneDab = (
     // `blendPixel` no-ops on a non-positive weight too; this is the cheap half of it.
     if (!(weight > 0)) return;
 
-    const selectionCoverage = selectionMask ? selectionMask[y * raster.width + x] / 255 : 1;
-    if (!(selectionCoverage > 0)) return;
+    const selected = coverageAt(x, y);
+    if (!(selected > 0)) return;
 
     const at = clampPointToSize({ x: x + deltaX, y: y + deltaY }, from);
-    blendPixel(outputData, byteOffset, readRgba(from.data, at.x, at.y, from.width), weight * selectionCoverage);
+    blendPixel(outputData, byteOffset, readRgba(from.data, at.x, at.y, from.width), weight * selected);
   });
 };
 
@@ -275,7 +275,7 @@ const cloneDabWithFlow = (
   offset: Point,
   settings: BrushTipSettings,
   flowRate: number,
-  selectionMask: Uint8Array | null,
+  coverageAt: SelectionCoverage,
   coverageTiles: Map<number, CloneCoverageTile>
 ): void => {
   const radius = settings.size / 2;
@@ -294,8 +294,8 @@ const cloneDabWithFlow = (
         radius,
         settings.hardness
       );
-      const selectionCoverage = selectionMask ? selectionMask[y * raster.width + x]! / 255 : 1;
-      if (!(selectionCoverage > 0)) continue;
+      const selected = coverageAt(x, y);
+      if (!(selected > 0)) continue;
       const deposit = tipCoverage * flowRate;
       if (!(deposit > 0)) continue;
 
@@ -321,7 +321,7 @@ const cloneDabWithFlow = (
       outputData[destinationIndex + 1] = baseData[destinationIndex + 1]!;
       outputData[destinationIndex + 2] = baseData[destinationIndex + 2]!;
       outputData[destinationIndex + 3] = baseData[destinationIndex + 3]!;
-      blendPixel(outputData, destinationIndex, source, (nextUnits / FLOW_COVERAGE_SCALE) * selectionCoverage);
+      blendPixel(outputData, destinationIndex, source, (nextUnits / FLOW_COVERAGE_SCALE) * selected);
     }
   }
 };
@@ -352,7 +352,7 @@ const cloneStroke = (
   samplingOffset: Point | undefined,
   flow: number | undefined,
   settings: BrushTipSettings,
-  selectionMask: Uint8Array | null,
+  coverageAt: SelectionCoverage,
   composite: CompositeRead | null
 ): void => {
   if (points.length === 0 || !(settings.opacity > 0) || settings.size <= 0) return;
@@ -395,7 +395,7 @@ const cloneStroke = (
     // Older saved actions, including actions created after Aligned was added but before Flow,
     // retain their exact per-dab renderer.
     for (const center of centers) {
-      cloneDab(from, outputData, raster, center, offset, settings, selectionMask);
+      cloneDab(from, outputData, raster, center, offset, settings, coverageAt);
     }
   } else {
     const flowRate = normalizeCloneStampFlow(flow) / CLONE_STAMP_FLOW_MAX;
@@ -412,7 +412,7 @@ const cloneStroke = (
         offset,
         settings,
         flowRate,
-        selectionMask,
+        coverageAt,
         coverageTiles
       );
     }
@@ -497,8 +497,8 @@ export const cloneStamp =
         spacing: CLONE_STAMP_SPACING_PERCENT,
       });
 
-      const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
-      cloneStroke(ctx, size, source, points, aligned, samplingOffset, flow, settings, selectionMask, composite);
+      const coverageAt = selectionCoverage(selection, size);
+      cloneStroke(ctx, size, source, points, aligned, samplingOffset, flow, settings, coverageAt, composite);
 
       return [canvas];
     } catch (error) {

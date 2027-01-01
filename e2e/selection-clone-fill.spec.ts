@@ -389,15 +389,24 @@ async function cloneAcrossSelectionEdge(page: Page, documentSize: DocumentSize, 
   await dragDocument(page, documentSize, CLONE_FROM, CLONE_TO, 16, midway);
 }
 
-async function fillAtPoint(page: Page, documentSize: DocumentSize): Promise<void> {
+async function fillAtPoint(page: Page, documentSize: DocumentSize, maxDistance = '0'): Promise<void> {
   await clickToolButton(page, 'paint-bucket');
   await expectToolSelected(page, 'paint-bucket');
   await setForegroundColor(page, FILL_COLOR, true);
   const tolerance = page.getByRole('slider', { name: /^Tolerance/ });
-  await tolerance.fill('0');
-  await expect(tolerance).toHaveValue('0');
+  await tolerance.fill(maxDistance);
+  await expect(tolerance).toHaveValue(maxDistance);
   const click = await documentPointToClient(page, documentSize, BUCKET_CLICK);
   await page.mouse.click(click.x, click.y);
+}
+
+/** A Magic Wand selection is stored as a packed mask, the other form a tool clips against (PEWORK-2078, PEWORK-2079). */
+async function makeWandSelection(page: Page, documentSize: DocumentSize, point: { x: number; y: number }) {
+  await clickToolButton(page, 'magic-wand');
+  await expectToolSelected(page, 'magic-wand');
+  const at = await documentPointToClient(page, documentSize, point);
+  await page.mouse.click(at.x, at.y);
+  await waitForCommittedAnts(page, 'the Magic Wand selection');
 }
 
 const historyRows = (page: Page, tool: string) =>
@@ -409,6 +418,50 @@ async function expectSelectionStillActive(page: Page, description: string): Prom
 
 test.describe('Clone Stamp and Paint Bucket with an active selection', () => {
   test.describe.configure({ timeout: DEFAULT_TEST_TIMEOUT_MS });
+
+  for (const { tool, select, apply, zone, core, color } of [
+    {
+      tool: 'clone-stamp',
+      select: { x: 300, y: 385 },
+      apply: (page: Page, documentSize: DocumentSize) => cloneAcrossSelectionEdge(page, documentSize),
+      zone: { left: 180, top: 355, right: 420, bottom: 395 },
+      core: { left: 250, top: 365, right: 350, bottom: 385 },
+      color: SLAB_RGB,
+    },
+    {
+      tool: 'paint-bucket',
+      select: BUCKET_CLICK,
+      // At the top tolerance the bucket alone would fill the whole layer, so only the selection keeps it to the slab.
+      apply: (page: Page, documentSize: DocumentSize) => fillAtPoint(page, documentSize, '255'),
+      zone: { left: 100, top: 250, right: 500, bottom: 350 },
+      core: shrink(BUCKET_SELECTION, EDGE_MARGIN),
+      color: FILL_RGB,
+    },
+  ]) {
+    test(`${tool} through a Magic Wand selection changes only its area, and undoes and redoes exactly`, async ({
+      page,
+    }) => {
+      const documentSize = await openWithSlab(page);
+      await makeWandSelection(page, documentSize, select);
+      await snapshotCanvas(page, 'before');
+
+      await apply(page, documentSize);
+      await expect(historyRows(page, tool)).toHaveCount(1);
+      const within = expand(zone, EDGE_MARGIN);
+      await expect
+        .poll(async () => (await reportChanges(page, 'before', documentSize, within, core, color)).coreMatching)
+        .toBe((await reportChanges(page, 'before', documentSize, within, core, color)).coreTotal);
+      const report = await reportChanges(page, 'before', documentSize, within, core, color);
+      expect(report.coreTotal).toBeGreaterThan(0);
+      expect(report.changedOutside, `changed bounds=${JSON.stringify(report.changedBounds)}`).toBe(0);
+      await snapshotCanvas(page, 'after');
+
+      await page.getByTestId('undo-button').click();
+      await expect.poll(() => differingPixels(page, 'before')).toBe(0);
+      await page.getByTestId('redo-button').click();
+      await expect.poll(() => differingPixels(page, 'after')).toBe(0);
+    });
+  }
 
   test('Clone Stamp without a selection copies the source across the whole stroke (positive control)', async ({
     page,

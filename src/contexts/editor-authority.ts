@@ -23,7 +23,32 @@ type Intent = AddIntent | SwitchIntent | CloseIntent;
  * operation is the Store's current one and it was judged ready. A command that has ended, or a retained continuation of it, can
  * issue nothing under a successor.
  */
-export type EditorOperation = HeldOperation & Readonly<{ permit(action: Action): boolean }>;
+export type EditorOperation = HeldOperation &
+  Readonly<{
+    permit(action: Action): boolean;
+    /** Whether this exact operation is the Store's current one and was judged ready: asked, and nothing is spent or decided by it. */
+    admits(): boolean;
+  }>;
+// What this module issued. A write that claims to be a command's own is believed only if it names one of these and that one still
+// admits: a callback, or an object shaped like an operation, is none (PEWORK-1672, PEMSG-11349).
+const issued = new WeakSet<object>();
+/** Whether `candidate` is an operation an authority issued and it is still the current, ready one of its Store. */
+export function isAdmittedOperation(candidate: unknown): candidate is EditorOperation {
+  return (
+    typeof candidate === 'object' &&
+    candidate !== null &&
+    issued.has(candidate) &&
+    (candidate as EditorOperation).admits()
+  );
+}
+/**
+ * The one write of a command that holds the page, submitted: the exact action, immediately before it is dispatched. Only an admitted
+ * operation gives a permit, and only once for this object; false refuses the write. Nothing outside this module gives a permit, so a
+ * write that claims to be a command's own goes through here.
+ */
+export function submitOwnWrite(owned: EditorOperation, action: Action): boolean {
+  return isAdmittedOperation(owned) && owned.permit(action);
+}
 /** The page held for one semantic command of this Store, or why it could not be. */
 export type EditorOperationResult =
   Readonly<{ held: EditorOperation }> | Readonly<{ refused: OperationRefusal | 'unmounted' }>;
@@ -174,15 +199,18 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
     }
     const mine = { held: result.held, permits: new WeakSet<Action>() };
     operation = mine;
+    const admits = () => live && operation === mine && mine.held.ready();
     const bound: EditorOperation = Object.freeze({
       ...result.held,
       permit(action: Action): boolean {
         // This exact operation, still the Store's current one, ready: an ended command, or a retained continuation of it, is none.
-        if (!live || operation !== mine || !mine.held.ready()) return false;
+        if (!admits()) return false;
         mine.permits.add(action);
         return true;
       },
+      admits,
     });
+    issued.add(bound);
     return { held: bound };
   }
 
