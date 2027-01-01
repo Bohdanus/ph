@@ -6,6 +6,7 @@ import { INTEGRATION_TEST_TIMEOUT_MS } from './export/helpers';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { getUndoButton } from './helpers/history-helpers';
 import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
+import { standInSecondPhotoAdmission } from './helpers/second-photo-admission-stand-in';
 import type { Layer, LayersRecord, ToolLayerSource } from '../src/contexts/layer-types.ts';
 
 /**
@@ -218,9 +219,7 @@ async function openPhotos(
   copyCount: number
 ): Promise<ActivationFixture> {
   await page.addInitScript(installSurfaceMeter);
-  await page.route('**/src/contexts/second-photo-open-admission.ts*', (route) =>
-    route.fulfill({ status: 200, contentType: 'text/javascript', body: ADMISSION })
-  );
+  await standInSecondPhotoAdmission(page, ADMISSION);
   await page.goto('/');
   await expect(getWorkspaceCanvas(page)).toBeAttached({ timeout: 60_000 });
   await page.evaluate(async () => {

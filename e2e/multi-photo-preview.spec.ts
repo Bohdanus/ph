@@ -226,6 +226,9 @@ test.describe('the multi-photo preview', () => {
     await expect.poll(() => shownWidth(page), { timeout: 30_000 }).toBe(SIZE.width);
     await paint(page, ON_FIRST);
 
+    // New is also refused while an autosave is encoding or writing, with the dialog left open, and the stroke's starts
+    // a second after it. The stored copy says it has finished.
+    await expect.poll(() => autosavedHistoryIndex(page), { timeout: 30_000 }).toBe(1);
     // The memory of a photo is counted only with the Move or Draw tool selected: with the Brush, New says what to do
     // and changes nothing.
     await newImage(page, SIZE);
@@ -234,9 +237,6 @@ test.describe('the multi-photo preview', () => {
     await expectInk(page, [ON_FIRST]);
 
     await page.keyboard.press('v');
-    // New is also refused while an autosave is encoding or writing, and the stroke's starts a second after it. The
-    // stored copy says it has finished.
-    await expect.poll(() => autosavedHistoryIndex(page), { timeout: 30_000 }).toBe(1);
     await newImage(page, SIZE);
     await expect(tabs).toHaveCount(2, { timeout: 30_000 });
     await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');

@@ -208,7 +208,8 @@ describe('installHook on an alias (PEWORK-1840)', () => {
 describe('the hook installer on an aliased hooks-gate (PEWORK-1840)', () => {
   /** A throwaway repository with its own copy of the installer, and no inherited Git environment or configuration. */
   function repository(name) {
-    const repo = join(realpathSync(dir), name);
+    // `.native` expands a Windows 8.3 temporary directory (RUNNER~1) to the long spelling Git reports.
+    const repo = join(realpathSync.native(dir), name);
     const env = { PATH: process.env.PATH, HOME: repo, GIT_CONFIG_GLOBAL: '/dev/null', GIT_CONFIG_NOSYSTEM: '1' };
     const run = (command, args) => spawnSync(command, args, { cwd: repo, env, encoding: 'utf8' });
     mkdirSync(repo);
