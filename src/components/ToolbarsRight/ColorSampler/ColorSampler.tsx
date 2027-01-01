@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useReducer } from 'react';
 
+import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import {
   COLOR_SAMPLER_SAMPLE_SIZE_OPTIONS,
@@ -7,7 +8,8 @@ import {
   samplerReadout,
 } from '../../../tools/colorSampler.ts';
 import type { EyedropperSampleSize } from '../../../tools/eyedropper.ts';
-import { clearColorSamplers, useColorSamplers } from '../../../tools/color-sampler-store.ts';
+import { clearColorSamplers, colorSamplerEpoch, useColorSamplers } from '../../../tools/color-sampler-store.ts';
+import { isAcceptedPhoto } from '../../Main/samplingSource.ts';
 
 const BAR_CLASS = 'flex h-full flex-row items-center gap-4';
 const FIELD_CLASS = 'flex min-w-32 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
@@ -48,6 +50,9 @@ const CLEAR_CLASS =
 const ColorSampler: React.FC<{}> = () => {
   const { getToolArgs, patchToolArgs } = useCurrentTool();
   const samplers = useColorSamplers();
+  const [{ documentId, documentRevision, documentFrame, getCurrentState }] = useStore();
+  const epoch = colorSamplerEpoch();
+  const [, redraw] = useReducer((count: number) => count + 1, 0);
 
   // The bar belongs to the tool, so it reads as absent for any other one rather than reporting this
   // tool's samples under a different tool's name.
@@ -56,6 +61,14 @@ const ColorSampler: React.FC<{}> = () => {
 
   const handleSampleSizeChange = (event: React.ChangeEvent<HTMLSelectElement>) => {
     patchToolArgs('color-sampler', { sampleSize: Number(event.target.value) as EyedropperSampleSize });
+  };
+
+  // PEWORK-2189: this bar can be clicked after another photo's samplers are in the store and before it is redrawn. A refused
+  // click redraws it, so that samplers restored unchanged to the same photo can still be cleared by the next click.
+  const handleClear = () => {
+    const rendered = { documentId, documentRevision, documentFrame };
+    if (colorSamplerEpoch() === epoch && isAcceptedPhoto(getCurrentState(), rendered)) clearColorSamplers();
+    else redraw();
   };
 
   return (
@@ -106,7 +119,7 @@ const ColorSampler: React.FC<{}> = () => {
         type="button"
         id="color-sampler-clear"
         className={CLEAR_CLASS}
-        onClick={clearColorSamplers}
+        onClick={handleClear}
         disabled={samplers.length === 0}
         data-testid="color-sampler-clear"
       >

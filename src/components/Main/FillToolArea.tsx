@@ -5,10 +5,8 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { createFloodFillMask } from '../../util/floodFill.ts';
 import { composeDocumentSample } from '../../contexts/layer-renderer.ts';
-import { retireCanvas } from '../../contexts/retire-canvas.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
-import { pageView } from '../../contexts/open-physical-scope.ts';
-import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
+import { admitToolRead, owedReadRefusal } from './tool-read-admission.ts';
 import { isRasterSelectionSizeWithinBudget, MAX_RASTER_SELECTION_PIXELS } from '../../util/selection-mask.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import {
@@ -105,25 +103,36 @@ const isOutsideRaster = (seed: Point, size: Size): boolean =>
  * inside the processor. Returns null when the environment cannot supply pixels, which is the
  * read-back refusal rather than an error: the caller turns null into a loud no-commit.
  */
-const readLayerPixels = (bitmap: BitmapSource, size: Size): ImageData | null => {
+type RetireReadRaster = (raster: { width: number; height: number }) => void;
+
+const readLayerPixels = (
+  bitmap: BitmapSource,
+  size: Size,
+  retire: RetireReadRaster,
+  throwOnFailure = false
+): ImageData | null => {
   if (size.width <= 0 || size.height <= 0) return null;
 
   let scratch: OffscreenCanvas | null = null;
   try {
     scratch = new OffscreenCanvas(size.width, size.height);
     const ctx = scratch.getContext('2d');
-    if (!ctx || typeof ctx.getImageData !== 'function') return null;
+    if (!ctx || typeof ctx.getImageData !== 'function') {
+      if (throwOnFailure) throw new Error('The composite could not be read');
+      return null;
+    }
 
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(bitmap, 0, 0, size.width, size.height);
 
     return ctx.getImageData(0, 0, size.width, size.height);
-  } catch {
+  } catch (error) {
+    if (throwOnFailure) throw error;
     return null;
   } finally {
     // Scratch for this one read; the returned ImageData does not borrow it.
-    if (scratch) retireCanvas(scratch);
+    if (scratch) retire(scratch);
   }
 };
 
@@ -306,38 +315,30 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     }
   };
 
-  const reportBusy = (): void => {
+  const say = (refusal: NonNullable<ReturnType<typeof owedReadRefusal>>) =>
     reportCommandRefusal(
-      { code: 'commit-refused', message: 'Wait for the current operation to finish, then click again.' },
+      refusal,
       commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
     );
-  };
 
-  /**
-   * Holds the page, and charges the most the question will have allocated, before it allocates anything; both are let
-   * go before the edit takes its own. Refused while other heavy work, a file or a topology command holds the page, or
-   * while memory an earlier one could not give back is unconfirmed.
-   */
-  const preflight = (peakBytes: number, ask: () => boolean): boolean => {
-    const owner = pageView().holdHeavy('Fill preflight');
-    if (!owner) {
-      reportBusy();
+  /** The preflight releases its page owner before the separate layer edit starts, but its charge is
+   * retained until all genuinely private scratch is physically settled. */
+  const preflight = (peakBytes: number, ask: (retire: RetireReadRaster) => boolean): boolean => {
+    const admission = admitToolRead('Fill', peakBytes);
+    if (!admission.ok) {
+      say(admission.refusal);
       return false;
     }
     try {
-      const grant = getWorkspaceLedger()?.tryReserve(peakBytes);
-      if (grant && !grant.ok) {
-        reportOverLimit('There is not enough free memory to fill. Close a photo or remove layers, then click again.');
+      const matched = ask(admission.retire);
+      const owed = owedReadRefusal('Fill');
+      if (owed) {
+        say(owed);
         return false;
       }
-      try {
-        return ask();
-      } finally {
-        grant?.reservation.cancel();
-        grant?.reservation.drain();
-      }
+      return matched;
     } finally {
-      owner();
+      admission.release();
     }
   };
 
@@ -351,7 +352,7 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     const pixels = presented.rasterSize.width * presented.rasterSize.height;
     // Per pixel: the staged raster when one is made (4), the pixels read back (4) and the flood's mask, visited marks and
     // stack with its growth (8). The read surface is given back before the flood.
-    return preflight(pixels * (presented.makesSurface ? 16 : 12), () => {
+    return preflight(pixels * (presented.makesSurface ? 16 : 12), (retire) => {
       let staged: ProcessorStaging;
       try {
         staged = stageProcessorInput(layer, bitmap, { maxPixelCount: MAX_RASTER_SELECTION_PIXELS });
@@ -361,16 +362,17 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
       }
       try {
         const size = staged.rasterSize;
-        const imageData = readLayerPixels(staged.bitmap, size);
+        const imageData = readLayerPixels(staged.bitmap, size, retire);
         if (!imageData) {
           console.error(FILL_TOOL_READBACK_UNAVAILABLE, `${args.toolName} cannot read the active layer's pixels`);
           return false;
         }
+        if (owedReadRefusal('Fill')) return false;
         const { tolerance, contiguous } = args;
         return createFloodFillMask(imageData, layerSeed, { tolerance, contiguous }) !== null;
       } finally {
         // A raster staged for this question alone; the commit stages its own. The layer's own is never touched.
-        if (staged.bitmap !== bitmap) retireCanvas(staged.bitmap as OffscreenCanvas);
+        if (staged.bitmap !== bitmap) retire(staged.bitmap as OffscreenCanvas);
       }
     });
   };
@@ -390,24 +392,37 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     }
     // Per composite pixel: the composite (4), the pixels read back (4) and the flood's working set (8). Then the mask over
     // the layer's raster, which is not built when the raster lies exactly on the composite: then this is an upper bound.
-    return preflight(composite.width * composite.height * 16 + size.width * size.height, () =>
-      matchesComposite(layerBounds, size, layerSeed)
+    return preflight(composite.width * composite.height * 16 + size.width * size.height, (retire) =>
+      matchesComposite(layerBounds, size, layerSeed, retire)
     );
   };
 
-  const matchesComposite = (layerBounds: Pos, size: Size, layerSeed: Point): boolean => {
+  const matchesComposite = (layerBounds: Pos, size: Size, layerSeed: Point, retire: RetireReadRaster): boolean => {
     let sample: ReturnType<typeof composeDocumentSample> = null;
     try {
       sample = composeDocumentSample(getSortedLayersArray(layers), documentFrame);
       if (!sample) throw new Error('No 2D context for the document composite');
       const { tolerance, contiguous } = args;
-      return createAllLayersFillMask(sample, layerBounds, size, { pos: layerSeed, tolerance, contiguous }) !== null;
+      return (
+        createAllLayersFillMask(
+          sample,
+          layerBounds,
+          size,
+          { pos: layerSeed, tolerance, contiguous },
+          (bitmap, sampleSize) => {
+            const image = readLayerPixels(bitmap, sampleSize, retire, true);
+            if (owedReadRefusal('Fill')) return null;
+            if (!image) throw new Error('The composite could not be read');
+            return image;
+          }
+        ) !== null
+      );
     } catch (error) {
       console.error(FILL_TOOL_ALL_LAYERS_UNAVAILABLE, 'the visible layers cannot be sampled for a fill', error);
       return false;
     } finally {
       // Only this question read the composite; the fill composes its own.
-      if (sample) retireCanvas(sample.bitmap as OffscreenCanvas);
+      if (sample) retire(sample.bitmap as OffscreenCanvas);
     }
   };
 

@@ -94,7 +94,11 @@ trusting a figure stored here.
   never by a caller). The paint callback of that command is shown `detachLayersForPaint()`
   of the layers it will install: plain metadata detached and frozen, native rasters
   borrowed, and each source object detached once so the renderer's bitmap-holds-this-source
-  cache still hits from paint to paint. The reducer accepts
+  cache still hits from paint to paint; the cache compares an opaque frozen token that a
+  source and its detached views share, never the state's own source object. What the command
+  reports it reports quietly (a logger that throws changes no decision and skips no cleanup), and
+  what it composed belongs to the accepted state from the moment the Store accepts the action,
+  before anything is reported. The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
 - **The reducer has 40 case arms**, covering the public and internal kinds. The
@@ -327,6 +331,10 @@ vouch for; whether that later paint was also accepted is the owner's to know. Pu
 assumed: the backing is written by the one primitive `resizeCanvas()` uses (`writeBackingSize()`, which putting back asks to
 write both axes even at the size the canvas holds, because a write is what clears a partial paint), the size and ratio the canvas
 took are read back, and the copy must be exactly the backing it goes back into, or the answer is `'kept'` and the copy stays. A
+paint an owner judges afterwards also reads back the surfaces it is made on: a staging surface, or a target, that did not take its
+size and ratio is refused or put back before it is reported, and the ordinary draw does not. Whichever way the copy leaves
+(`accept()`, `restore()` in any of its answers, `abandon()`), the first answer of giving it back is the answer: a copy that would
+not empty stays owed to the page and is never reported as given back. A
 null result never means "failed after writing": a paint that failed after it began to write the target and could not put the old
 presentation back returns a `FailedPaint` that holds the one copy, with no `accept()`, for the owner that made the paint to
 `restore()` (again while it says `'kept'`), or `abandon()` for a caller that repaints anyway, which is what the ordinary draw does. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible

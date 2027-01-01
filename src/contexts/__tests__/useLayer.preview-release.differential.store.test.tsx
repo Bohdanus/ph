@@ -34,6 +34,15 @@ import { useLayers } from '../useLayer.ts';
 
 const gate = vi.hoisted(() => ({ release: true }));
 
+// A scratch canvas confirms its own reset; with releases off it would read as stuck, so the control reports it given back.
+vi.mock('../retire-scratch.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../retire-scratch.ts')>();
+  return {
+    ...actual,
+    retireScratch: (canvas: { width: number; height: number }) => (gate.release ? actual.retireScratch(canvas) : true),
+  };
+});
+
 vi.mock('../../util/release-canvas.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../util/release-canvas.ts')>();
   return {
