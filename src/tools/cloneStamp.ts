@@ -141,8 +141,8 @@ const isFinitePoint = (point: Point | null | undefined): point is Point =>
 
 /**
  * The texels a stroke copies from, as they were when it started. Raster texel `(x, y)` lies at
- * `(x + left, y + top)` in them: at itself for Current Layer, and at its document position in the
- * composite for the other modes.
+ * `(x + left, y + top)` in them: in the rectangle copied from the layer for Current Layer, and at its
+ * document position in the composite for the other modes.
  */
 type CloneSource = Readonly<Size & { data: Uint8ClampedArray; left: number; top: number }>;
 
@@ -218,9 +218,9 @@ const compositeSource = ({ sample, layerBounds, readback }: CompositeRead): Clon
  * (`smudgeStroke()`): a dab whose footprint hangs over an edge samples the nearest
  * real texel rather than reading out of range, and `clampPointToSize` also guarantees the
  * integer coordinate `readRgba` needs. It clamps against the source's own extents, which is what
- * keeps a `Size` that disagrees with the buffer from wrapping a read onto another row: the reduced
- * raster for Current Layer, the document for the composite modes, so a read off the document takes
- * its nearest edge pixel.
+ * keeps a `Size` that disagrees with the buffer from wrapping a read onto another row: the copied
+ * rectangle for Current Layer, which reads what the reduced raster would (see `currentLayerSource`),
+ * and the document for the composite modes, so a read off the document takes its nearest edge pixel.
  */
 const cloneDab = (
   from: CloneSource,
@@ -432,8 +432,8 @@ const cloneDabWithFlow = (
  * over rows that keeps a one-row buffer correct. So every pixel the stroke can read or write is
  * copied once before the first dab: every dab reads that copy and Flow recomposites from it, and
  * `outputData` is the one the dabs accumulate into. The copy is the bounding rectangle of what the
- * dabs write and what they sample, which is the whole raster only when those lie at opposite ends
- * of it. The composite modes read the composite instead, which no dab writes; there only Flow wants
+ * dabs write and what they sample, or the whole raster where `currentLayerSource` cannot bound it.
+ * The composite modes read the composite instead, which no dab writes; there only Flow wants
  * the original destination, and only under the dabs (PEWORK-2103, PEWORK-2120).
  *
  * The copy is what makes the self-reference guarantee structural rather than a promise: the
