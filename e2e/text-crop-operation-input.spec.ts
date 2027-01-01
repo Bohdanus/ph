@@ -236,10 +236,7 @@ for (const command of ['ready', 'waiting'] as const) {
     });
 
     // Chromium marks the final input as composing and ends the composition after it, by which time the command is over.
-    test('a composition refused during the command is not taken when it ends after it', async ({
-      page,
-      consolePolice,
-    }) => {
+    test('a composition refused during the command is not taken when it ends after it', async ({ page }) => {
       await openText(page);
       const session = await page.context().newCDPSession(page);
       await session.send('Input.imeSetComposition', composing('k'));
@@ -249,15 +246,22 @@ for (const command of ['ready', 'waiting'] as const) {
 
       await finishCommand(page);
       await session.send('Input.insertText', { text: 'か' });
-      const shownAfterRelease = await draftOf(page).textContent();
-      await typeAtEnd(page, '!');
-      await expect(draftOf(page)).toContainText('!');
-      const typed = await draftOf(page).textContent();
 
-      // A marked failure hides what fails after the body, so the console is judged here first.
-      consolePolice.assertClean(test.info());
-      test.fail(true, 'a composition refused during a command is published when it ends after the command');
-      expect({ shownAfterRelease, typed }).toEqual({ shownAfterRelease: 'Wave', typed: 'Wave!' });
+      await expect(draftOf(page)).toHaveText('Wave');
+      await typeAtEnd(page, '!');
+      await expect(draftOf(page)).toHaveText('Wave!');
+      // What Commit draws and records is what a draft that met no composition draws.
+      await button(page, 'Commit').click();
+      await expect(draftOf(page)).toBeHidden();
+      await expect(historyRows(page)).toHaveCount(2);
+      const committed = await pixelsOf(page);
+      await page.keyboard.press('ControlOrMeta+z');
+      await expect.poll(() => pixelsOf(page)).not.toBe(committed);
+      await placeText(page);
+      await write(page, 'Wave!');
+      await button(page, 'Commit').click();
+      await expect(draftOf(page)).toBeHidden();
+      await expect.poll(() => pixelsOf(page)).toBe(committed);
     });
   });
 
