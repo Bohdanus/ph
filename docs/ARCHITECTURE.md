@@ -347,6 +347,44 @@ what backing that passes through, for the forward resize and the way back alike.
 production caller yet: `drawLayersToCanvas()` is `prepareLayersPaint()` followed at once by
 `accept()`.
 
+**The canvas half of a History command.** `history-paint-host.ts` (dormant) is the paint
+callback of the command's publication and what the command settles with the Store's answer
+before it releases the page. One host is one attempt: `paint()` is a strict prepared paint that
+keeps the one copy, and it answers false, allocating and writing nothing, to every call after the
+first, where there is no canvas (a visible command never says it drew where there is nothing to
+draw on; what a headless replay needs is another port), and when the canvas is no longer the
+one it captured at entry or the command no longer holds the target, including right after the
+renderer returned (the receipt is then kept for `settle(false)`). `settle(published)` accepts a
+published paint and otherwise puts the old pixels, geometry, ratio and mark back from that
+copy as the same owner, with one bounded immediate retry when the first putting back could not
+be confirmed; its first answer is the answer, so a refused paint is never accepted by a later
+call, and only a putting back that stayed `kept` is ever tried again, through `retry()` alone
+(asked early, before the Store has answered, it does nothing). A canvas the command no longer
+holds is left alone (`left`), and a copy that would not empty stays owed to the page without
+changing an accepted result. It allocates nothing after the paint and never draws twice.
+`prepareLayersPaint` asks the owner's `stillCurrent` before it reserves, after the reservation
+has answered, and before it copies the target, so a target that is gone makes neither a staging
+surface nor a copy; every report it makes goes through `reportQuietly`, and the receipt of a
+failed putting back is built before anything is reported, so a logger that throws cannot take
+the only copy.
+
+**The History command of the host.** `history-command.ts` (dormant) is the flow around that
+paint, as one command: `run()` admits through `authority.holdOperation` synchronously, waits for
+an earlier holder (`operation-wait.ts`; Cancel and the 30 s bound only while it waits), looks
+at owed memory again before the Text flush and before the plan (a ready notice is a judgement,
+not a grant), flushes Text once, plans from the accepted state, and makes exactly one
+publication attempt with the host's paint. Whatever happened, in this order: the canvas is put
+back (`settle`) while the page is still held, the page is released, then
+`retryDisplayBacking()` (the display backing grows only once nothing holds the page). A
+refusal, a debt seen at any point or a cancelled wait ends that intent with one truthful
+notice, and nothing is retried or resumed under the old owner: the next command is a fresh
+intent with a fresh owner. A second command while one runs is dropped, not queued. When the
+canvas cannot be put back the command keeps the page and the copy (`recovering()`), refuses
+new commands with `recovery-required`, and `recover()` tries once per call; a canvas the
+command no longer held asks for one coalesced redraw of the accepted state. It has no
+production caller yet, and the ledger admission of the paint's own backing is the `admit` its
+caller passes.
+
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
 `ctx.filter = getLayerFilter(layer.operations)` before the draw, the string itself
