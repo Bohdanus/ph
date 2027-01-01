@@ -999,9 +999,10 @@ describe('what showing a photo is estimated to take', () => {
   it('counts the canvases on screen and the ones that replace them when the size changes, with nothing deducted', () => {
     // Four display canvases and a copy of the outgoing size, then the staging canvas and four display canvases of the new one.
     expect(neighborActivationBytes(sized(40, 30), display, 1)).toBe(5 * (RASTER / 4) + 5 * RASTER);
-    // The last canvas has the new width at the old height for a moment, which can be more than either photo.
+    // The last canvas has mixed sides for a moment. Shrinking, the width goes first: new width at the old height.
     expect(neighborActivationBytes(display, sized(40, 30), 1)).toBe(5 * RASTER + 4 * (RASTER / 4) + 40 * 60 * 4);
-    expect(neighborActivationBytes(sized(60, 80), display, 1)).toBe(5 * RASTER + 4 * RASTER + 80 * 80 * 4);
+    // Turned a quarter, the height goes first (PEWORK-2164), so nothing larger than a photo exists (PEWORK-2226).
+    expect(neighborActivationBytes(sized(60, 80), display, 1)).toBe(10 * RASTER);
   });
 
   it('adds the surfaces that text and shape layers are drawn again on, for the photo and for the layer list', () => {
