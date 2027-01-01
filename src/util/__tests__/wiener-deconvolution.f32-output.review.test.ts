@@ -100,6 +100,17 @@ describe('Float32 output overflow is rejected for every sign, position and chann
     expect(result).toEqual({ ok: true, data: Float32Array.of(0, 1.75 * finite, 0, -1.75 * finite) });
   });
 
+  it('accepts a blend that is finite although the full restoration is not', () => {
+    // The restoration is +-2 * large, beyond Float32; three quarters of the way there is +-1.75 * large, within it.
+    const large = Math.fround(1.8e38);
+    const row = image(4, 1, 1, [0, large, 0, -large]);
+    expect(outcome(row)).toMatchObject({ ok: false, code: 'non-finite-output' });
+    expect(outcome(row, { ...OPTIONS, strength: 0.75 })).toEqual({
+      ok: true,
+      data: Float32Array.of(0, 1.75 * large, 0, -1.75 * large),
+    });
+  });
+
   it('keeps a clamp at exactly +-FLT_MAX exact', () => {
     const img = image(4, 1, 1, [0, Math.fround(3e38), 0, -Math.fround(3e38)]);
     const r = outcome(img, { ...OPTIONS, clampRange: [-FLT_MAX, FLT_MAX] });
