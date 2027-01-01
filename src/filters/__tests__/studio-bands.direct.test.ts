@@ -346,7 +346,7 @@ const SCRATCH: readonly (readonly [StudioFilterSpec, string[]])[] = [
 describe.each(SCRATCH)('what a unit allocates: %j', (spec, expected) => {
   const image = randomImage(makeRandom(3), 64, 48, 0);
 
-  it('is the kernel scratch the memory estimate charges, with no pad, mask or filtered raster', () => {
+  it('is the kernel scratch the memory estimate charges, and constructs no other typed array', () => {
     const job = createStudioFilterJob(image, spec, { unitWidth: 32, unitHeight: 16 });
     const seen = allocationsOf(() => job.runUnit(3));
     expect(seen.sort()).toEqual([...expected].sort());
