@@ -65,7 +65,7 @@ async function installHooks(page: Page): Promise<void> {
     const createElement = document.createElement.bind(document) as (...args: unknown[]) => HTMLElement;
     document.createElement = ((...args: unknown[]) => {
       // Only the navigation's own draw: React's repaint of the same layers must keep working.
-      if (hooks.failDraws > 0 && args[0] === 'canvas' && new Error().stack?.includes('resetHistoryTo')) {
+      if (hooks.failDraws > 0 && args[0] === 'canvas' && new Error().stack?.includes('replayToRow')) {
         hooks.failDraws -= 1;
         hooks.failed += 1;
         throw new Error(fault);
