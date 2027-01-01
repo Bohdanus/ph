@@ -235,9 +235,8 @@ for (const command of ['ready', 'waiting'] as const) {
       await expect(draftOf(page)).toHaveText('Wave!');
     });
 
-    // Chromium ends a composition with a final input still marked as composing, which the editor does not publish (the
-    // last case of this file). So nothing of this one reaches the draft, and whatever closes that has to keep it so.
-    test('a composition refused during the command and finished after it leaves no trace', async ({
+    // Chromium marks the final input as composing and ends the composition after it, by which time the command is over.
+    test('a composition refused during the command is not taken when it ends after it', async ({
       page,
       consolePolice,
     }) => {
@@ -251,15 +250,14 @@ for (const command of ['ready', 'waiting'] as const) {
       await finishCommand(page);
       await session.send('Input.insertText', { text: 'か' });
       const shownAfterRelease = await draftOf(page).textContent();
-
-      // It is not part of the draft: the next key is typed into what was there before.
       await typeAtEnd(page, '!');
-      await expect(draftOf(page)).toHaveText('Wave!');
+      await expect(draftOf(page)).toContainText('!');
+      const typed = await draftOf(page).textContent();
 
       // A marked failure hides what fails after the body, so the console is judged here first.
       consolePolice.assertClean(test.info());
-      test.fail(true, 'a composition that outlasts the command stays on screen until the next key');
-      expect(shownAfterRelease).toBe('Wave');
+      test.fail(true, 'a composition refused during a command is published when it ends after the command');
+      expect({ shownAfterRelease, typed }).toEqual({ shownAfterRelease: 'Wave', typed: 'Wave!' });
     });
   });
 
@@ -419,18 +417,78 @@ test.describe('a History command asked for during a drag', () => {
   });
 });
 
-test('a finished composition is part of the text', async ({ page, consolePolice }) => {
-  await openText(page);
-  const session = await page.context().newCDPSession(page);
-  await session.send('Input.imeSetComposition', composing('ki'));
-  await session.send('Input.insertText', { text: 'き' });
-  await expect(draftOf(page)).toHaveText('Waveき');
+/** Commits the draft and opens its layer again: what the editor then shows is what was stored. */
+async function commitAndReopen(page: Page) {
+  const at = (await draftOf(page).boundingBox())!;
+  await button(page, 'Commit').click();
+  await expect(draftOf(page)).toBeHidden();
+  await expect(historyRows(page)).toHaveCount(2);
+  await page.mouse.click(at.x + 40, at.y + 40);
+  await expect(draftOf(page)).toBeVisible();
+}
 
-  // The next key is typed into what the draft holds.
-  await page.keyboard.type('?');
+/** Where the composition goes, as the keys that take the caret there from the end of 'Wave'. */
+const COMPOSITIONS = [
+  { where: 'at the end of the text', keys: [], stored: 'Waveき' },
+  { where: 'inside the text', keys: ['ArrowLeft', 'ArrowLeft'], stored: 'Waきve' },
+  { where: 'over the selected text', keys: ['ControlOrMeta+a'], stored: 'き' },
+] as const;
 
-  // A marked failure hides what fails after the body, so the console is judged here first.
-  consolePolice.assertClean(test.info());
-  test.fail(true, 'TextEditOverlay does not publish the text of a finished composition');
-  await expect(draftOf(page)).toHaveText('Waveき?', { timeout: 1000 });
+test.describe('with no command, a composition', () => {
+  for (const { where, keys, stored } of COMPOSITIONS) {
+    test(`finished ${where} is stored by Commit`, async ({ page }) => {
+      await openText(page);
+      for (const key of keys) await page.keyboard.press(key);
+      const session = await page.context().newCDPSession(page);
+      await session.send('Input.imeSetComposition', composing('ki'));
+      await session.send('Input.insertText', { text: 'き' });
+      await expect(draftOf(page)).toHaveText(stored);
+
+      await commitAndReopen(page);
+
+      await expect(draftOf(page)).toHaveText(stored);
+    });
+  }
+
+  test('finished is there for the next key', async ({ page }) => {
+    await openText(page);
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.imeSetComposition', composing('ki'));
+    await session.send('Input.insertText', { text: 'き' });
+
+    await page.keyboard.type('?');
+
+    await expect(draftOf(page)).toHaveText('Waveき?');
+  });
+
+  test('cancelled leaves the text as it was', async ({ page }) => {
+    await openText(page);
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.imeSetComposition', composing('ki'));
+    await expect(draftOf(page)).toHaveText('Waveki');
+
+    await session.send('Input.imeSetComposition', composing(''));
+
+    await expect(draftOf(page)).toHaveText('Wave');
+    await commitAndReopen(page);
+    await expect(draftOf(page)).toHaveText('Wave');
+  });
+
+  test('cancelled over the untouched placeholder leaves nothing to commit', async ({ page }) => {
+    await choose(page, 'text');
+    await placeText(page);
+    await draftOf(page).focus();
+    const session = await page.context().newCDPSession(page);
+    await session.send('Input.imeSetComposition', composing('ki'));
+    await expect(draftOf(page)).toContainText('ki');
+
+    await session.send('Input.imeSetComposition', composing(''));
+
+    // The composition replaced the selected placeholder, so the draft is left empty: there is no text to commit.
+    await expect(draftOf(page)).toHaveText('');
+    await expect(button(page, 'Commit')).toBeDisabled();
+    await button(page, 'Cancel').click();
+    await expect(draftOf(page)).toBeHidden();
+    await expect(historyRows(page)).toHaveCount(1);
+  });
 });
