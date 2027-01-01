@@ -11,7 +11,8 @@
  */
 import type { BitmapSource, Point, Pos, Size } from './general-types.ts';
 import type { ToolArgs } from './tool-types.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
+import { pageView } from './open-physical-scope.ts';
+import { retireScratch } from './retire-scratch.ts';
 
 /** `x`, `y`: where the raster it grew from, of `baseWidth` by `baseHeight`, lies inside the one of this size. */
 export type RasterFrame = Readonly<Pos & { baseWidth: number; baseHeight: number }>;
@@ -128,6 +129,8 @@ const COMPARE_TILE = 1024;
 
 /** Whether the step left another pixel anywhere in `area` of its input raster. Stops at the first tile that differs. */
 function changesWithin({ before, after }: ReplayedRasterStep, area: Pos): boolean {
+  // Memory the page is still owed, an earlier tile among it, stops the next comparison before it allocates (PEWORK-2187).
+  if (pageView().hasUnsettledMemory()) throw new RasterFrameMismatchError(true);
   const tile = new OffscreenCanvas(Math.min(area.width, COMPARE_TILE), Math.min(area.height, COMPARE_TILE));
   try {
     const context = tile.getContext('2d', { willReadFrequently: true });
@@ -151,7 +154,8 @@ function changesWithin({ before, after }: ReplayedRasterStep, area: Pos): boolea
     }
     return false;
   } finally {
-    releaseCanvas(tile);
+    // The answer stands. A reset that does not take stays owed to the page.
+    retireScratch(tile);
   }
 }
 

@@ -25,6 +25,8 @@ vi.mock('../history-append.ts', async (importOriginal) => {
 });
 // The Store takes the write and something after it throws: an observer, or the retirement of a replaced raster.
 const lateFailure = vi.hoisted(() => ({ armed: false }));
+// The request for a cache promotion, made after a write, throws once when armed.
+const promotion = vi.hoisted(() => ({ armed: false, failed: 0 }));
 vi.mock('../StoreContext.tsx', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
   const { useCallback } = await import('react');
@@ -41,7 +43,16 @@ vi.mock('../StoreContext.tsx', async (importOriginal) => {
         },
         [dispatch]
       );
-      return [state, failing] as const;
+      const promoting = {
+        ...state,
+        promoteLayerPresentation: (request: Parameters<typeof state.promoteLayerPresentation>[0]) => {
+          if (!promotion.armed) return state.promoteLayerPresentation(request);
+          promotion.armed = false;
+          promotion.failed += 1;
+          throw new Error('controlled promotion failure');
+        },
+      };
+      return [promoting, failing] as const;
     },
   };
 });
@@ -425,5 +436,53 @@ describe('one pending preview while Open owns the page', () => {
     } finally {
       unregister();
     }
+  });
+});
+
+describe('what one flush may drop', () => {
+  it('leaves a draft that arrived while it was judging another, and drops only what it judged', () => {
+    const { result } = setup();
+    const other: Layer = { ...layer, id: 'b', name: 'b', order: 1 };
+    act(() => result.current.dispatch({ type: 'BATCH_UPDATES', payload: { layers: { a: layer, b: other } } }));
+    act(() => result.current.layers.tempUpdateLayer({ id: 'b', toolArgs: brush }));
+    act(() =>
+      result.current.dispatch({
+        type: 'BATCH_UPDATES',
+        payload: { layers: { a: layer, b: { ...other, locked: true } } },
+      })
+    );
+    const records = result.current.store.previewLayers.current;
+    const stale = records.b!;
+    const replacement = { ...stale };
+    const newcomer = { ...records.a! };
+    vi.spyOn(console, 'error').mockImplementation((message) => {
+      if (String(message).includes('after its layer inputs or lock state changed')) {
+        records.b = replacement;
+        records.c = newcomer;
+      }
+    });
+    act(() => {
+      result.current.layers.commitDirtyTool();
+    });
+    expect(records.a).toBeUndefined();
+    expect(records.b).toBe(replacement);
+    expect(records.c).toBe(newcomer);
+  });
+
+  it('answers an accepted write, once, when the promotion request after it throws', () => {
+    const { result } = setup();
+    const before = result.current.store.getCurrentState();
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    promotion.failed = 0;
+    promotion.armed = true;
+    let committed: ReturnType<typeof result.current.layers.commitDirtyTool> = null;
+    act(() => {
+      committed = result.current.layers.commitDirtyTool();
+    });
+    expect(promotion.failed).toBe(1);
+    expect(committed).not.toBeNull();
+    expect(result.current.store.getCurrentState().history).toHaveLength(before.history.length + 1);
+    expect(result.current.store.previewLayers.current.a).toBeUndefined();
+    expect(reported).toHaveBeenCalledWith(expect.stringContaining('after the Store accepted'), expect.any(Error));
   });
 });
