@@ -191,6 +191,41 @@ describe('Healing Brush donor custody', () => {
     expect(expectSameAsOverACopy(pixels, size, stroke, 'an out-of-range tip')).toBe(0);
   });
 
+  // PEWORK-2206: a five-pixel tip has radius 2.5, so a centre further than that outside an edge paints nothing.
+  it.each<[string, Point[]]>([
+    [
+      'left of',
+      [
+        { x: -10, y: 20 },
+        { x: -8, y: 30 },
+      ],
+    ],
+    ['right of', [{ x: 110, y: 20 }]],
+    [
+      'above',
+      [
+        { x: 40, y: -9 },
+        { x: 52, y: -9 },
+      ],
+    ],
+    ['below', [{ x: 40, y: 52 }]],
+    ['just past a corner of', [{ x: -2.6, y: -2.6 }]],
+  ])('makes no donor copy for a stroke wholly %s the layer, in either offset form', (label, stroke) => {
+    for (const overrides of [{ samplingOffset: { x: 3, y: 1 } }, { source: { x: 40, y: 20 } }]) {
+      const healed = heal(pixels, size, args({ points: stroke, ...overrides }));
+
+      expect(firstDifferingByte(healed.pixels, pixels), label).toBe(-1);
+      expect(healed.donorBytes, label).toBe(0);
+    }
+  });
+
+  it('still copies the donor rectangle for a dab that only touches an edge', () => {
+    const stroke = args({ points: [{ x: -2.5, y: 20 }], samplingOffset: { x: 0, y: 0 } });
+
+    // The span is column 0, rows 18..22; the ring adds a column and a row on each open side.
+    expect(heal(pixels, size, stroke).donorBytes).toBe(2 * 7 * 4);
+  });
+
   it('keeps the whole private copy when the legacy offset is not a number', () => {
     const stroke = args({ points, source: { x: Number.NaN, y: 0 } });
 
