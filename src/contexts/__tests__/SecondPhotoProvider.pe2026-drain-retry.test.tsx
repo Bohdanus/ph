@@ -38,6 +38,33 @@ vi.mock('../display-backing.ts', async (importOriginal) => {
   };
 });
 
+/**
+ * A staged canvas that could not be freed: the page keeps its exact retirement, as the real surfaces do, and the add's waiter runs
+ * once that succeeds. The real surfaces run otherwise.
+ */
+const canvas = vi.hoisted(() => ({ stuck: false }));
+vi.mock('../../util/document-surfaces.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/document-surfaces.ts')>();
+  return {
+    ...actual,
+    prepareDocumentSurfaces: (...args: Parameters<typeof actual.prepareDocumentSurfaces>) => {
+      const staged = actual.prepareDocumentSurfaces(...args);
+      if (!canvas.stuck) return staged;
+      return {
+        ...staged,
+        whenSettled: (run: () => void, onUnfreed?: () => void) => {
+          pageView().retire({}, () => {
+            if (canvas.stuck) return false;
+            run();
+            return true;
+          });
+          onUnfreed?.();
+        },
+      };
+    },
+  };
+});
+
 /** The Brush's processor and its preview drawing: neither may run for a press the page refuses. */
 const brush = vi.hoisted(() => ({ previews: 0, layers: 0 }));
 vi.mock('../useCurrentTool.tsx', () => ({
@@ -76,13 +103,17 @@ const FIRST = { width: 4, height: 3 };
 const BUDGET = 1024 * 1024;
 /** The decoder scratch a 7x5 New is granted at this display ratio: its four display canvases. */
 const SCRATCH_BYTES = 7 * 5 * 4 * 4;
-const OWED = /memory for showing it is not counted yet/;
-const STILL_OWED = /It still could not be counted/;
-const UNCONFIRMED = /could not be confirmed freed/;
+const OWED = /memory used to show it is not settled yet/;
+const STILL_OWED = /It is still not settled\. If it keeps failing, reloading the page is the way out/;
+const UNCONFIRMED =
+  /could not be confirmed freed\. Saving and opening may be refused until you reload the page, and reloading can lose unsaved changes/;
 const documents = new Set<string>();
 let mounted: ReturnType<typeof useStore>[0] | undefined;
 let ledger: WorkspaceMemoryLedger;
-/** Every scratch this test's ledger granted: a case that ends with one still held has it failed before the ledger is let go. */
+/**
+ * Every decoder scratch this test's ledger granted: a case that ends with one still held has it failed before the ledger is let
+ * go. Any other reservation belongs to its owner, and one still open then is a real fault.
+ */
 let scratches: Array<{ state: string; fail: () => void }> = [];
 
 /** jsdom has no ImageBitmap, and the memory count reads one by its prototype: a plain object would be refused. */
@@ -268,6 +299,7 @@ async function addSecondPhoto() {
 function setUp() {
   charge.mode = 'charge';
   charge.asked = 0;
+  canvas.stuck = false;
   brush.previews = 0;
   brush.layers = 0;
   ledger = new WorkspaceMemoryLedger(BUDGET);
@@ -275,7 +307,7 @@ function setUp() {
   const tryReserve = ledger.tryReserve.bind(ledger);
   vi.spyOn(ledger, 'tryReserve').mockImplementation((...args) => {
     const result = tryReserve(...args);
-    if (result.ok) scratches.push(result.reservation);
+    if (result.ok && args[0] === 0 && args[1] === SCRATCH_BYTES) scratches.push(result.reservation);
     return result;
   });
   setExportMemoryPolicy({ ledger, canvasCopies: 1, encoderCopies: 0, qualified: true });
@@ -288,6 +320,7 @@ function tearDown() {
   cleanup();
   // A case that failed part-way must not leave its receipt on the page for the next one.
   charge.mode = 'charge';
+  canvas.stuck = false;
   pageView().retryUnsettledMemory();
   for (const id of documents) getAssetRegistry().disposeDocument(id);
   documents.clear();
@@ -406,6 +439,8 @@ describe('an accepted second photo whose screen cannot be charged yet', () => {
     expect(charge.asked).toBe(3);
     await act(async () => fireEvent.click(screen.getByRole('tab', { name: /a\.png/ })));
     await waitFor(() => expect(live().documentId).toBe('photo-a'));
+    // The switch's own admission returns its room after a paint: waited for, since it is not this file's to fail.
+    await waitFor(() => expect(charged().openReservations).toBe(0));
   });
 
   it('never tries a release again when it failed some other way, and offers no retry', async () => {
@@ -451,6 +486,54 @@ describe('an accepted second photo whose screen cannot be charged yet', () => {
     expect(charge.asked).toBe(2);
     expect(charged().openReservations).toBe(0);
   });
+
+  it.each(['refused', 'charged'] as const)(
+    'keeps the custody while a staged canvas is stuck, and then when the screen is %s',
+    async (screenCharge) => {
+      await renderEditor();
+      canvas.stuck = true;
+      charge.mode = screenCharge === 'refused' ? 'refuse' : 'charge';
+      await addSecondPhoto();
+      await waitFor(() => expect(notice()).toMatch(OWED));
+
+      // The scratch is not yet asked for back, so no screen charge has been asked for either.
+      expect(charge.asked).toBe(0);
+      expect(custody()).toBe('taken');
+      const accepted = live();
+      await stroke();
+      expect(createLayer()).toBe('refused');
+      expect(brush).toEqual({ previews: 0, layers: 0 });
+      expect(live()).toEqual(accepted);
+
+      await pressTryAgain();
+      expect(charge.asked).toBe(0);
+      expect(notice()).toMatch(STILL_OWED);
+      expect(custody()).toBe('taken');
+
+      canvas.stuck = false;
+      await pressTryAgain();
+      expect(charge.asked).toBe(1);
+
+      if (screenCharge === 'refused') {
+        expect(notice()).toMatch(OWED);
+        expect(custody()).toBe('taken');
+        await stroke();
+        expect(brush).toEqual({ previews: 0, layers: 0 });
+        charge.mode = 'charge';
+        await pressTryAgain();
+        expect(charge.asked).toBe(2);
+      }
+
+      expect(tryAgain()).toBeNull();
+      expect(notice()).not.toMatch(OWED);
+      expect(notice()).not.toMatch(STILL_OWED);
+      expect(custody()).toBe('free');
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      expect(charged().openReservations).toBe(0);
+      await stroke();
+      expect(brush.layers).toBeGreaterThan(0);
+    }
+  );
 
   // Last: the receipt it leaves unsettled stays on the page for the rest of this file.
   it('stops for good when a later retry fails some other way', async () => {
