@@ -232,6 +232,56 @@ describe.each([
     expect(host().textContent).toBe('Hello');
   });
 
+  it.each([
+    ['its beforeinput', true, false],
+    ['its input', false, true],
+    ['both', true, true],
+  ] as const)(
+    'discards, whole, a composition whose update was refused at %s and that finishes after the command, and takes the next one',
+    (_where, asked, told) => {
+      mount();
+      const before = { accepted: accepted(), shown: shown() };
+      fireEvent.compositionStart(host());
+      const end = enter(phase);
+
+      // The candidate the command refused, in the element as the browser left it. Browsers differ in which of the two events they send.
+      if (asked) beforeInput({ cancelable: false, inputType: 'insertCompositionText', data: 'ka' });
+      host().textContent = 'Helloka';
+      if (told) fireEvent.input(host(), { inputType: 'insertCompositionText', isComposing: true });
+      end();
+      // Chrome finishes it with the page free: the last input still composing, then the end.
+      host().textContent = 'Helloか';
+      fireEvent.input(host(), { inputType: 'insertCompositionText', isComposing: true });
+      fireEvent.compositionEnd(host());
+
+      expect(host().textContent, 'the refused candidate came back').toBe('Hello');
+      expect(accepted()).toBe(before.accepted);
+      expect(shown()).toBe(before.shown);
+      expect(calculateNewRect).not.toHaveBeenCalled();
+
+      // Nothing of the refusal is carried into the next composition, whether or not the browser announces its start.
+      host().textContent = 'Helloき';
+      fireEvent.input(host(), { inputType: 'insertCompositionText', isComposing: true });
+      fireEvent.compositionEnd(host());
+      expect((accepted() as { text?: string } | undefined)?.text).toBe('Helloき');
+    }
+  );
+
+  it('starts a composition clean when the refused one never ended', () => {
+    mount();
+    fireEvent.compositionStart(host());
+    const end = enter(phase);
+    beforeInput({ cancelable: false, inputType: 'insertCompositionText', data: 'ka' });
+    end();
+
+    fireEvent.compositionStart(host());
+    host().textContent = 'Helloき';
+    fireEvent.input(host(), { inputType: 'insertCompositionText', isComposing: true });
+    fireEvent.compositionEnd(host());
+
+    expect((accepted() as { text?: string } | undefined)?.text).toBe('Helloき');
+  });
+
   it('takes no paste', () => {
     mount();
     const before = accepted();
