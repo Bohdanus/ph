@@ -19,7 +19,7 @@ import type { DurableDocument } from '../../contexts/history-model.ts';
 import type { Layer, LayersRecord } from '../../contexts/layer-types.ts';
 import type { Selection, SelectionClipboard } from '../../contexts/general-types.ts';
 import type { NewDocumentBlankParams } from '../../contexts/tool-types.ts';
-import type { PsdDocument } from '../../contexts/psd-utils.ts';
+import { loadPsd, type PsdDocument } from '../../contexts/psd-utils.ts';
 
 /**
  * "Creating or opening a document kills the outgoing document's history and layers."
@@ -437,6 +437,24 @@ function createPsdDocument(warnings: string[] = []): PsdDocument {
     warnings,
     layers: { 'psd-raster': raster, 'psd-vector': vector },
   };
+}
+
+/** The same PSD with an ICC profile resource (1039), which the codec cannot write. */
+function withProfileResource(buffer: ArrayBuffer): ArrayBuffer {
+  const bytes = Array.from(new Uint8Array(buffer));
+  const view = new DataView(buffer);
+  const lengthAt = 26 + 4 + view.getUint32(26);
+  const resource = [0x38, 0x42, 0x49, 0x4d, 0x04, 0x0f, 0, 0, 0, 0, 0, 2, 1, 1];
+  const length = view.getUint32(lengthAt) + resource.length;
+  return new Uint8Array([
+    ...bytes.slice(0, lengthAt),
+    (length >>> 24) & 255,
+    (length >>> 16) & 255,
+    (length >>> 8) & 255,
+    length & 255,
+    ...resource,
+    ...bytes.slice(lengthAt + 4),
+  ]).buffer;
 }
 
 beforeEach(() => {
@@ -1232,6 +1250,50 @@ describe('opening an image kills the outgoing document history and layers', () =
     });
 
     expect(confirmSpy).toHaveBeenCalledOnce();
+    expectOutgoingDocumentIntact(result, intact);
+  });
+
+  it('asks before replacing a dirty document with a real PSD that carries a colour profile', async () => {
+    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false);
+    const getContext = vi.mocked(HTMLCanvasElement.prototype.getContext);
+    const original = getContext.getMockImplementation();
+    const { writePsd } = await import('ag-psd');
+    const written = writePsd(
+      {
+        width: 1,
+        height: 1,
+        children: [{ name: 'L', imageData: { width: 1, height: 1, data: new Uint8ClampedArray([200, 10, 10, 255]) } }],
+      },
+      { noBackground: true }
+    );
+    let stored = new Uint8ClampedArray(4);
+    getContext.mockImplementation(
+      () =>
+        ({
+          createImageData: () => ({ width: 1, height: 1, data: new Uint8ClampedArray(4) }),
+          putImageData: (image: ImageData) => {
+            stored = new Uint8ClampedArray(image.data);
+          },
+          getImageData: () => ({ data: stored }),
+        }) as unknown as CanvasRenderingContext2D
+    );
+    const document = await loadPsd(withProfileResource(written)).finally(() => {
+      getContext.mockImplementation(original!);
+    });
+    // The channel values are the file's own: the profile is dropped, not applied.
+    expect(Array.from(stored)).toEqual([200, 10, 10, 255]);
+
+    const result = setup();
+    await seedOutgoingDocument(result);
+    const intact = { history: [...result.current.store.history], layers: { ...result.current.store.layers } };
+
+    await act(async () => {
+      await result.current.app.setImageFromUpload({ fileName: 'tagged.psd', document });
+    });
+
+    expect(confirmSpy).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining('Embedded PSD color profile is not preserved')
+    );
     expectOutgoingDocumentIntact(result, intact);
   });
 
