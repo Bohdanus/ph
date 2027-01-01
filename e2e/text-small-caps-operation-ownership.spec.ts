@@ -23,7 +23,7 @@ type Route = 'draw-only' | 'republish';
 type Command = 'ready' | 'waiting' | 'draining';
 
 type Probe = {
-  held: { route: Route; run: () => void }[];
+  held: { id: number; route: Route; run: () => void }[];
   renders: number;
   paints: number;
   surfaces: number;
@@ -77,7 +77,10 @@ const arm = (page: Page) =>
     const probe: Probe = { held: [], renders: 0, paints: 0, surfaces: 0, tagging: true };
     (window as unknown as ProbeWindow).__pe2095 = probe;
 
+    // A held timer has an id of its own and can be cancelled, as a browser's would be.
     const later = window.setTimeout.bind(window);
+    const cancel = window.clearTimeout.bind(window);
+    let lastHeld = 0;
     window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
       const source = typeof handler === 'function' ? String(handler) : '';
       const route = source.includes('smallCapsDraftRetry')
@@ -86,9 +89,14 @@ const arm = (page: Page) =>
           ? 'draw-only'
           : null;
       if (!route) return later(handler, delay, ...rest);
-      probe.held.push({ route, run: handler as () => void });
-      return 0;
+      probe.held.push({ id: --lastHeld, route, run: handler as () => void });
+      return lastHeld;
     }) as typeof window.setTimeout;
+    window.clearTimeout = ((id?: number) => {
+      const at = probe.held.findIndex((entry) => entry.id === id);
+      if (at < 0) cancel(id);
+      else probe.held.splice(at, 1);
+    }) as typeof window.clearTimeout;
 
     let faulted = false;
     // The failed paint is reported twice, by the renderer and by the publisher, and the publisher's report says nothing of
@@ -96,7 +104,9 @@ const arm = (page: Page) =>
     // accepts; a console error at any other time, or with other words, still fails the test.
     const report = console.error.bind(console);
     console.error = (...args: unknown[]) => {
-      if (faulted && probe.tagging && args[0] === 'Unable to publish runtime layer presentation') {
+      const cause = args[1] as { message?: string } | undefined;
+      const ofTheFault = cause === undefined || cause.message === fault;
+      if (faulted && probe.tagging && ofTheFault && args[0] === 'Unable to publish runtime layer presentation') {
         report(`${args[0]} [${fault}]`);
         return;
       }
@@ -235,14 +245,14 @@ for (const route of ['draw-only', 'republish'] as const) {
       expect((await canvasState(page)).ink, 'the new letter is on the canvas').toBeGreaterThan(before.ink);
     });
 
-    test('left over after Commit brings nothing back', async ({ page }) => {
+    test('is cancelled, or does nothing, once Commit has consumed the draft', async ({ page }) => {
       await openDraft(page, route);
       await typeIntoTheFault(page, route);
       await commit(page);
       const before = await canvasState(page);
       const rows = await historyRows(page).count();
 
-      expect((await runHeld(page)).ran).toEqual([route]);
+      await runHeld(page);
 
       expect(await canvasState(page)).toEqual(before);
       await expect(historyRows(page)).toHaveCount(rows);
@@ -250,7 +260,7 @@ for (const route of ['draw-only', 'republish'] as const) {
     });
 
     for (const command of ['ready', 'waiting', 'draining'] as const) {
-      test(`does nothing while a ${command} command holds the page`, async ({ page, browser }) => {
+      test(`does nothing while a ${command} command holds the page`, async ({ page, browser, consolePolice }) => {
         await openDraft(page, route);
         const rows = await historyRows(page).count();
         await typeIntoTheFault(page, route);
@@ -262,21 +272,26 @@ for (const route of ['draw-only', 'republish'] as const) {
         const work = await runHeld(page);
         const during = await canvasState(page);
 
-        expect(work.ran).toEqual([route]);
         await expect(historyRows(page)).toHaveCount(rows);
         expect(await draftOf(page).textContent()).toBe(text);
         expect(await draftOf(page).boundingBox()).toEqual(frame);
 
-        // After the command: typing and Commit work as if nothing had happened, one History entry, the same pixels.
+        // After the command the retry is put off, not dropped: with no further input the new letter still appears. Then
+        // typing and Commit work as if nothing had happened: one History entry, the same pixels.
         await finishCommand(page);
+        await runHeld(page);
+        await expect.poll(async () => (await canvasState(page)).ink).toBeGreaterThan(before.ink);
         await draftOf(page).focus();
         await page.keyboard.type('!');
         await commit(page);
         await expect(historyRows(page)).toHaveCount(rows + 1);
         expect(await canvasState(page)).toEqual(await undisturbedCommit(browser, route, 's!'));
 
+        // A marked failure hides what fails after the body, so the console is judged here first.
+        consolePolice.assertClean(test.info());
         test.fail(true, 'PEWORK-2095: the retry still renders and paints under the command');
-        expect({ ...work, during }).toEqual({ ran: [route], renders: 0, paints: 0, surfaces: 0, during: before });
+        const { renders, paints, surfaces } = work;
+        expect({ renders, paints, surfaces, during }).toEqual({ renders: 0, paints: 0, surfaces: 0, during: before });
       });
     }
   });
