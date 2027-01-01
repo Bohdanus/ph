@@ -84,6 +84,16 @@ export function refuseWhilePageOperationHeld(scope: PageView = pageView()): bool
 }
 
 /**
+ * The same question of the foreground lanes, asked by a route that goes on to act on what it wrote: refused, and said, exactly
+ * while the Store would refuse an `owner` action.
+ */
+export function refuseWhileForegroundHeld(scope: PageView = pageView()): boolean {
+  if (scope.admitsWrites()) return false;
+  scope.announceRefusal();
+  return true;
+}
+
+/**
  * Keeps the page's producers out while heavy work of the Store owns memory the page cannot see yet (a durable composition's pending
  * bitmap): until the returned release is called, every producer the lanes admit asks and is refused, as for memory an earlier
  * command left unconfirmed. Releasing twice, or after the page was reset, is harmless.

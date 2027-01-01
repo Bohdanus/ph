@@ -10,6 +10,7 @@ import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { useApp } from '../../hooks/useApp.ts';
 import { canConvertBackgroundLayer } from '../../hooks/raster-command-refusal.ts';
 import { beginLayerWork } from '../../hooks/layer-work.ts';
+import { refuseWhileForegroundHeld } from '../../contexts/foreground-authority.ts';
 import { refuseWhileOperationHeld } from '../../hooks/document-gesture.ts';
 import { lockDragCursor, unlockDragCursor } from '../../hooks/dragCursorLock.ts';
 import { TrashIcon } from '../Icons/TrashIcon.tsx';
@@ -487,8 +488,9 @@ export default function LayersTab() {
     let layersAfterCommit = layers;
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id) return;
-      // An accepted edit still running refuses the choice before the draft is committed or the editor retargeted (PEWORK-1633).
-      if (refuseWhileOperationHeld()) return;
+      // An accepted edit still running, or a file being opened, refuses the choice before the draft is committed or the editor
+      // retargeted (PEWORK-1633, PEWORK-1656).
+      if (refuseWhileOperationHeld() || refuseWhileForegroundHeld()) return;
       const committedLayers = commitDirtyTool();
       if (committedLayers === null) return;
       layersAfterCommit = committedLayers;
@@ -521,7 +523,7 @@ export default function LayersTab() {
         requestTextEditFocus({ kind: 'select-all', layerId: target.layerId });
         return;
       }
-      if (refuseWhileOperationHeld()) return;
+      if (refuseWhileOperationHeld() || refuseWhileForegroundHeld()) return;
       const committedLayers = commitDirtyTool();
       if (committedLayers === null) return;
       target = textLayerEditTarget(committedLayers[id], documentFrame ?? documentFrameFromSize(totalSize));
