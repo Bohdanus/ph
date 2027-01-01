@@ -42,6 +42,25 @@ function wholePixelRectangle(points: SelectionPointPaths): Point[] | null {
 }
 
 /**
+ * The coverage of one rectangle on whole pixels, computed only where it can reach: `null` when it reaches no pixel, and
+ * `undefined` for every other selection, and for one reaching more than the selection pixel limit, so that the caller
+ * keeps its own whole-raster mask.
+ */
+export function rectangleSelectionRegion(
+  { points, rasterMask, featherRadius = 0, antiAlias = true }: CoverageSelection,
+  size: Size
+): RegionalSelectionMask | null | undefined {
+  if (rasterMask || !(featherRadius >= 0 && featherRadius < UNBOUNDED_FEATHER)) return undefined;
+  const corners = wholePixelRectangle(points);
+  if (!corners) return undefined;
+  const whole = { width: Math.floor(size.width), height: Math.floor(size.height) };
+  const reach = getMaskedCopyBounds(corners, featherRadius, whole);
+  if (!reach) return null;
+  if (reach.width * reach.height > MAX_RASTER_SELECTION_PIXELS) return undefined;
+  return createSelectionRegionMask({ points: [corners], featherRadius, antiAlias }, whole);
+}
+
+/**
  * The selection's coverage of a `size` raster, `null` when it reaches no pixel of it. A packed selection, or one
  * rectangle on whole pixels, is computed only where it can reach, if that is within the selection pixel limit, however
  * large the raster; anything else keeps the whole-raster mask. Both give the same alpha at every pixel.
@@ -66,14 +85,8 @@ export function regionalSelectionMask(selection: CoverageSelection, size: Size):
       return createSelectionRegionMask({ points: [], rasterMask, featherRadius, antiAlias }, whole);
     }
   }
-  const corners = !rasterMask && boundedFeather ? wholePixelRectangle(selection.points) : null;
-  if (corners) {
-    const reach = getMaskedCopyBounds(corners, featherRadius, whole);
-    if (!reach) return null;
-    if (reach.width * reach.height <= MAX_RASTER_SELECTION_PIXELS) {
-      return createSelectionRegionMask({ points: [corners], featherRadius, antiAlias }, whole);
-    }
-  }
+  const rectangle = rectangleSelectionRegion(selection, size);
+  if (rectangle !== undefined) return rectangle;
   return {
     alpha: createSelectionAlphaMask(selection, size, selection),
     bounds: { x: 0, y: 0, ...whole },

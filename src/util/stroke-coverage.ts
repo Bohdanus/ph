@@ -1,6 +1,7 @@
 import { brushDabCenters, tipAlphaAt, type BrushTipSettings } from './brush-engine.ts';
 import { forEachPixelInRect } from './pixels.ts';
 import type { Point, Pos, Size } from '../contexts/general-types.ts';
+import { rectangleSelectionRegion } from './selection-coverage.ts';
 import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from './selection-mask.ts';
 import {
   createSelectionAlphaMask,
@@ -165,23 +166,32 @@ const regionWithinLimit = (
 
 /**
  * The selection's coverage over no more of the raster than it can reach, where that is known to equal the whole-raster
- * mask: a readable packed selection, whose pixels and feather halo have computable bounds. Anything else, and one that
- * reaches more than the selection pixel limit (which the regional mask refuses), is answered over the whole raster.
+ * mask: a readable packed selection, whose pixels and feather halo have computable bounds, or one rectangle on whole
+ * pixels. Anything else, and one that reaches more than the selection pixel limit (which the regional mask refuses), is
+ * answered over the whole raster.
  */
 const selectionWindow = (size: Size, selection: SelectionProcessorSnapshot): SelectionWindow => {
   const { rasterMask, featherRadius } = selection;
+  const nothing = { alpha: new Uint8Array(0), bounds: { x: 0, y: 0, width: 0, height: 0 } };
   if (
     rasterMask &&
     [rasterMask.x, rasterMask.y, featherRadius].every(Number.isFinite) &&
     readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data }) &&
     regionWithinLimit(selection, rasterMask, size)
   ) {
-    return (
-      createSelectionRegionMask(selection, size) ?? {
-        alpha: new Uint8Array(0),
-        bounds: { x: 0, y: 0, width: 0, height: 0 },
-      }
-    );
+    return createSelectionRegionMask(selection, size) ?? nothing;
+  }
+
+  // The ordinary marquee (PEWORK-2116), taken only from a complete snapshot over a raster of whole pixels.
+  if (
+    Array.isArray(selection.points) &&
+    typeof selection.antiAlias === 'boolean' &&
+    Number.isFinite(featherRadius) &&
+    Number.isInteger(size.width) &&
+    Number.isInteger(size.height)
+  ) {
+    const rectangle = rectangleSelectionRegion(selection, size);
+    if (rectangle !== undefined) return rectangle ?? nothing;
   }
 
   return { alpha: createSelectionAlphaMask(selection, size, selection), bounds: { x: 0, y: 0, ...size } };
