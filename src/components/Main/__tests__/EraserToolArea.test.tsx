@@ -306,6 +306,43 @@ describe('EraserToolArea', () => {
     });
   });
 
+  it.each(['brush', 'pencil'] as const)('does not claim or write an explicit zero-opacity %s press', (mode) => {
+    toolState.toolArgs = {
+      toolName: 'eraser',
+      mode,
+      alpha: 0,
+      color: '#000000',
+      lineWidth: 10,
+      points: [],
+    };
+    const { toolArea } = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 7, clientX: 20, clientY: 20 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 7, clientX: 80, clientY: 60 });
+
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(tempUpdateLayerMock).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(readDocumentGesture()).toBeNull();
+  });
+
+  it('keeps the zero-opacity Block eraser functional', () => {
+    toolState.toolArgs = {
+      toolName: 'eraser',
+      mode: 'block',
+      alpha: 0,
+      color: '#000000',
+      lineWidth: 10,
+      points: [],
+    };
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20], [80, 60]);
+
+    expect(tempUpdateLayerMock).toHaveBeenCalled();
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+  });
+
   it('ignores a stroke that starts with a non-primary mouse button', () => {
     const { toolArea } = renderArea();
 

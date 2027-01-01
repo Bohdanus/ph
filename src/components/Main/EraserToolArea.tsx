@@ -152,6 +152,12 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (args.toolName !== 'eraser') return;
+    // Brush/Pencil with an explicit zero opacity are a semantic no-op. Check before the
+    // pointer validator and document claim so a refused press cannot capture a pointer,
+    // read backing pixels, create a preview, or consume the previous Shift-click anchor.
+    // Block deliberately does not use this gate: its alpha is ignored and zero must still
+    // erase/paint the Background.
+    if (args.mode !== 'block' && args.alpha === 0) return;
     if (!isPointerDownValid(event)) return;
 
     // The stroke commits from `handlePointerUp` through `updateLayerByTool`, so the
@@ -314,6 +320,14 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     }
     cancelActiveGesture();
   }, [activeLayerId, gestureDocument, cancelActiveGesture]);
+
+  // If a live Brush/Pencil gesture becomes explicitly zero-opacity, abort only this
+  // component's own claim and preview. Block ignores alpha and remains live.
+  useLayoutEffect(() => {
+    if (args.toolName === 'eraser' && args.mode !== 'block' && args.alpha === 0) {
+      cancelActiveGesture();
+    }
+  }, [args.toolName, args.mode, args.alpha, cancelActiveGesture]);
 
   // A Shift-click line starts at a press in this document; another document's point means nothing in it.
   // Declared after the cancel above, which puts the old anchor back.
