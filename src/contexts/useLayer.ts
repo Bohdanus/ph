@@ -1177,10 +1177,10 @@ export const useLayers = () => {
     const currentLayers = current.layers;
     const { newLayer, source } = buildLayerFromTool(sourceArgs, dpr, currentLayers);
 
-    // Until the Store accepts the layer its raster is this call's own, whether the write was refused or threw. Once accepted the
-    // History owns it, and a fault that comes after (PEWORK-1879) must leave it live.
+    // A refused write may give back its private raster, but a creator can already have shared it through a cache. Once accepted
+    // the History owns it, and a fault that comes after (PEWORK-1879) must leave it live.
     const retirePrivateRaster = () => {
-      if (newLayer.tmpCanvas && 'width' in newLayer.tmpCanvas) retireCanvas(newLayer.tmpCanvas);
+      if (newLayer.tmpCanvas && 'width' in newLayer.tmpCanvas) releaseCanvas(newLayer.tmpCanvas);
     };
     let accepted: boolean;
     try {
@@ -1289,11 +1289,11 @@ export const useLayers = () => {
       actionName: REPLACE_LAYER_SOURCE_ACTION,
       args: { source: nextLayer.source },
     } as const;
-    // The replacement's raster is private until the Store accepts it: given back when the write is refused, and when anything that
-    // builds or permits the write throws before the dispatch.
+    // A refused replacement gives back only private backing. A creator's cached backing may already be shared with another layer;
+    // it must stay live even if the write is refused or throws before acceptance.
     const refuse = () => {
       if (nextLayer.tmpCanvas && nextLayer.tmpCanvas !== layer.tmpCanvas && 'width' in nextLayer.tmpCanvas)
-        retireCanvas(nextLayer.tmpCanvas);
+        releaseCanvas(nextLayer.tmpCanvas);
       return null;
     };
     let planned: ReturnType<typeof planHistoryAppend> | undefined;
