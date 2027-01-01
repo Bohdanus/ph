@@ -1,5 +1,11 @@
 # Publication guard (PEWORK-268/410, PEDEC-23/30/43)
 
+This guide covers how `main` is published. Whether a change first lands locally or goes through a
+pull request with hosted checks is [chosen by test effort and
+risk](ORCHESTRATION.md#choosing-the-delivery-route); both routes publish through the process here.
+For a PR, record its number, head, base and tree, the hosted run and its job results, and the
+published commit.
+
 PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main` through the existing protected process. Other sessions may prepare/review and hand off; no other session merges or pushes either main. Every publication still follows the guard below.
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
@@ -143,8 +149,8 @@ npx tsc -b && node scripts/publish-main.mjs --sha "$(git rev-parse HEAD)"
 ```
 
 The commit gate runs no unit test, the publication gate runs only the meta and smoke tests, and hosted CI runs the full
-suite after publication. Run the tests for what you changed, and these two, which have failed a gate after otherwise
-green commits:
+suite: on the pull request for the PR route, on `main` after publication for a small local landing. Run only the tests
+for what you changed, and these two, which have failed a gate after otherwise green commits:
 
 - `npm run docs:tools` when a tool description or note changed (`docs/TOOLS.md` is generated and compared byte for byte);
 - `npx vitest --run scripts/__tests__/test-write-boundaries.test.mjs` when a script test was added or gained subprocess/filesystem

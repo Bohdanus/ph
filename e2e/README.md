@@ -124,6 +124,9 @@ authorised. `AGENTS.md` states the rule for coding agents.
 
 ## Running the e2e suite
 
+On a coding machine, name the specs that cover your change (`npm run test:e2e -- <specs>`).
+The whole suite runs in hosted CI.
+
 ```bash
 npm run test:e2e
 ```

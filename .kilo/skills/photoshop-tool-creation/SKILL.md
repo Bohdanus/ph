@@ -2624,7 +2624,7 @@ new home for the lost property, you deleted a pin.
 
 ### Sequencing
 
-One step at a time, verifying each before the next; the full suite comes at step 9.
+One step at a time, verifying each before the next; the full suite runs in hosted PR CI at step 9.
 
 | Step | Action                                                                                | Scoped run                                                                                      |
 | ---- | ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -3064,7 +3064,7 @@ npm run test -- src/tools/__tests__/tool-processors.test.ts \
                  src/components/Main/__tests__/Main.toolAreas.test.tsx \
                  src/components/ToolbarHorizontal/__tests__/ToolbarHorizontal.test.tsx
 npm run tsc          # the only trustworthy typecheck: `tsc -b` also covers the test files
-npm run test         # the full suite
+# no local full suite: the pull request's hosted CI runs it
 npm run lint:check
 ```
 
@@ -3668,7 +3668,7 @@ STEP 3 — <the one that is not a straight swap; say explicitly: "If the actual 
 from this description, TRUST THE CODE and report the discrepancy in your final message.">
 
 VERIFY (all must pass, report exact output): `npx vitest run <the two files>`;
-`npm run test` (full suite — report the final summary line); `npm run tsc ; npm run lint:check`.
+the test files related to the change (report the final summary line); `npm run tsc ; npm run lint:check`. The full suite runs in hosted PR CI.
 
 Final message must contain: the exact assertions you changed per test, the full-suite summary line,
 tsc and lint results, and any place where real behaviour surprised you.
@@ -4573,7 +4573,7 @@ merge --ff-only main`.
     Verified: `e2e/OPEN_PROBLEMS.md` records the current pass/skip counts as a dated,
     machine-specific observation; `AGENTS.md` and `docs/TESTING.md` point to that record
     without restating its totals. The old pass/skip claim is gone. Any suite change can
-    invalidate the observation. Defence: rerun the full suite before updating
+    invalidate the observation. Defence: take a current hosted full-suite result before updating
     the source record, in the same commit that changes the tests.
 
 ### Process

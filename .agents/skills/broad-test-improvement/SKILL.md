@@ -33,7 +33,7 @@ These files are **never** modified by this skill, under any circumstances:
 - **Atomic fixes**: One file per subagent, verified independently before batch commit
 - **Escape hatches**: Stop on any regression (lint/typecheck/test failure on previously passing code) — **after you have established it is not a wrong expectation.** Follow `MODELS.md` for finite budgets and quota-aware routing; use a verified free route when eligible, and never silently fall back to paid inference. Do not weaken a valid assertion because a selector or setup is difficult. Before handing off an unresolved question, read the source under test, check `e2e/OPEN_PROBLEMS.md`, recover the intended contract from relevant chat history and handoffs, and rerun the failing assertion with the actual value printed. If evidence or available capacity is still insufficient, write an evidence-based handoff that names the remaining check or decision.
 - **No source changes**: Report any necessary accessibility hook as a separate proposal for coordinator review
-- **Deterministic verification**: Run affected file's tests + full suite after each batch
+- **Deterministic verification**: Run the affected files' tests after each batch; the full suite runs in hosted PR CI
 - **Preserve good tests**: Never rewrite or "simplify" tests that already work and are well-structured
 
 ---
@@ -718,7 +718,7 @@ If ANY regression detected:
 
 **After the coordinator applies an accepted proposal:**
 
-5. **Coordinator verification** — The coordinator runs the file's tests, lint, and relevant full suite after applying an accepted proposal
+5. **Coordinator verification** — The coordinator runs the file's tests, the related test files and lint after applying an accepted proposal
 6. **Return structured result** — `{file, action, proposedChanges, verification: "not-run", gtdScore}`
 
 ### 🚨 Red Flags — If You See These, STOP and Report
@@ -855,9 +855,9 @@ Execute the broad-test-improvement skill:
 3. Reconcile disagreements and verify each candidate against source/config before triage
 4. Aggregate confirmed findings; preserve false positives and `not-in-baseline` status
 5. Launch Phase 3 subagents for confirmed critical findings (max 5 parallel)
-6. Verify Phase 3 results and run the relevant full suite
+6. Verify Phase 3 results with the related test files
 7. Launch Phase 4 subagents for confirmed high findings (max 5 parallel)
-8. Verify Phase 4 results and run the relevant full suite
+8. Verify Phase 4 results with the related test files, then open a PR so hosted CI runs the full suite
 9. Launch Phase 5 subagents for verified coverage gaps (max 5 parallel)
 10. Verify all in-scope runners + lint + typecheck, then generate the final report
 ```
