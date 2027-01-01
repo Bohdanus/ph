@@ -1,11 +1,13 @@
 import {
   createSelectionAlphaMask,
   createSelectionRegionMask,
+  getMaskedCopyBounds,
   rasterSelectionRegionBounds,
+  selectionPointPathsToContours,
   type SelectionProcessorSnapshot,
 } from './selection.ts';
 import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from './selection-mask.ts';
-import type { Pos, SelectionPointPaths, Size } from '../contexts/general-types.ts';
+import type { Point, Pos, SelectionPointPaths, Size } from '../contexts/general-types.ts';
 
 /** A processor's selection snapshot, whose outline may be one contour or several. */
 export type CoverageSelection = Omit<SelectionProcessorSnapshot, 'points'> & { points: SelectionPointPaths };
@@ -16,22 +18,45 @@ export type RegionalSelectionMask = { alpha: Uint8Array; bounds: Pos };
 /** From here the distance transform reads a feather as unbounded, and a region no longer holds all the whole raster would. */
 const UNBOUNDED_FEATHER = 1_000_000;
 
+/** Up to here a coordinate, and its offset into a region, is exact in the canvas rasterizer's single precision. */
+const MAX_EXACT_COORDINATE = 2 ** 23;
+
+const isWholeCoordinate = (value: number) => Number.isInteger(value) && Math.abs(value) <= MAX_EXACT_COORDINATE;
+
 /**
- * The selection's coverage of a `size` raster, `null` when it reaches no pixel of it. A packed selection is computed
- * only where it can reach, if that is within the selection pixel limit, however large the raster; anything else keeps
- * the whole-raster mask. Both give the same alpha at every pixel.
+ * The outline's four corners, if it is one rectangle on whole pixels with its sides along the axes, wound either way
+ * from any corner; `null` for every other outline. Such a rectangle has no partial pixel, so where it is rasterized
+ * does not change its coverage.
+ */
+function wholePixelRectangle(points: SelectionPointPaths): Point[] | null {
+  const contours = selectionPointPathsToContours(points);
+  const corners = contours[0];
+  if (contours.length !== 1 || corners?.length !== 4) return null;
+  if (!corners.every(({ x, y }) => isWholeCoordinate(x) && isWholeCoordinate(y))) return null;
+
+  const [a, b, c, d] = corners as [Point, Point, Point, Point];
+  const acrossFirst = a.y === b.y && b.x === c.x && c.y === d.y && d.x === a.x;
+  const downFirst = a.x === b.x && b.y === c.y && c.x === d.x && d.y === a.y;
+  // Opposite corners differ both ways, or the outline encloses nothing.
+  return (acrossFirst || downFirst) && a.x !== c.x && a.y !== c.y ? corners : null;
+}
+
+/**
+ * The selection's coverage of a `size` raster, `null` when it reaches no pixel of it. A packed selection, or one
+ * rectangle on whole pixels, is computed only where it can reach, if that is within the selection pixel limit, however
+ * large the raster; anything else keeps the whole-raster mask. Both give the same alpha at every pixel.
  */
 export function regionalSelectionMask(selection: CoverageSelection, size: Size): RegionalSelectionMask | null {
   const { rasterMask, featherRadius = 0, antiAlias = true } = selection;
   // Whole pixels, as the whole-raster mask counts them: a fractional size would index the alpha between pixels.
   const whole = { width: Math.floor(size.width), height: Math.floor(size.height) };
+  const boundedFeather = featherRadius >= 0 && featherRadius < UNBOUNDED_FEATHER;
   if (
     rasterMask &&
     // A mask placed nowhere (a position that is not a number) reaches nothing on the whole raster and has no region.
     Number.isFinite(rasterMask.x) &&
     Number.isFinite(rasterMask.y) &&
-    featherRadius >= 0 &&
-    featherRadius < UNBOUNDED_FEATHER &&
+    boundedFeather &&
     readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
   ) {
     // Sized before anything is allocated: the limit counts the pixels the selection reaches, not those of the raster.
@@ -39,6 +64,14 @@ export function regionalSelectionMask(selection: CoverageSelection, size: Size):
     if (!reach) return null;
     if (reach.width * reach.height <= MAX_RASTER_SELECTION_PIXELS) {
       return createSelectionRegionMask({ points: [], rasterMask, featherRadius, antiAlias }, whole);
+    }
+  }
+  const corners = !rasterMask && boundedFeather ? wholePixelRectangle(selection.points) : null;
+  if (corners) {
+    const reach = getMaskedCopyBounds(corners, featherRadius, whole);
+    if (!reach) return null;
+    if (reach.width * reach.height <= MAX_RASTER_SELECTION_PIXELS) {
+      return createSelectionRegionMask({ points: [corners], featherRadius, antiAlias }, whole);
     }
   }
   return {

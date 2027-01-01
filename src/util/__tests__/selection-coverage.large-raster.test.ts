@@ -114,6 +114,32 @@ describe('the pixel limit counts what the selection reaches', () => {
   });
 });
 
+describe('a rectangle on whole pixels at the pixel limit (PEWORK-2110)', () => {
+  const rectangle = (width: number, height: number) => ({
+    points: [
+      { x: 1, y: 1 },
+      { x: 1 + width, y: 1 },
+      { x: 1 + width, y: 1 + height },
+      { x: 1, y: 1 + height },
+    ],
+    featherRadius: 0,
+    antiAlias: false,
+  });
+  const SIZE = { width: 4200, height: 4200 };
+
+  it.each([
+    ['of exactly the limit is computed over itself', 4096, { x: 1, y: 1, width: 4096, height: 4096 }],
+    ['one column over it takes the whole raster', 4097, { x: 0, y: 0, ...SIZE }],
+  ])('%s', (_case, width, bounds) => {
+    const selection = rectangle(width, 4096);
+
+    const mask = regionalSelectionMask(selection, SIZE);
+
+    expect(mask!.bounds).toEqual(bounds);
+    expect(differences(mask, createSelectionAlphaMask(selection, SIZE, selection), SIZE)).toBe(0);
+  });
+});
+
 describe('a feather the region cannot stand in for keeps the whole-raster mask', () => {
   const SMALL = { width: 96, height: 64 };
 

@@ -1455,7 +1455,7 @@ function rectContour({ x, y }: Point, { width, height }: Size): Point[] {
  * Every mask is feathered from the pixels selected inside the document, so a selection that lies
  * wholly outside it has no halo either, however close it is.
  */
-function getMaskedCopyBounds(outline: Point[], featherRadius: number, imageSize: Size): Pos | null {
+export function getMaskedCopyBounds(outline: Point[], featherRadius: number, imageSize: Size): Pos | null {
   if (!getSelectionCanvasBounds(outline, 0, imageSize)) return null;
   return getSelectionCanvasBounds(outline, Math.ceil(Math.max(0, featherRadius)), imageSize);
 }
