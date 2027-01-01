@@ -53,12 +53,7 @@ export default defineConfig({
   // `scripts/lib/tool-cache.mjs`. The dev server's watcher ignores `<cacheDir>/**`, which now holds all three caches.
   cacheDir: toolCachePaths(import.meta.dirname).vite,
   plugins: [
-    react({
-      // @ts-expect-error Plugin runtime supports Babel options, but the installed Vite 8 plugin types omit this key.
-      babel: {
-        plugins: [['babel-plugin-react-compiler', { target: '19' }]],
-      },
-    }),
+    react(),
     gtmPlugin(),
     {
       name: 'inject-commit-hash',
