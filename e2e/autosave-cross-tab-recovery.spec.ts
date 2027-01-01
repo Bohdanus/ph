@@ -371,10 +371,23 @@ test.describe('PEWORK-1632 two-tab recovery custody', () => {
         '/src/contexts/autosave-storage.ts'
       )) as typeof import('../src/contexts/autosave-storage');
       const original = (await storage.loadAutosave())!;
-      const newer = { buffer: original.buffer.slice(0), metadata: { ...original.metadata, savedAt: 1 } };
+      // A later save of different work: its bytes and its time both differ, so neither an altered nor the old record passes.
+      const bytes = new Uint8Array(original.buffer.byteLength + 1);
+      bytes.set(new Uint8Array(original.buffer));
+      bytes[bytes.length - 1] = 1;
+      const newer = {
+        buffer: bytes.buffer,
+        metadata: { ...original.metadata, savedAt: original.metadata.savedAt + 1 },
+      };
       const offered = ({ metadata }: { metadata: { savedAt: number } }) =>
         metadata.savedAt === original.metadata.savedAt;
-      const kept = async () => (await storage.loadAutosave())?.metadata.savedAt ?? null;
+      const describe = async (record: { buffer: ArrayBuffer; metadata: object } | null) =>
+        record && {
+          metadata: record.metadata,
+          digest: Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', record.buffer))).join('.'),
+        };
+      const kept = async () => describe(await storage.loadAutosave());
+      const expected = { newer: await describe(newer), original: await describe(original) };
 
       await storage.saveAutosave(newer);
       const committedFirst = await storage.clearAutosaveIfCurrent(offered);
@@ -388,17 +401,20 @@ test.describe('PEWORK-1632 two-tab recovery custody', () => {
       });
       await concurrent;
       return {
+        expected,
         committedFirst: committedFirst.status,
         keptAfterFirst,
         committedSecond: committedSecond.status,
         keptAfterSecond: await kept(),
       };
     });
-    expect(result).toEqual({
+    const { expected, ...outcome } = result;
+    expect(expected.newer!.digest, 'the two records differ in their bytes').not.toBe(expected.original!.digest);
+    expect(outcome).toEqual({
       committedFirst: 'other-copy',
-      keptAfterFirst: 1,
+      keptAfterFirst: expected.newer,
       committedSecond: 'deleted',
-      keptAfterSecond: 1,
+      keptAfterSecond: expected.newer,
     });
   });
 });

@@ -42,8 +42,10 @@ export default function LayerThumbnail({
     context.save();
     context.translate((THUMBNAIL_WIDTH - drawnWidth) / 2, (THUMBNAIL_HEIGHT - drawnHeight) / 2);
     context.scale(scale, scale);
+    // A Type layer with no usable pending canvas is rasterized again from its text: ask for no more than is shown.
+    const rasterScale = isTypeLayer && scale > 0 && scale < 1 ? scale : 1;
     try {
-      drawLayerSource(context, layer, { x: 0, y: 0, width, height });
+      drawLayerSource(context, layer, { x: 0, y: 0, width, height }, undefined, false, rasterScale);
     } catch (error) {
       // A thumbnail must never make the layer list unusable when a browser cannot render a
       // retained filter. The main document renderer reports that failure independently.
@@ -51,7 +53,7 @@ export default function LayerThumbnail({
     } finally {
       context.restore();
     }
-  }, [layer]);
+  }, [layer, isTypeLayer]);
 
   return (
     <div className="relative h-8 w-12 shrink-0" onDoubleClick={onDoubleClick}>

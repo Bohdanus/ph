@@ -779,6 +779,7 @@ export const useLayers = () => {
     }
     let currentLayers: LayersRecord;
     let currentState: ReturnType<typeof getCurrentState> | null = null;
+    let endsGalleryDrafts = false;
     if (replaceDocument) {
       currentLayers = {};
     } else {
@@ -794,11 +795,11 @@ export const useLayers = () => {
       }
 
       if (renderSnapshotIsCurrent(current)) {
-        // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261).
-        discardFilterGalleryDraftsBeforeLayerCommand();
+        // A Filter Gallery draft is not an edit to flush: only its Apply commits it (PEWORK-261), and the flush leaves it out.
         const committed = commitDirtyTool(false, undefined, { baseLayers: current.layers });
         if (committed === null) return;
         currentLayers = committed;
+        endsGalleryDrafts = true;
       } else {
         // A stale render can safely append only when there is no staged tool state
         // for its full layer map to publish. Rebase the new layer on the live map.
@@ -845,6 +846,8 @@ export const useLayers = () => {
       );
     } finally {
       if (!receipt.accepted && newLayer.tmpCanvas) retireRefusedBlank(newLayer.tmpCanvas);
+      // Only a layer that was really added ends the draft: a refused command leaves it for its own Apply (PEWORK-2176).
+      if (receipt.accepted && endsGalleryDrafts) discardFilterGalleryDraftsBeforeLayerCommand();
     }
     return receipt.accepted;
   };
@@ -1370,6 +1373,7 @@ export const useLayers = () => {
     // Before `refuse`, which would drop the preview.
     if (refusesEdits()) return false;
     let ownsStagedPreview = false;
+    let ownRecord: LayerPreviewRecord | undefined;
     const refuse = () => {
       const current = getCurrentState();
       const record = id ? previewLayersRef.current[id] : undefined;
@@ -1384,7 +1388,7 @@ export const useLayers = () => {
         id &&
         current.documentId === documentId &&
         current.documentRevision === documentRevision &&
-        (ownsStagedPreview || (record && !replaced))
+        (ownsStagedPreview ? record === undefined || record === ownRecord : record !== undefined && !replaced)
       ) {
         cancelLayerPreview(id);
       }
@@ -1468,6 +1472,7 @@ export const useLayers = () => {
       releasePreviewScratch();
       if (!tempUpdateLayer({ id, toolArgs, documentReadback }, 'commit')) return refuse();
       ownsStagedPreview = true;
+      ownRecord = previewLayersRef.current[id];
     }
     // should pick that dirty later and do all hardening. `id` is the ownership scope: this
     // function records ONE `TOOL_ACTION` entry, for ONE layer, so no other layer's pixels may
@@ -1479,8 +1484,16 @@ export const useLayers = () => {
     // latest layer record below so caches on unrelated layers are preserved.
     // Read before the flush consumes the preview.
     const rasterFrame = previewLayersRef.current[id]?.rasterFrame;
-    const committedLayers = commitDirtyTool(true, id, { baseLayers: initialState.layers });
-    if (committedLayers === null) return refuse();
+    let consumeStaged: (() => void) | undefined;
+    const committedLayers = commitDirtyTool(true, id, {
+      baseLayers: initialState.layers,
+      takeStaged: (consume, published) => {
+        if (published.has(id)) consumeStaged = consume;
+      },
+    });
+    // A map alone proves nothing: a preview that was left out (stale inputs, refused filter) has no pixels in it, and a
+    // History row written for it would record an edit that did not happen.
+    if (committedLayers === null || !consumeStaged) return refuse();
     const latestState = getCurrentState();
     if (
       !isStoreMounted() ||
@@ -1547,9 +1560,20 @@ export const useLayers = () => {
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
     };
-    dispatch(action);
+    try {
+      dispatch(action);
+    } catch (error) {
+      if (!wasDocumentEditAccepted(action)) {
+        refuse();
+        throw error;
+      }
+      reportAfterAccept('A tool commit', error);
+    }
     // The Store can turn a write down without throwing, so only its receipt is acceptance (PEWORK-1255).
-    return wasDocumentEditAccepted(action) || refuse();
+    // Only an accepted write takes the preview and promotes its canvas (PEWORK-2176).
+    if (!wasDocumentEditAccepted(action)) return refuse();
+    consumeStaged();
+    return true;
   };
 
   /**
@@ -1772,7 +1796,14 @@ export const useLayers = () => {
       preservePreviewState = false,
       baseLayers: requestedBaseLayers = layers,
       owned,
-    }: { preservePreviewState?: boolean; baseLayers?: LayersRecord; owned?: OwnedSubmit } = {}
+      takeStaged,
+    }: {
+      preservePreviewState?: boolean;
+      baseLayers?: LayersRecord;
+      owned?: OwnedSubmit;
+      /** A deferred caller receives the layers whose previews are in the result, and what its accepted write takes. */
+      takeStaged?: (consume: () => void, published: ReadonlySet<LayerId>) => void;
+    } = {}
   ): LayersRecord | null => {
     const requestState = getCurrentState();
     const requestIsCurrentDocument =
@@ -1963,6 +1994,8 @@ export const useLayers = () => {
     // it records, and keeps it previewing in its slot (PEWORK-262). Any other record is flushed.
     const galleryDrafts = ownedLayerId ? null : filterGalleryDraftPreviews();
     const keptDrafts: Record<LayerId, LayerPreviewRecord> = {};
+    // The records this flush publishes, by identity: a newer one in the same slot is another edit.
+    const staged: [LayerId, LayerPreviewRecord][] = [];
     for (const [id, preview] of Object.entries(previewLayersRef.current)) {
       // The ownership scope, ahead of the publication boundary below: a preview the caller does
       // not own is still a draft, and a draft the caller did not stage must not become published
@@ -2025,6 +2058,7 @@ export const useLayers = () => {
         operations: [...preview.layer.operations],
       };
       committedLayers[id] = layer;
+      staged.push([id, preview]);
       hasPreviewLayers = true;
       if (preview.toolArgs) {
         const committedArgs = normalizeCommittedToolArgs(layer, preview.toolArgs, liveLayer);
@@ -2034,9 +2068,13 @@ export const useLayers = () => {
       if (layer.tmpCanvas) pendingPresentations.set(id, layer);
     }
     // Autosave snapshots preserve previews because they return layers without publishing history.
+    // What is published stays in its slot until the write is accepted; what is not (stale, locked, unrenderable) goes now.
     if (!preservePreviewState) {
-      if (ownedLayerId) delete previewLayersRef.current[ownedLayerId];
-      else previewLayersRef.current = keptDrafts;
+      const published = new Set(staged.map(([, record]) => record));
+      for (const [id, record] of Object.entries(previewLayersRef.current)) {
+        if (ownedLayerId && id !== ownedLayerId) continue;
+        if (keptDrafts[id] !== record && !published.has(record)) delete previewLayersRef.current[id];
+      }
     }
 
     // Find every remaining dirty layer and save detached copies. A document-scoped
@@ -2051,6 +2089,21 @@ export const useLayers = () => {
         hasPreviewLayers = true;
       }
     }
+
+    const dropStaged = () => {
+      for (const [id, record] of staged) {
+        if (previewLayersRef.current[id] === record) delete previewLayersRef.current[id];
+      }
+    };
+    const consume = () => {
+      dropStaged();
+      requestPresentations(pendingPresentations.values());
+    };
+    // One logical edit is taken only by its accepted write (PEWORK-2176). Several rows, and a cache with no logical
+    // change, are taken as they are published: all-or-none publication of several rows is PEWORK-318's.
+    const oneEdit = !deferDispatch && pendingToolEdits.length === 1;
+    const takenNow = !preservePreviewState && !deferDispatch && !oneEdit;
+    if (takenNow) dropStaged();
 
     if (hasPreviewLayers && !deferDispatch) {
       if (!pendingToolEdits.length) {
@@ -2091,24 +2144,35 @@ export const useLayers = () => {
           } catch (error) {
             console.error('Unable to plan durable history for a tool commit', error);
           }
-          dispatch({
-            type: 'COMMIT_DOCUMENT_EDIT',
+          const action = {
+            type: 'COMMIT_DOCUMENT_EDIT' as const,
             payload: {
               ...(index === 0 ? { updates: { layers: committedLayers } } : {}),
               historyItem: planned?.entry ?? createHistoryItem(item),
               durableEntry: planned?.durableEntry,
               ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
             },
-          });
+          };
+          try {
+            dispatch(action);
+          } catch (error) {
+            // Thrown before the Store took it: the caller hears it, and a single draft stays staged.
+            if (!oneEdit || !wasDocumentEditAccepted(action)) throw error;
+            reportAfterAccept('A tool commit', error);
+          }
+          if (!oneEdit) continue;
+          // The Store can turn a write down without throwing, so only its receipt is acceptance (PEWORK-1255). Refused,
+          // the draft stays staged for a later flush, and no command goes on as if it had been published.
+          if (!wasDocumentEditAccepted(action)) return null;
+          consume();
+          return getCurrentState().layers;
         }
       }
     }
-    // Promotion is requested after publication. A deferred caller publishes the
-    // same records in this tick, and the store re-checks the canvas identity
-    // before a promotion can reach a layer.
-    if (!preservePreviewState) {
-      requestPresentations(pendingPresentations.values());
-    }
+    // Promotion is requested after publication; the store re-checks the canvas identity before a promotion can reach a
+    // layer. A deferred caller asks for both once its own write is accepted.
+    if (takenNow) requestPresentations(pendingPresentations.values());
+    else if (deferDispatch && !preservePreviewState) takeStaged?.(consume, new Set(staged.map(([id]) => id)));
     return committedLayers;
   };
 
@@ -2491,7 +2555,12 @@ export const useLayers = () => {
     // The commit kind of THIS edit: a Blur brush stroke is a raster commit, a whole-layer Blur a retained filter.
     const commit = commitKindForArgs(processor, toolArgs);
     const preview = previewLayersRef.current[id];
-    const previewBaseLayer = preview?.baseLayer ?? layer;
+    // A commit renders from the live layer, so a base that differs from it only by a republished cache is that layer:
+    // keeping the older one would leave the finished edit out of its own flush (PEWORK-2176).
+    const previewBaseLayer =
+      purpose === 'commit' && sameLayerExceptPresentation(preview?.baseLayer, layer)
+        ? layer
+        : (preview?.baseLayer ?? layer);
 
     // A `ctx.filter` assignment the engine discards leaves the layer unchanged, so the tool is
     // refused here rather than previewed as a no-op that `commitDirtyTool` later records. Above

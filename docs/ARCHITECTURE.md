@@ -349,14 +349,24 @@ production caller yet: `drawLayersToCanvas()` is `prepareLayersPaint()` followed
 
 **The canvas half of a History command.** `history-paint-host.ts` (dormant) is the paint
 callback of the command's publication and what the command settles with the Store's answer
-before it releases the page: `paint()` is a strict prepared paint that keeps the one copy (and
-refuses, writing nothing, while an earlier paint of the same host is held); `settle(published)`
-accepts a published paint and otherwise puts the old pixels, geometry, ratio and mark back from
-that copy as the same owner, with one bounded immediate retry when the first putting back could
-not be confirmed and the copy and paint identity kept (`held()`, `retry()`) when it still could
-not; the Store's first answer is the answer, so a refused paint is never accepted by a later call. A canvas the command no longer holds is left alone (`left`), and a copy that would not
-empty stays owed to the page without changing an accepted result. It allocates nothing after
-the paint and never draws twice.
+before it releases the page. One host is one attempt: `paint()` is a strict prepared paint that
+keeps the one copy, and it answers false, allocating and writing nothing, to every call after the
+first, where there is no canvas (a visible command never says it drew where there is nothing to
+draw on; what a headless replay needs is another port), and when the canvas is no longer the
+one it captured at entry or the command no longer holds the target, including right after the
+renderer returned (the receipt is then kept for `settle(false)`). `settle(published)` accepts a
+published paint and otherwise puts the old pixels, geometry, ratio and mark back from that
+copy as the same owner, with one bounded immediate retry when the first putting back could not
+be confirmed; its first answer is the answer, so a refused paint is never accepted by a later
+call, and only a putting back that stayed `kept` is ever tried again, through `retry()` alone
+(asked early, before the Store has answered, it does nothing). A canvas the command no longer
+holds is left alone (`left`), and a copy that would not empty stays owed to the page without
+changing an accepted result. It allocates nothing after the paint and never draws twice.
+`prepareLayersPaint` asks the owner's `stillCurrent` before it reserves, after the reservation
+has answered, and before it copies the target, so a target that is gone makes neither a staging
+surface nor a copy; every report it makes goes through `reportQuietly`, and the receipt of a
+failed putting back is built before anything is reported, so a logger that throws cannot take
+the only copy.
 
 **The History command of the host.** `history-command.ts` (dormant) is the flow around that
 paint, as one command: `run()` admits through `authority.holdOperation` synchronously, waits for

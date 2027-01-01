@@ -8,7 +8,7 @@ import { createHistoryPaint, type HistoryPaintPorts } from '../history-paint-hos
 import type { PaintAdmission } from '../layer-renderer.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
 import { markPaintedDocument, paintedDocument } from '../painted-document.ts';
-import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
+import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import type { Layer, LayerOperation, LayersRecord } from '../layer-types.ts';
 import { bitmapFrom, imageDataFrom, installPixelCanvasElement } from '../../__tests__/fixtures/pixelCanvas.ts';
 
@@ -88,7 +88,7 @@ function ignoreAxis(canvas: HTMLCanvasElement, axis: 'width' | 'height') {
 }
 
 /** Surfaces that will not be emptied while `fault.emptying` is set: a copy that cannot be given back. */
-const fault = { emptying: false };
+const fault = { emptying: false, configure: null as null | ((surface: HTMLCanvasElement, index: number) => void) };
 function refuseEmptying(surface: HTMLCanvasElement) {
   for (const axis of ['width', 'height'] as const) {
     const real = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, axis)!;
@@ -115,12 +115,14 @@ beforeEach(() => {
     if (element instanceof HTMLCanvasElement) {
       made.push(element);
       refuseEmptying(element);
+      fault.configure?.(element, made.length - 1);
     }
     return element;
   }) as typeof document.createElement);
 });
 afterEach(() => {
   fault.emptying = false;
+  fault.configure = null;
   openPhysicalScope().retryUnsettledMemory();
   resetOpenPhysicalScopeForTests();
   made.length = 0;
@@ -178,14 +180,14 @@ describe('the paint of a History command', () => {
     expect(host.held()).toBe(false);
   });
 
-  it('is the same answer however often the command asks: a settled paint has nothing left to settle', () => {
+  it('is the same answer however often the command asks: the first settlement is the settlement, and only a kept one is retried', () => {
     const target = targetOf(4, 3, BLUE);
     const { host } = hostOver(target);
     host.paint(recordOf(layerOf(2, 2, RED)), crop());
     expect(host.settle(false)).toEqual({ state: 'restored' });
-    expect(host.settle(false)).toEqual({ state: 'nothing-painted' });
-    expect(host.settle(true)).toEqual({ state: 'nothing-painted' });
-    expect(host.retry()).toEqual({ state: 'nothing-painted' });
+    expect(host.settle(false)).toEqual({ state: 'restored' });
+    expect(host.settle(true), 'a later yes does not turn a refusal into an acceptance').toEqual({ state: 'restored' });
+    expect(host.retry(), 'nothing is kept, so there is nothing to retry').toBeNull();
     expect(isAll(target, BLUE)).toBe(true);
   });
 
@@ -286,8 +288,9 @@ describe('the paint of a History command', () => {
     expect(isAll(target, BLUE)).toBe(true);
   });
 
-  it('refuses a second paint while a copy is held even when the canvas has gone: no receipt is lost', () => {
-    const state: { canvas: HTMLCanvasElement | null } = { canvas: targetOf(4, 3, BLUE) };
+  it('refuses a second paint while a copy is held even when the canvas has gone, and a canvas that has gone is not written over', () => {
+    const first = targetOf(4, 3, BLUE);
+    const state: { canvas: HTMLCanvasElement | null } = { canvas: first };
     const host = createHistoryPaint({
       canvas: () => state.canvas,
       devicePixelRatio: () => 1,
@@ -297,17 +300,174 @@ describe('the paint of a History command', () => {
     state.canvas = null;
 
     expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
-    expect(host.held()).toBe(true);
-    expect(host.settle(false)).toEqual({ state: 'restored' });
+    expect(host.held(), 'the receipt of the first is not lost').toBe(true);
+    expect(host.settle(false), 'the canvas is no longer the one the paint was made on').toEqual({
+      state: 'left',
+      restore: 'not-current',
+    });
+    expect(isAll(first, RED), 'and it is not written over').toBe(true);
+    expect(host.held()).toBe(false);
   });
 
-  it('says it drew when there is no canvas, and has nothing to settle', () => {
+  it('does not say it drew when there is no canvas, allocates nothing, and has nothing to settle', () => {
     const { host } = hostOver(null);
-    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
     expect(made).toHaveLength(0);
     expect(host.held()).toBe(false);
     expect(host.settle(false)).toEqual({ state: 'nothing-painted' });
     expect(host.settle(true)).toEqual({ state: 'nothing-painted' });
+  });
+
+  it('is one attempt: after a refusal for no canvas, a canvas that appears is not painted on', () => {
+    const state: { canvas: HTMLCanvasElement | null } = { canvas: null };
+    const host = createHistoryPaint({ canvas: () => state.canvas, devicePixelRatio: () => 1, holdsTarget: () => true });
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    state.canvas = targetOf(4, 3, BLUE);
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    expect(made).toHaveLength(0);
+    expect(isAll(state.canvas, BLUE)).toBe(true);
+  });
+
+  it.each([
+    ['accepted', true],
+    ['restored', false],
+  ])('is one attempt: after a paint that was %s, another paint allocates and writes nothing', (_name, published) => {
+    const target = targetOf(4, 3, BLUE);
+    const { host } = hostOver(target);
+    host.paint(recordOf(layerOf(2, 2, RED)), crop());
+    host.settle(published);
+    const allocated = made.length;
+    const shown = [target.width, target.height];
+
+    expect(host.paint(recordOf(layerOf(3, 3, BLUE)), frameOf(3, 3))).toBe(false);
+
+    expect(made).toHaveLength(allocated);
+    expect([target.width, target.height]).toEqual(shown);
+    expect(isAll(target, published ? RED : BLUE)).toBe(true);
+  });
+
+  it('is one attempt even when the only thing that happened was a settlement: a paint after it has no one to put it back', () => {
+    const target = targetOf(4, 3, BLUE);
+    const { host } = hostOver(target);
+    expect(host.settle(false)).toEqual({ state: 'nothing-painted' });
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    expect(made).toHaveLength(0);
+    expect(isAll(target, BLUE)).toBe(true);
+  });
+
+  it('does not accept a paint the Store was told no about, whatever is later said to have been published', () => {
+    const target = targetOf(4, 3, BLUE);
+    const other = targetOf(4, 3, BLUE);
+    const state: { canvas: HTMLCanvasElement } = { canvas: target };
+    const context = target.getContext('2d')!;
+    const blit = context.drawImage.bind(context);
+    context.drawImage = ((...args: Parameters<typeof blit>) => {
+      blit(...args);
+      state.canvas = other;
+    }) as typeof context.drawImage;
+    const host = createHistoryPaint({ canvas: () => state.canvas, devicePixelRatio: () => 1, holdsTarget: () => true });
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    state.canvas = target;
+
+    expect(
+      host.settle(true),
+      "told no, so never an acceptance: the canvas is the command's again, and the old pixels return"
+    ).toEqual({
+      state: 'restored',
+    });
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(host.held()).toBe(false);
+  });
+
+  it('puts nothing back by being asked early: retry before the Store has answered does nothing, and the paint is then accepted', () => {
+    const target = targetOf(4, 3, BLUE);
+    const { host } = hostOver(target);
+    host.paint(recordOf(layerOf(2, 2, RED)), crop());
+
+    expect(host.retry()).toBeNull();
+
+    expect(isAll(target, RED), 'the prepared paint stands').toBe(true);
+    expect(host.held()).toBe(true);
+    expect(host.settle(true)).toEqual({ state: 'accepted', copyGivenBack: true });
+    expect(isAll(target, RED)).toBe(true);
+  });
+
+  it("starts nothing for a canvas that is not the command's at entry, and not the one captured later", () => {
+    const target = targetOf(4, 3, BLUE);
+    const other = targetOf(4, 3, BLUE);
+    const admit = vi.fn((_needed: PaintAdmission) => true);
+    const state: { canvas: HTMLCanvasElement } = { canvas: target };
+    const revoking = vi.fn((_needed: PaintAdmission) => {
+      state.canvas = other;
+      return true;
+    });
+
+    const stale = hostOver(target, { admit });
+    stale.state.holds = false;
+    expect(stale.host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    expect(admit, 'nothing is reserved for a paint that cannot be made').not.toHaveBeenCalled();
+    expect(made).toHaveLength(0);
+
+    const revoked = createHistoryPaint({
+      canvas: () => state.canvas,
+      devicePixelRatio: () => 1,
+      holdsTarget: () => true,
+      admit: revoking,
+    });
+    expect(revoked.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    expect(revoking).toHaveBeenCalledTimes(1);
+    expect(made, 'a reservation that ended the paint it was for makes no surface').toHaveLength(0);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(isAll(other, BLUE)).toBe(true);
+    expect(revoked.held()).toBe(false);
+  });
+
+  it('makes no copy and writes nothing when the canvas is replaced while the layers are drawn on the staging surface', () => {
+    const target = targetOf(4, 3, BLUE);
+    const other = targetOf(4, 3, BLUE);
+    const state: { canvas: HTMLCanvasElement } = { canvas: target };
+    const layer = layerOf(2, 2, RED);
+    const bitmap = layer.bitmap;
+    Object.defineProperty(layer, 'bitmap', {
+      configurable: true,
+      get: () => {
+        state.canvas = other;
+        return bitmap;
+      },
+    });
+    const host = createHistoryPaint({ canvas: () => state.canvas, devicePixelRatio: () => 1, holdsTarget: () => true });
+
+    expect(host.paint(recordOf(layer), crop())).toBe(false);
+
+    expect(made, 'the staging surface only: no copy of the canvas was made').toHaveLength(1);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(isAll(other, BLUE)).toBe(true);
+    expect(host.held()).toBe(false);
+    expect(host.settle(false)).toEqual({ state: 'nothing-painted' });
+  });
+
+  it('refuses a paint whose canvas was replaced at the last moment, keeps its receipt, and puts nothing over the successor', () => {
+    const target = targetOf(4, 3, BLUE);
+    const other = targetOf(4, 3, BLUE);
+    const state: { canvas: HTMLCanvasElement } = { canvas: target };
+    const context = target.getContext('2d')!;
+    const blit = context.drawImage.bind(context);
+    // The target is replaced by the very write that shows the paint: after the renderer's last look and before it returned.
+    context.drawImage = ((...args: Parameters<typeof blit>) => {
+      blit(...args);
+      state.canvas = other;
+    }) as typeof context.drawImage;
+    const host = createHistoryPaint({ canvas: () => state.canvas, devicePixelRatio: () => 1, holdsTarget: () => true });
+
+    expect(
+      host.paint(recordOf(layerOf(2, 2, RED)), crop()),
+      'the Store is told it is not on the canvas it asked for'
+    ).toBe(false);
+
+    expect(host.held(), 'the receipt is kept, so that no copy is lost').toBe(true);
+    expect(host.settle(false)).toEqual({ state: 'left', restore: 'not-current' });
+    expect(isAll(other, BLUE), 'the successor is not written').toBe(true);
+    expect(host.held()).toBe(false);
   });
 
   it('asks the display ratio where it paints, and draws at it', () => {
@@ -369,7 +529,7 @@ describe('putting back that cannot be confirmed at once', () => {
     expect(paintedDocument(target)).toBe(before);
     expect(host.held()).toBe(false);
     expect([copy.width, copy.height]).toEqual([0, 0]);
-    expect(host.retry(), 'and there is nothing left to retry').toEqual({ state: 'nothing-painted' });
+    expect(host.retry(), 'and there is nothing left to retry').toBeNull();
   });
 
   it('is one attempt per explicit retry, not a loop: a retry that fails leaves the copy held and the same answer', () => {
@@ -425,9 +585,11 @@ describe('putting back that cannot be confirmed at once', () => {
     expect(host.settle(false)).toEqual({ state: 'kept' });
     width.on = false;
 
-    expect(host.settle(true), 'not an acceptance: the copy is the way back, and it is used').toEqual({
-      state: 'restored',
+    expect(host.settle(true), 'not an acceptance, and not a retry either: only retry() acts on a kept copy').toEqual({
+      state: 'kept',
     });
+    expect(host.held()).toBe(true);
+    expect(host.retry()).toEqual({ state: 'restored' });
     expect([target.width, target.height]).toEqual([4, 3]);
     expect(isAll(target, BLUE)).toBe(true);
     expect(host.held()).toBe(false);
@@ -482,5 +644,132 @@ describe('an accepted paint whose copy would not empty', () => {
     fault.emptying = false;
     openPhysicalScope().retryUnsettledMemory();
     expect([copy.width, copy.height]).toEqual([0, 0]);
+  });
+});
+
+describe('a report that cannot be made changes neither the paint nor the way back', () => {
+  const hostile = () =>
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('the logger is gone');
+    });
+
+  it('hands out the failed paint and keeps the only copy when the logger throws on a write that failed and could not be put back', () => {
+    const target = targetOf(4, 3, BLUE);
+    markPaintedDocument(target, 'doc');
+    const before = paintedDocument(target);
+    const width = ignoreAxis(target, 'width');
+    width.after = 1;
+    const height = ignoreAxis(target, 'height');
+    height.on = true;
+    hostile();
+    const { host } = hostOver(target);
+
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop()), 'the Store is refused, not thrown at').toBe(false);
+    expect(host.held(), 'and it heard of the copy').toBe(true);
+    const allocated = made.length;
+
+    expect(host.settle(false)).toEqual({ state: 'kept' });
+    width.after = Infinity;
+    height.on = false;
+    expect(host.retry()).toEqual({ state: 'restored' });
+
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(paintedDocument(target)).toBe(before);
+    expect(made, 'no new allocation to put it back').toHaveLength(allocated);
+  });
+
+  it('still hands out the prepared paint when the page cannot take the receipt of the staging surface and the logger throws', () => {
+    const target = targetOf(4, 3, BLUE);
+    hostile();
+    const { host } = hostOver(target);
+    const retire = vi.spyOn(pageView(), 'retire').mockImplementationOnce(() => {
+      throw new Error('the page could not take the receipt');
+    });
+
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    expect(retire).toHaveBeenCalled();
+    retire.mockRestore();
+
+    expect(isAll(target, RED)).toBe(true);
+    expect(host.held()).toBe(true);
+    expect(host.settle(false)).toEqual({ state: 'restored' });
+    expect(isAll(target, BLUE)).toBe(true);
+  });
+
+  it('refuses, and puts the old pixels back, when a write fails and is put back while the logger throws', () => {
+    const target = targetOf(4, 3, BLUE);
+    markPaintedDocument(target, 'doc');
+    const before = paintedDocument(target);
+    const context = target.getContext('2d')!;
+    const blit = context.drawImage.bind(context);
+    let failed = false;
+    // The write that shows the paint fails once; the write that puts the old pixels back does not.
+    context.drawImage = ((...args: Parameters<typeof blit>) => {
+      if (!failed) {
+        failed = true;
+        throw new Error('the write failed');
+      }
+      blit(...args);
+    }) as typeof context.drawImage;
+    hostile();
+    const { host } = hostOver(target);
+
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+
+    expect(failed).toBe(true);
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(paintedDocument(target)).toBe(before);
+    expect(host.held(), 'it was put back by the renderer, nothing is left to settle').toBe(false);
+  });
+
+  it('refuses a composition that cannot be made, untouched, when the logger throws', () => {
+    const target = targetOf(4, 3, BLUE);
+    const layer = layerOf(2, 2, RED);
+    Object.defineProperty(layer, 'bitmap', {
+      configurable: true,
+      get: () => {
+        throw new Error('the layer cannot be drawn');
+      },
+    });
+    hostile();
+    const { host } = hostOver(target);
+
+    expect(host.paint(recordOf(layer), crop())).toBe(false);
+
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(host.held()).toBe(false);
+  });
+
+  it('refuses, and leaves the canvas as it was, when the private copy cannot take the size it keeps and the logger throws', () => {
+    const target = targetOf(4, 3, BLUE);
+    // The second surface the renderer makes is the copy of the canvas: it ignores the size it is given.
+    fault.configure = (surface, index) => {
+      if (index === 1) ignoreAxis(surface, 'width').on = true;
+    };
+    hostile();
+    const { host } = hostOver(target);
+
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(host.held()).toBe(false);
+  });
+
+  it('still puts the old pixels back when the logger throws while it does', () => {
+    const target = targetOf(4, 3, BLUE);
+    const { host } = hostOver(target);
+    host.paint(recordOf(layerOf(2, 2, RED)), crop());
+    const width = ignoreAxis(target, 'width');
+    width.on = true;
+    hostile();
+
+    expect(host.settle(false), 'a failed putting back is reported, not thrown').toEqual({ state: 'kept' });
+    width.on = false;
+    expect(host.retry()).toEqual({ state: 'restored' });
+    expect(isAll(target, BLUE)).toBe(true);
   });
 });
