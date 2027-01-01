@@ -10,6 +10,7 @@ import { setFilterBudgetProfile } from '../../filters/filter-admission.ts';
 import { filterBudgetDigest } from '../../filters/filter-budget-profile.ts';
 import { installFilterBudgetProfile } from '../../filters/filter-budget-startup.ts';
 import { planFilterStackPeak } from '../../filters/filter-memory-plan.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import { requireGpuForRaster } from '../../filters/gpu-filter-dispatch.ts';
 import { FINGERPRINT, RECEIPT, profileFor } from '../../filters/__tests__/filter-budget-fixtures.ts';
 
@@ -513,6 +514,51 @@ describe('Apply asks the gate about the selection too (review)', () => {
       applied = await result.current.applyStack(invertStack);
     });
     expect(admissionCalls().at(-1)).toMatchObject({ purpose: 'commit', hasSelection: true });
+    expect(codeOf(applied)).toBe('over-memory-budget');
+    expect(updateLayerByTool).not.toHaveBeenCalled();
+  });
+});
+
+// PEWORK-2114: a packed mask is decoded whole, however much of it lies off the layer.
+describe('the gate is told a raster selection mask, whose decoded bytes count', () => {
+  const side = 80;
+  const packed = encodeRasterSelectionMask(new Uint8Array(side * side).fill(1), side, side, {
+    x: 0,
+    y: 0,
+    width: side,
+    height: side,
+  })!;
+  const selectedRaster = (): void => {
+    storeState.selections = [{ ...validSelection, rasterMask: packed }];
+    storeState.activeSelectionId = 'sel-1';
+  };
+  // Enough for any selection without a packed mask, not for this mask's 800 bytes on top.
+  const withoutMask = STACK_CPU + 600;
+
+  it('at preview', () => {
+    selectedRaster();
+    install({ maxCpuBytesPerRun: withoutMask });
+    const { result } = renderGallery();
+    let previewed!: RasterCommandResult;
+    act(() => {
+      previewed = result.current.previewStack(invertStack);
+    });
+    expect(admissionCalls().at(-1)).toMatchObject({ rasterMask: { width: side, height: side }, purpose: 'preview' });
+    expect(codeOf(previewed)).toBe('over-memory-budget');
+    expect(tempUpdateLayer).not.toHaveBeenCalled();
+  });
+
+  it('at a recomputing Apply', async () => {
+    install({ maxCpuBytesPerRun: withoutMask });
+    const { result } = renderGallery();
+    act(() => void result.current.previewStack(invertStack));
+    selectedRaster();
+    admission.spy!.mockClear();
+    let applied!: RasterCommandResult;
+    await act(async () => {
+      applied = await result.current.applyStack(invertStack);
+    });
+    expect(admissionCalls().at(-1)).toMatchObject({ rasterMask: { width: side, height: side }, purpose: 'commit' });
     expect(codeOf(applied)).toBe('over-memory-budget');
     expect(updateLayerByTool).not.toHaveBeenCalled();
   });

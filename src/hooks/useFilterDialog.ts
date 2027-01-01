@@ -313,12 +313,14 @@ export const useFilterDialog = ({
       if (!target) return null;
       // A sliced filter has no GPU form: its plan is CPU only, and the GPU is not probed for it.
       const available = !sliced && live.gpuAvailable();
+      const selected = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
       return filterDialogAdmissionRefusal(
         {
           type,
           params: values,
           ...rasterCommandSize(target),
-          hasSelection: Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
+          hasSelection: Boolean(selected),
+          rasterMask: selected?.rasterMask,
           purpose,
           gpuState: filterLiveGpuState(available, live.gpuState()),
           maxTextureSize: available ? (live.gpuMaxSide() ?? null) : null,

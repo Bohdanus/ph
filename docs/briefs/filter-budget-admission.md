@@ -14,7 +14,7 @@ holds about 20N more). The admission wiring must not land before it.
 
 | Module                     | Entry points                                                                                                                                   | Never throws on hostile input |
 | -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
-| `filter-memory-plan.ts`    | `planFilterPeak(request)`, `planFilterStackPeak({stack, width, height, hasSelection})`                                                         | yes, typed refusal            |
+| `filter-memory-plan.ts`    | `planFilterPeak(request)`, `planFilterStackPeak({stack, width, height, hasSelection, rasterMask?})`                                            | yes, typed refusal            |
 | `filter-admission.ts`      | `admitFilterRun({plan, profile, live, purpose})`, `admitFilterStack(...)`, `gateFilterDialogRun(request)` (the seam), `setFilterBudgetProfile` | yes                           |
 | `replay-cost.ts`           | `estimateReplayMs(stack, pixels, backend)`, `replayFreezeVerdict(...)`, `REPLAY_FREEZE_CEILING_MS = 2000`                                      | yes                           |
 | `filter-budget-profile.ts` | `qualifyFilterBudgetProfile({profile, expectedDigest, receipts, observedFingerprint})`, `readFilterStressReceipt`, `filterBudgetDigest`        | yes                           |
@@ -31,16 +31,21 @@ plans (a `WeakSet` brand) and only the qualifier's own profiles are accepted dow
 N = width x height. Every GPU texture of one runner call lives until `RunResources.dispose()`, so the peak is the
 sum of what the call creates.
 
-| Path                                   | GPU textures at the high-water mark                                               | CPU (JS heap and canvas)                                                     |
-| -------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Invert v2 (`runFragment`)              | source 4N + target 4N + pack 4N = **12N**                                         | readback 4N                                                                  |
-| Gaussian (`gaussianBlur`)              | source 4N + weights 4·taps + RGBA16UI 8N + result 4N + pack 4N = **20N + 4·taps** | readback 4N, weights upload 4·taps                                           |
-| Unsharp Mask, High Pass                | as the Gaussian                                                                   | + combine output 4N                                                          |
-| Invert v1 stack of k (`run`)           | source 4N + mask N (selection) + min(k, 2) x 4N + pack 4N                         | readback 4N                                                                  |
-| Median, Surface Blur, Dust & Scratches | none                                                                              | dialog read canvas 4N, banded raster 4N, job output 4N, pad and mask scratch |
-| Every processor call (held throughout) |                                                                                   | canvas 4N + ImageData 4N + browser staging 4N = **12N**, mask N (selection)  |
-| While a selection's coverage is built  |                                                                                   | coverage N + distances 8N; sliced: input 4N + output 4N too                  |
-| After the last run, with a selection   |                                                                                   | last result 4N + `replaceByCoverage` output 4N                               |
+| Path                                   | GPU textures at the high-water mark                                               | CPU (JS heap and canvas)                                                                                               |
+| -------------------------------------- | --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Invert v2 (`runFragment`)              | source 4N + target 4N + pack 4N = **12N**                                         | readback 4N                                                                                                            |
+| Gaussian (`gaussianBlur`)              | source 4N + weights 4·taps + RGBA16UI 8N + result 4N + pack 4N = **20N + 4·taps** | readback 4N, weights upload 4·taps                                                                                     |
+| Unsharp Mask, High Pass                | as the Gaussian                                                                   | + combine output 4N                                                                                                    |
+| Invert v1 stack of k (`run`)           | source 4N + mask N (selection) + min(k, 2) x 4N + pack 4N                         | readback 4N                                                                                                            |
+| Median, Surface Blur, Dust & Scratches | none                                                                              | dialog read canvas 4N, banded raster 4N, job output 4N, pad and mask scratch                                           |
+| Every processor call (held throughout) |                                                                                   | canvas 4N + ImageData 4N + browser staging 4N = **12N**, mask N (selection), decoded raster mask ceil(mask pixels / 8) |
+| While a selection's coverage is built  |                                                                                   | coverage N + distances 8N; sliced: input 4N + output 4N too                                                            |
+| After the last run, with a selection   |                                                                                   | last result 4N + `replaceByCoverage` output 4N                                                                         |
+
+**Packed raster selections (PEWORK-2114).** A raster selection is read through its decoded bytes, which are sized by
+its mask, not by the layer, and stay cached for the whole call. The request carries the mask's dimensions
+(`rasterMask: {width, height}`); the two hooks and both admission entry points pass them. A stress receipt case has no
+such field, so a receipt cannot record a raster selection.
 
 **Browser staging (review finding 7).** ADR 0005 "Peak memory" counts ~275 MiB = 12N at 24 MP for "canvas,
 ImageData and its staging" (+183 MiB measured in the renderer). `getImageData` and `putImageData` each copy the
