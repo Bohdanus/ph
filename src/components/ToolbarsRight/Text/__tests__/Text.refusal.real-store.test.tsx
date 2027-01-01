@@ -22,6 +22,23 @@ import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../../util/constan
 import { TextRasterInitError } from '../../../../tools/text.ts';
 import Text from '../Text.tsx';
 
+// Throws right after the Store accepted a document write, when a test arms it. Transparent otherwise.
+const fault = vi.hoisted(() => ({ afterAccept: null as null | (() => void) }));
+vi.mock('../../../../contexts/StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../contexts/StoreContext.tsx')>();
+  return {
+    ...actual,
+    useStore: () => {
+      const [store, dispatch] = actual.useStore();
+      const faulting: typeof dispatch = (action) => {
+        dispatch(action);
+        if (action.type === 'COMMIT_DOCUMENT_EDIT') fault.afterAccept?.();
+      };
+      return [store, faulting] as ReturnType<typeof actual.useStore>;
+    },
+  };
+});
+
 type Probe = {
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
@@ -101,6 +118,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fault.afterAccept = null;
   resetDocumentGestures();
   clearCommandStatus();
   resetOpenPhysicalScopeForTests();
@@ -466,19 +484,35 @@ describe('Text Commit when another edit is accepted while its own write fails (P
     expect(draftText()).toBe('');
   });
 
-  it('a replacement followed by a fault adds one entry, and a second Commit adds none', () => {
-    mount();
+  /** An edit of a committed layer whose accepted write is followed by a throw. Returns what reached the window. */
+  const replaceThenThrow = () => {
     const edited = otherLayer();
     draftAt(0, 'Changed', { editingLayerId: edited });
-    const overlay = live().store.toolOverlayRef.current!;
-    vi.spyOn(overlay, 'getContext').mockImplementationOnce(() => {
-      throw new Error('overlay unavailable');
+    const thrown = vi.fn(() => {
+      fault.afterAccept = null;
+      throw new Error('observer failed');
     });
-
+    fault.afterAccept = thrown;
     press();
+    expect(thrown).toHaveBeenCalledTimes(1);
+  };
+
+  it('a replacement that throws after acceptance adds one entry, and the next Commit adds none', () => {
+    mount();
+    replaceThenThrow();
+    expect(live().store.history).toHaveLength(2);
+
     if (draftText() === 'Changed') press();
 
     expect(live().store.history).toHaveLength(2);
+    expect(draftText()).toBe('');
+  });
+
+  // Fails on purpose: unlike the create arm, the replacement arm does not spend an accepted draft when a throw follows.
+  it.fails('a replacement that throws after acceptance spends its draft at once', () => {
+    mount();
+    replaceThenThrow();
+
     expect(draftText()).toBe('');
   });
 
@@ -493,13 +527,31 @@ describe('Text Commit when another edit is accepted while its own write fails (P
     expect(draftText()).toBe('');
   });
 
-  // Fails on purpose: the finishing Commit clears the draft slot whatever now stands in it.
-  it.fails('a newer draft published during the build is not cleared by the older Commit', () => {
-    mount();
+  /** Publishes a newer draft from inside the build of the one being committed. Answers whether the build ran. */
+  const newerDraftDuringBuild = () => {
+    const seen = { built: false };
     processor.mockImplementationOnce(() => () => {
+      seen.built = true;
       live().tool.setToolArgs({ ...draft(), text: 'Newer' } as ToolArgs);
       return built();
     });
+    return seen;
+  };
+
+  it('a newer draft published during the build does not stop the older Commit', () => {
+    mount();
+    const seen = newerDraftDuringBuild();
+
+    press();
+
+    expect(seen.built).toBe(true);
+    expect(live().store.history).toHaveLength(1);
+  });
+
+  // Fails on purpose: the finishing Commit clears the draft slot whatever now stands in it.
+  it.fails('a newer draft published during the build is not cleared by the older Commit', () => {
+    mount();
+    newerDraftDuringBuild();
 
     press();
 
