@@ -38,6 +38,27 @@ vi.mock('../display-backing.ts', async (importOriginal) => {
   };
 });
 
+/** Makes the provider's `failAt`-th status update from now throw, once. Zero: every update runs. */
+const notifications = vi.hoisted(() => ({ failAt: 0, threw: 0 }));
+vi.mock('react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('react')>();
+  const useState = (initial: unknown) => {
+    const [value, set] = actual.useState(initial);
+    const guarded = actual.useCallback((next: unknown) => {
+      if (notifications.failAt > 0 && new Error().stack?.includes('/SecondPhotoProvider.tsx')) {
+        notifications.failAt -= 1;
+        if (notifications.failAt === 0) {
+          notifications.threw += 1;
+          throw new Error('a notification threw');
+        }
+      }
+      set(next);
+    }, []);
+    return [value, guarded];
+  };
+  return { ...actual, useState: useState as typeof actual.useState };
+});
+
 /**
  * A staged canvas that could not be freed: the page keeps its exact retirement, as the real surfaces do, and the add's waiter runs
  * once that succeeds. The real surfaces run otherwise.
@@ -300,6 +321,8 @@ function setUp() {
   charge.mode = 'charge';
   charge.asked = 0;
   canvas.stuck = false;
+  notifications.failAt = 0;
+  notifications.threw = 0;
   brush.previews = 0;
   brush.layers = 0;
   ledger = new WorkspaceMemoryLedger(BUDGET);
@@ -532,6 +555,30 @@ describe('an accepted second photo whose screen cannot be charged yet', () => {
       expect(charged().openReservations).toBe(0);
       await stroke();
       expect(brush.layers).toBeGreaterThan(0);
+    }
+  );
+
+  it.each([1, 2])(
+    'ends the custody once and settles the receipt when status update %i of a successful retry throws',
+    async (failAt) => {
+      await addOwedPhoto();
+      const owed = charged();
+      const resizes = resize.asked;
+
+      charge.mode = 'charge';
+      notifications.failAt = failAt;
+      await pressTryAgain();
+
+      expect(notifications.threw).toBe(1);
+      expect(charge.asked).toBe(2);
+      expect(custody()).toBe('free');
+      expect(resize.asked).toBe(resizes + 1);
+      expect(charged()).toEqual({
+        availableBytes: owed.availableBytes + SCRATCH_BYTES,
+        liveBytes: owed.liveBytes,
+        openReservations: 0,
+      });
+      expect(pageView().hasUnsettledMemory()).toBe(false);
     }
   );
 
