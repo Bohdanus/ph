@@ -45,6 +45,83 @@ beforeEach(() => {
   } as unknown as CanvasRenderingContext2D);
   canvasWidth = vi.spyOn(HTMLCanvasElement.prototype, 'width', 'set');
 });
+
+describe.each(['layer', 'composite'] as const)('decoded %s observation consistency', (kind) => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  function decode(image: { width: number; height: number; data: Uint8ClampedArray }) {
+    decoder.readPsd.mockReturnValue({ children: kind === 'layer' ? [leaf()] : [] });
+    (kind === 'layer' ? decoder.getLayerImageData : decoder.getCompositeImageData).mockReturnValue(image);
+  }
+
+  it('uploads the exact byte view it validates, even when the getter changes', async () => {
+    const checked = bytes(8);
+    const later = bytes(4);
+    const read = vi.fn().mockReturnValueOnce(checked).mockReturnValue(later);
+    decode({
+      width: 2,
+      height: 1,
+      get data() {
+        return read();
+      },
+    });
+
+    await loadPsd(header());
+
+    expect(setPixels).toHaveBeenCalledExactlyOnceWith(checked);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('uses the checked bytes in the zero-copy upload path', async () => {
+    const checked = new Uint8ClampedArray([1, 2, 3, 255, 4, 5, 6, 128]);
+    const read = vi.fn().mockReturnValueOnce(checked).mockReturnValue(bytes(4));
+    class ViewImageData {
+      readonly data: Uint8ClampedArray;
+      readonly width: number;
+      readonly height: number;
+      constructor(data: Uint8ClampedArray, width: number, height: number) {
+        this.data = data;
+        this.width = width;
+        this.height = height;
+      }
+    }
+    vi.stubGlobal('ImageData', ViewImageData);
+    decode({
+      width: 2,
+      height: 1,
+      get data() {
+        return read();
+      },
+    });
+
+    await loadPsd(header());
+
+    expect(createImageData).not.toHaveBeenCalled();
+    expect(putImageData).toHaveBeenCalledOnce();
+    const uploaded = putImageData.mock.calls[0][0] as ViewImageData;
+    expect(uploaded.data.buffer).toBe(checked.buffer);
+    expect(Array.from(uploaded.data)).toEqual(Array.from(checked));
+    expect([uploaded.width, uploaded.height]).toEqual([2, 1]);
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  it('allocates and uploads using the exact dimensions it validates', async () => {
+    const width = vi.fn().mockReturnValueOnce(2).mockReturnValue(3);
+    decode({
+      get width() {
+        return width();
+      },
+      height: 1,
+      data: bytes(8),
+    });
+
+    await loadPsd(header());
+
+    expect(canvasWidth).toHaveBeenCalledExactlyOnceWith(2);
+    expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+    expect(width).toHaveBeenCalledOnce();
+  });
+});
 afterEach(() => vi.restoreAllMocks());
 
 /**
