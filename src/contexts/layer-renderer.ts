@@ -719,8 +719,14 @@ export type PaintAdmission = Readonly<{
 export type PaintPreparation = Readonly<{
   /** Called once, before the first allocation, with what the paint and its way back need; a refusal touches nothing. */
   admit?: (needed: PaintAdmission) => boolean;
-  /** Whether the target still belongs to the paint's owner: asked before the first destructive write and before putting back. */
+  /** Whether the target still belongs to the paint's owner: asked before anything is started and before the first destructive write. */
   stillCurrent?: () => boolean;
+  /**
+   * Whether the paint may still be PUT BACK: asked only by the way back, so an owner whose authority to start anything has ended
+   * (its command was released) can still keep the right to restore, while every forward write stays refused. Defaults to
+   * `stillCurrent`. It never permits a start: nothing allocates, draws or publishes under it.
+   */
+  rollbackCurrent?: () => boolean;
   /**
    * Every visible layer must be drawn: one that would be left out (no bitmap, a filter this browser cannot apply, arguments that
    * cannot be rendered) refuses the paint before the target is touched. Without it the paint is best effort, and the receipt
@@ -771,10 +777,10 @@ export type PreparedPaint = PaintRollback &
   }>;
 
 /**
- * A paint that failed AFTER it began to write the target and whose own putting back failed too: the target is cleared or
- * partial and its old paint mark is forgotten. The one private copy is still held, so that the owner under which the paint was
- * made puts the old pixels back with `restore()` (asked again while it says 'kept') or, for a caller that repaints anyway, gives
- * the copy up with `abandon()`. There is nothing to accept.
+ * A paint that failed AFTER it began to write the target: the target is cleared or partial and its old paint mark is forgotten.
+ * Nothing has been put back yet, and the renderer never does it by itself. The one private copy is held, so that the owner under
+ * which the paint was made puts the old pixels back with `restore()` (the one guarded way back; asked again while it says 'kept')
+ * or, for a caller that repaints anyway, gives the copy up with `abandon()`. There is nothing to accept.
  */
 export type FailedPaint = PaintRollback &
   Readonly<{
@@ -784,10 +790,10 @@ export type FailedPaint = PaintRollback &
   }>;
 
 /**
- * What a paint attempt leaves. Null: nothing was painted, or whatever was painted has been put back exactly, and every surface
- * the attempt made has been given back or is owed to the page (a surface that would not empty stays a registered debt, which
- * the page settles and which this result does not report). A receipt: the paint stands, pending the owner's verdict. A failed
- * paint: see `FailedPaint`; null never means "failed after writing".
+ * What a paint attempt leaves. Null: nothing was written to the target (refused or failed before its first destructive write),
+ * and every surface the attempt made has been given back or is owed to the page (a surface that would not empty stays a
+ * registered debt, which the page settles and which this result does not report). A receipt: the paint stands, pending the
+ * owner's verdict. A failed paint: see `FailedPaint`; a write that began is always a receipt, never null.
  */
 export type PaintPreparationResult = PreparedPaint | FailedPaint | null;
 
@@ -1052,6 +1058,27 @@ function prepareLayersPaintAttempt(
     let shownBefore: ShownPaint | undefined;
     const mine: ShownPaint = { complete: null };
     let targetPhase: 'validate' | 'snapshot' = 'validate';
+    // The one way back: the copy, the geometry, the ratio, the mark and the identity of this paint, judged by the rollback authority.
+    const holdOf = (surface: SnapshotSurface) =>
+      holdPaint(
+        canvas,
+        surface,
+        previousSize,
+        previousBackingScale,
+        previousPaint,
+        preparation.rollbackCurrent ?? preparation.stillCurrent,
+        mine,
+        shownBefore
+      );
+    // A write that failed after it began is never put back here: the receipt is made, and the copy detached from this function's
+    // cleanup, and the old pixels come back through `restore()` only, which asks the rollback authority and the paint identity.
+    const failedWrite = (provisional: MutableLayerRenderTelemetry['outcome'] | null): FailedPaint | null => {
+      if (!snapshot) return null;
+      if (telemetry && provisional) telemetry.outcome = provisional;
+      const failure = failureOf(holdOf(snapshot));
+      snapshot = null;
+      return failure;
+    };
     try {
       // Validate the target before any work so a missing context fails without resizing it.
       const validationContext = canvas.getContext('2d');
@@ -1086,29 +1113,8 @@ function prepareLayersPaintAttempt(
       }
       const context = canvas.getContext('2d');
       if (!context) {
-        // Resizing reset the old pixels, so attempt to restore them even though publish cannot proceed.
-        const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
-        if (restored) {
-          restorePaintedDocument(canvas, previousPaint);
-          showPaint(canvas, shownBefore);
-        }
-        if (telemetry) telemetry.outcome = restored ? 'target-context-missing-restored' : 'restore-failed';
-        if (restored || !snapshot) return null;
-        // The target is cleared and could not be put back: the only copy stays with the owner, not retired below.
-        const failure = failureOf(
-          holdPaint(
-            canvas,
-            snapshot,
-            previousSize,
-            previousBackingScale,
-            previousPaint,
-            preparation.stillCurrent,
-            mine,
-            shownBefore
-          )
-        );
-        snapshot = null;
-        return failure;
+        // Resizing reset the old pixels: the target is cleared, and the only copy goes to the owner to put back.
+        return failedWrite('target-context-missing-restored');
       }
       clearCanvasBackingStore(context);
       // Staging already contains device pixels. Reset the target transform so the blit copies them
@@ -1120,45 +1126,14 @@ function prepareLayersPaintAttempt(
       }
       mine.complete = skippedLayers === 0;
       // The private copy now belongs to the receipt; the staging surface is still given back below, on its own.
-      const receipt = receiptOf(
-        holdPaint(
-          canvas,
-          snapshot,
-          previousSize,
-          previousBackingScale,
-          previousPaint,
-          preparation.stillCurrent,
-          mine,
-          shownBefore
-        ),
-        skippedLayers === 0
-      );
+      const receipt = receiptOf(holdOf(snapshot), skippedLayers === 0);
       snapshot = null;
       return receipt;
     } catch (error) {
       if (needsRestore) {
-        const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
-        if (restored) {
-          restorePaintedDocument(canvas, previousPaint);
-          showPaint(canvas, shownBefore);
-        }
-        if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
-        if (!restored && snapshot) {
-          // The target is cleared or partial and could not be put back: the only copy stays with the owner, not retired below.
-          // The receipt is made, and the copy detached from this function's cleanup, before anything is reported.
-          const failure = failureOf(
-            holdPaint(
-              canvas,
-              snapshot,
-              previousSize,
-              previousBackingScale,
-              previousPaint,
-              preparation.stillCurrent,
-              mine,
-              shownBefore
-            )
-          );
-          snapshot = null;
+        // The target is cleared or partial: the receipt is made before anything is reported, and the old pixels come back through it.
+        const failure = failedWrite('publish-failed-restored');
+        if (failure) {
           reportQuietly('Unable to publish runtime layer presentation', error);
           return failure;
         }
@@ -1199,8 +1174,11 @@ function drawLayersToCanvasAttempt(
   );
   if (!prepared) return false;
   if (prepared.kind === 'failed') {
-    // The ordinary draw has no owner to hand a failed paint to: the copy is given back as it always was, and the next draw repaints.
-    prepared.abandon();
+    // The ordinary draw is its own owner: the old pixels are put back through the one guarded way back, as it always did. When they
+    // cannot be, the copy is given back as it always was (it stays owed to the page) and the next draw repaints.
+    const answer = prepared.restore();
+    if (answer !== 'restored' && telemetry) telemetry.outcome = 'restore-failed';
+    if (answer === 'kept') prepared.abandon();
     return false;
   }
   // The ordinary draw has no later owner to ask: what it painted stays, and giving the copy back cannot change that.
@@ -1212,9 +1190,9 @@ function drawLayersToCanvasAttempt(
  * Paints like `drawLayersToCanvas` but keeps the one private copy of the previous presentation in the returned receipt instead of
  * giving it back, so an owner that judges the paint afterwards (the History switch) can accept it or put the old pixels back
  * without drawing again. The surfaces it paints on are read back: a staging surface or a target that did not take its size and
- * ratio does not receive a paint reported complete. Null when nothing was painted or what was painted has been put back exactly
+ * ratio does not receive a paint reported complete. Null when nothing was written to the target
  * (a surface that would not empty can still be a registered page debt), a `FailedPaint` (never null) when the paint failed after
- * it began to write the target and could not put the old presentation back. Dormant: no production caller yet.
+ * it began to write the target: the old presentation is put back through its `restore()` only. Dormant: no production caller yet.
  */
 export function prepareLayersPaint(
   canvas: HTMLCanvasElement,
