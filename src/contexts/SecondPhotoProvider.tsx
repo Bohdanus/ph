@@ -965,10 +965,12 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       {/* After the app, so the app stays its container's first element. */}
       <span ref={hostRef} hidden />
       {notice && (
-        // At the top, clear of the footer's photo carousel. The terminal warning cannot be dismissed, so it sits above the
-        // carousel and footer instead, where it covers no menu for the rest of the page's life, and lets the pointer through.
+        // An ordinary message sits at the top, clear of the footer's photo carousel, until it is dismissed. The two that
+        // cannot be dismissed let the pointer through. The reload warning sits above the carousel and footer, where it
+        // covers no menu. The retry sits over the middle of the canvas, which refuses edits meanwhile: at the top the file
+        // notice of a refused command covers it, and at the bottom it covers the carousel on a narrow screen.
         <div
-          className={`fixed ${terminalCustodyUnknown ? 'pointer-events-none bottom-36' : 'top-14'} left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg`}
+          className={`fixed ${terminalCustodyUnknown ? 'pointer-events-none bottom-36' : displayOwed ? 'pointer-events-none top-1/2 w-max -translate-y-1/2' : 'top-14'} left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg`}
         >
           <span role="status" aria-live="polite">
             {notice}
@@ -977,7 +979,11 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             // No dismiss: the held custody keeps ordinary commands out, and this is the way to the retry. (An Add or a Switch step also
             // retries the page's receipts before it asks for the custody; a retry that succeeds there leaves the custody to end in the
             // next microtask, so that one click is refused.)
-            <button type="button" className="font-semibold whitespace-nowrap underline" onClick={retryOwed}>
+            <button
+              type="button"
+              className="pointer-events-auto font-semibold whitespace-nowrap underline"
+              onClick={retryOwed}
+            >
               Try again
             </button>
           ) : (
