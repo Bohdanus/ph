@@ -296,6 +296,62 @@ describe('DrawToolArea', () => {
     }
   });
 
+  // PEWORK-2270: exactly zero opacity draws nothing, so it must add no layer and hold nothing.
+  it.each([
+    ['brush', 'pen'],
+    ['pencil', 'pen'],
+    ['draw', 'pen'],
+    ['draw', 'pen-dashed'],
+    ['draw', 'spray'],
+  ])('ignores a %s %s press at zero opacity', (toolName, penType) => {
+    toolArgsState.current = { ...toolArgsState.current, toolName, penType, alpha: 0 };
+    const frame = vi.spyOn(window, 'requestAnimationFrame');
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const { container } = render(<DrawToolArea overlayCtxRef={{ current: overlayCtx }} />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 40, clientY: 50 });
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(pointerState.activePointer).toBeNull();
+    fireEvent.pointerMove(toolArea, { button: 0, clientX: 120, clientY: 80 });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 120, clientY: 80 });
+
+    expect(createLayerFromToolMock).not.toHaveBeenCalled();
+    expect(drawLine).not.toHaveBeenCalled();
+    expect(frame).not.toHaveBeenCalled();
+    frame.mockRestore();
+  });
+
+  it.each([
+    ['a block stamp, which ignores opacity', { alpha: 0, blockStamp: true }],
+    ['a tiny opacity', { alpha: 0.001 }],
+  ])('still commits %s', (_, overrides) => {
+    toolArgsState.current = { ...toolArgsState.current, ...overrides };
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const { container } = render(<DrawToolArea overlayCtxRef={{ current: overlayCtx }} />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 40, clientY: 50 });
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 40, clientY: 50 });
+
+    expect(createLayerFromToolMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds no layer when the opacity reaches zero during a stroke, and lets go of the document', () => {
+    const overlayCtx = makeMockContext() as unknown as CanvasRenderingContext2D;
+    const ref = { current: overlayCtx };
+    const { container, rerender } = render(<DrawToolArea overlayCtxRef={ref} />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    fireEvent.pointerDown(toolArea, { button: 0, clientX: 40, clientY: 50 });
+    toolArgsState.current = { ...toolArgsState.current, alpha: 0 };
+    rerender(<DrawToolArea overlayCtxRef={ref} />);
+    fireEvent.pointerUp(toolArea, { button: 0, clientX: 120, clientY: 80 });
+
+    expect(createLayerFromToolMock).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
   it('does not create a layer when a paint stroke falls inside a sparse selection hole', () => {
     const pixels = new Uint8Array(100 * 100);
     pixels[0] = 1;
