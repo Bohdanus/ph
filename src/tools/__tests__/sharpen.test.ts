@@ -927,7 +927,7 @@ describe('sharpen stroke form', () => {
     expect({ amount, radius, threshold }).toEqual({ amount: 150, radius: 1.3, threshold: 0 });
   });
 
-  it('allocates three arrays of the region, the copy, the blur and the mask, and no fourth to blend into', () => {
+  it('allocates two arrays of the region, the copy and the blur the mask is combined into, and no third to blend into', () => {
     stroke({ strength: 50 });
     const image = vi.mocked(unsharpMask).mock.calls[0]![0];
     const regionBytes = image.width * image.height * 4;
@@ -944,8 +944,8 @@ describe('sharpen stroke form', () => {
     vi.stubGlobal('Uint8ClampedArray', Counted);
     stroke({ strength: 50 });
 
-    // The region copy, the Gaussian's output and the unsharp mask's output. A blend clone is a fourth.
-    expect(lengths.filter((length) => length === regionBytes)).toHaveLength(3);
+    // The region copy and the Gaussian's output, which the unsharp mask writes into. A blend clone is a third.
+    expect(lengths.filter((length) => length === regionBytes)).toHaveLength(2);
   });
 
   it('is deterministic: two runs over the same source give identical bytes', () => {
