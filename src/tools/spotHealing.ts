@@ -45,14 +45,15 @@ const dabSpan = (center: Point, radius: number, width: number, height: number): 
 
 /**
  * The raster rectangle holding every donor pixel these dabs can read, or the whole raster when that
- * rectangle is most of it, is empty, or is not a number.
+ * rectangle is most of it, is empty, or is not a number; null when no dab reaches the raster.
  *
  * `proximitySample` runs for the pixels a tip covers, which are less than `radius` from its center,
  * and for their 4-neighbours on the Poisson border, less than `radius + 1` away. For those it samples
  * less than `1.75 * radius + 1` from the center. Rounding and clamping keep such a sample between the
  * outward roundings of that reach, clamped the same way.
  */
-const donorSpan = (raster: Size, centers: Point[], radius: number): PixelSpan => {
+const donorSpan = (raster: Size, centers: Point[], radius: number): PixelSpan | null => {
+  let reaches = false;
   const reach = 1.75 * radius + 1;
   let left = Infinity;
   let top = Infinity;
@@ -60,6 +61,7 @@ const donorSpan = (raster: Size, centers: Point[], radius: number): PixelSpan =>
   let bottom = -Infinity;
   for (const center of centers) {
     if (!dabSpan(center, radius, raster.width, raster.height)) continue;
+    reaches = true;
     const near = clampPointToSize({ x: Math.floor(center.x - reach), y: Math.floor(center.y - reach) }, raster);
     const far = clampPointToSize({ x: Math.ceil(center.x + reach), y: Math.ceil(center.y + reach) }, raster);
     left = Math.min(left, near.x);
@@ -67,7 +69,8 @@ const donorSpan = (raster: Size, centers: Point[], radius: number): PixelSpan =>
     right = Math.max(right, far.x);
     bottom = Math.max(bottom, far.y);
   }
-  // No dab multiplies to +Infinity and a NaN bound to NaN, so neither passes as a region.
+  if (!reaches) return null;
+  // A NaN bound multiplies to NaN, so it does not pass as a region.
   const area = (right - left + 1) * (bottom - top + 1);
   return area < raster.width * raster.height * DONOR_REGION_MAX_SHARE
     ? { left, top, right, bottom }
@@ -161,8 +164,12 @@ const healStroke = (
   if (centers.length === 0) return;
 
   const image = ctx.getImageData(0, 0, raster.width, raster.height);
-  const donor = copyDonor(image.data, raster.width, donorSpan(raster, centers, settings.size / 2));
-  for (const center of centers) healDab(donor, image.data, raster, center, settings);
+  const span = donorSpan(raster, centers, settings.size / 2);
+  // The layer is still written back: a canvas round trip need not return partly transparent bytes unchanged.
+  if (span) {
+    const donor = copyDonor(image.data, raster.width, span);
+    for (const center of centers) healDab(donor, image.data, raster, center, settings);
+  }
   ctx.putImageData(image, 0, 0);
 };
 
