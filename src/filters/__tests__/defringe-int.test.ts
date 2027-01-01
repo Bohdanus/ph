@@ -722,6 +722,76 @@ const gateOf = (
   return fringeGateQ12(image.width, image.height, linear, alpha, lab, params);
 };
 
+describe('interleaved axial gate (PEWORK-2134)', () => {
+  // Distinct red/blue vs green changes, an opaque grayscale edge, and low-alpha fringe hues.
+  // These literal gate and full-output pins were measured against the original split-plane implementation.
+  const data = Uint8ClampedArray.of(
+    0, 0, 0, 255,
+    180, 26, 220, 255,
+    244, 244, 244, 255,
+    30, 180, 40, 255,
+    255, 255, 255, 255,
+    160, 20, 200, 0,
+    20, 170, 35, 1,
+    0, 0, 0, 255
+  );
+  const narrowParams = { ...DEFAULTS, fringeWidth: 0, reach: 1 };
+
+  it.each([
+    [8, 1],
+    [1, 8],
+  ])('clamps a thin %i x %i image on both axes', (width, height) => {
+    const image = { width, height, data: data.slice() };
+    const before = image.data.slice();
+    expect([...gateOf(image, narrowParams)]).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
+    expect([...gateOf(image, DEFAULTS)]).toEqual([0, 3358, 0, 2067, 0, 0, 0, 0]);
+    expect(sha(reduceColorFringingInt(image, DEFAULTS))).toBe(
+      '77ce419c1c9ca7dec59690f535cd21da61368874492da7b64b70489532180b4b'
+    );
+    expect(image.data).toEqual(before);
+  });
+
+  it('keeps the distinct channel gradients and corner clamps exact', () => {
+    const image = { width: 4, height: 2, data: data.slice() };
+    const partial = { ...narrowParams, purpleAmount: 40, greenAmount: 70 };
+    expect([...gateOf(image, narrowParams)]).toEqual([0, 1373, 0, 341, 0, 0, 0, 0]);
+    expect([...gateOf(image, partial)]).toEqual([0, 549, 0, 239, 0, 0, 0, 0]);
+    expect(sha(reduceColorFringingInt(image, partial))).toBe(
+      'cdaf0761a20d68ebd5582eba6ca164178e0cbec009992d4e71daf4285bfd31d5'
+    );
+    const gray = data.slice();
+    for (let i = 0; i < gray.length; i += 4) gray[i + 1] = gray[i + 2] = gray[i];
+    expect([...gateOf({ width: 4, height: 2, data: gray }, DEFAULTS)]).toEqual(Array(8).fill(0));
+  });
+
+  it('preserves the former zero-filled split plane for a missing final interleaved channel', () => {
+    const rgba = Uint8ClampedArray.of(
+      108, 188, 79, 255,
+      180, 206, 108, 255,
+      101, 161, 78, 255,
+      15, 198, 129, 255,
+      84, 180, 48, 255,
+      129, 74, 209, 255
+    );
+    const linear = new Int32Array(18);
+    const alpha = new Uint8Array(6).fill(255);
+    const lab = new Int32Array(18);
+    for (let i = 0; i < 6; i++) {
+      for (let c = 0; c < 3; c++) linear[i * 3 + c] = linearQ16(rgba[i * 4 + c]);
+      linearToOklabQ16(DECODE_Q20[rgba[i * 4]], DECODE_Q20[rgba[i * 4 + 1]], DECODE_Q20[rgba[i * 4 + 2]], lab, i * 3);
+    }
+    expect([...fringeGateQ12(3, 2, linear, alpha, lab, narrowParams)]).toEqual([157, 10, 37, 152, 158, 19]);
+    expect([...fringeGateQ12(3, 2, linear.subarray(0, -1), alpha, lab, narrowParams)]).toEqual([
+      195, 31, 281, 189, 293, 39,
+    ]);
+  });
+
+  it('retains the public single-plane Sobel output length and missing-sample behavior', () => {
+    const plane = Int32Array.of(0, 65536, 0, 32768, 65536);
+    expect([...sobelMagnitudeQ15(plane, 3, 2)]).toEqual([15597, 0, 0, 11941, 0]);
+  });
+});
+
 describe('reduceColorFringingInt against the float reference (the DF-1 contract)', () => {
   const fixtures = QUALITY_FIXTURES.map(({ name, make }) => ({ name, image: make() }));
   const runs = new Map<string, { float: Uint8ClampedArray; int: Uint8ClampedArray }>();
