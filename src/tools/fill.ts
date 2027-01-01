@@ -137,14 +137,17 @@ export const createAllLayersFillMask = (
   sample: DocumentSample,
   layerBounds: Pos,
   size: Size,
-  args: Pick<FillToolArgs, 'pos' | 'tolerance' | 'contiguous'>
+  args: Pick<FillToolArgs, 'pos' | 'tolerance' | 'contiguous'>,
+  readPixels: (bitmap: BitmapSource, size: Size) => ImageData | null = readSourcePixels
 ): FillMatch | null => {
   const { width, height } = sample.bitmap;
   // The flood fill answers `null` for an over-budget image, which here would read as "nothing matched".
   if (!isRasterSelectionSizeWithinBudget(width, height))
     throw new RangeError('The document is too large to sample all layers for a fill');
+  const imageData = readPixels(sample.bitmap, { width, height });
+  if (!imageData) return null;
   const region = createFloodFillMask(
-    readSourcePixels(sample.bitmap, { width, height }),
+    imageData,
     {
       x: snapToWhole(layerBounds.x + args.pos.x - sample.x),
       y: snapToWhole(layerBounds.y + args.pos.y - sample.y),
