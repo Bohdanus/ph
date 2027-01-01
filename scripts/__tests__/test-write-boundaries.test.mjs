@@ -577,8 +577,8 @@ const REVIEWED = {
 
   'agent-commit-profile.test.mjs': {
     scope:
-      'Each case creates and removes a disposable Git repository and linked task worktree under a unique OS temporary directory, copies scripts and hooks there, and runs real Git commits, merges and ref updates only in that fixture. Its node_modules link points to installed dependencies for module resolution; no production refs, network or database are touched.',
-    patterns: `filesystem-write:chmodSync=1 filesystem-write:cpSync=2 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=11 subprocess:spawnSync=1`,
+      'Each case creates and removes a disposable Git repository and linked task worktree under a unique OS temporary directory, copies scripts and hooks there, and runs real Git commits, merges and ref updates only in that fixture. Its node_modules link points to installed dependencies for module resolution; no production refs, network or database are touched. The trailer cases write a one-file stand-in for git (a disposable shell script that emulates a Git which joins a trailer to an unterminated line, and hands everything else to the real git) and a message file beside the fixture, in the same unique temporary directory, and put it in front of PATH for one in-process call.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:cpSync=2 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=13 subprocess:spawnSync=3`,
   },
   'merge-release.test.mjs': {
     scope: 'Git and filesystem fixtures use a unique temporary repository.',

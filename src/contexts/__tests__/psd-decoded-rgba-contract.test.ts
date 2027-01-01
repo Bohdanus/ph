@@ -183,3 +183,124 @@ describe('decoded PSD pixel buffers (PEWORK-1151)', () => {
     });
   });
 });
+
+/**
+ * `ImageData` here is a stand-in, because jsdom has none: it keeps the view it is given, as the native constructor
+ * does. What the real constructor accepts and uploads is proved in `e2e/decoded-rgba-upload.spec.ts`.
+ */
+describe('uploading validated pixels without a second RGBA copy (PEWORK-2089)', () => {
+  const pixels = [1, 2, 3, 255, 4, 5, 6, 128];
+  const sentinel = [9, 9, 9, 9];
+  const constructed = vi.fn();
+  class ViewImageData {
+    readonly data: Uint8ClampedArray;
+    readonly width: number;
+    readonly height: number;
+    constructor(data: Uint8ClampedArray, width: number, height: number) {
+      constructed();
+      this.data = data;
+      this.width = width;
+      this.height = height;
+    }
+  }
+  type Put = { data: Uint8ClampedArray; width: number; height: number };
+
+  /** The pixels 4 bytes into a larger buffer, with sentinels on both sides. */
+  const subview = (Kind: typeof Uint8Array | typeof Uint8ClampedArray, buffer: ArrayBufferLike) => {
+    const whole = new Uint8Array(buffer);
+    whole.set([...sentinel, ...pixels, ...sentinel]);
+    return { whole, data: new Kind(buffer as ArrayBuffer, 4, 8) };
+  };
+
+  const decodeAs = (place: 'leaf' | 'composite', data: unknown) => {
+    decoder.readPsd.mockReturnValue({ children: place === 'leaf' ? [leaf()] : [] });
+    decoder[place === 'leaf' ? 'getLayerImageData' : 'getCompositeImageData'].mockReturnValue(rgba(2, 1, data));
+  };
+
+  beforeEach(() => {
+    constructed.mockReset();
+    vi.stubGlobal('ImageData', ViewImageData);
+    createImageData.mockImplementation((width: number, height: number) => ({
+      width,
+      height,
+      data: new Uint8ClampedArray(width * height * 4),
+    }));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  describe.each(['leaf', 'composite'] as const)('a %s', (place) => {
+    it.each([Uint8Array, Uint8ClampedArray])(
+      'uploads the same byte range of a %o subview, allocating no second buffer',
+      async (Kind) => {
+        const { whole, data } = subview(Kind, new ArrayBuffer(16));
+        decodeAs(place, data);
+
+        await loadPsd(header());
+
+        expect(createImageData).not.toHaveBeenCalled();
+        expect(putImageData).toHaveBeenCalledExactlyOnceWith(expect.anything(), 0, 0);
+        const put = putImageData.mock.calls[0][0] as Put;
+        expect(put.data.buffer).toBe(whole.buffer);
+        expect([put.data.byteOffset, put.data.byteLength, put.width, put.height]).toEqual([4, 8, 2, 1]);
+        expect(Array.from(put.data)).toEqual(pixels);
+        expect(Array.from(whole)).toEqual([...sentinel, ...pixels, ...sentinel]);
+      }
+    );
+
+    const resizable = () => {
+      const Resizable = ArrayBuffer as unknown as new (length: number, options: object) => ArrayBuffer;
+      return subview(Uint8Array, new Resizable(16, { maxByteLength: 32 })).data;
+    };
+
+    it.each([
+      ['a shared buffer', () => subview(Uint8Array, new SharedArrayBuffer(16)).data],
+      ['a resizable buffer', resizable],
+      ['a buffer of another realm', () => runInNewContext(`new Uint8Array([${pixels}])`) as Uint8Array],
+    ])('copies a view of %s without offering it to the constructor', async (_label, make) => {
+      decodeAs(place, make());
+
+      await loadPsd(header());
+
+      expect(constructed).not.toHaveBeenCalled();
+      expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+      expect(Array.from((putImageData.mock.calls[0][0] as Put).data)).toEqual(pixels);
+    });
+
+    it.each([
+      ['there is no ImageData constructor', undefined],
+      [
+        'the constructor refuses the view',
+        class {
+          constructor() {
+            throw new TypeError('refused');
+          }
+        },
+      ],
+    ])('copies an offset view when %s', async (_label, constructor) => {
+      vi.stubGlobal('ImageData', constructor);
+      const { whole, data } = subview(Uint8Array, new ArrayBuffer(16));
+      decodeAs(place, data);
+
+      await loadPsd(header());
+
+      expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+      const put = putImageData.mock.calls[0][0] as Put;
+      expect(put.data.buffer).not.toBe(whole.buffer);
+      expect(Array.from(put.data)).toEqual(pixels);
+    });
+
+    it('does not retry a refused upload by copying, and retires the canvas', async () => {
+      const failure = new Error('put refused');
+      putImageData.mockImplementation(() => {
+        throw failure;
+      });
+      decodeAs(place, subview(Uint8Array, new ArrayBuffer(16)).data);
+
+      await expect(loadPsd(header())).rejects.toBe(failure);
+
+      expect(putImageData).toHaveBeenCalledTimes(1);
+      expect(createImageData).not.toHaveBeenCalled();
+      expect(canvasWidth.mock.calls).toEqual([[2], [0]]);
+    });
+  });
+});

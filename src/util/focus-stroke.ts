@@ -65,25 +65,39 @@ export const blendThroughCoverage = (
   coverage: Float32Array,
   strength0to100: number
 ): Uint8ClampedArray => {
-  if (source.length !== filtered.length || source.length !== coverage.length * 4) {
+  const out = new Uint8ClampedArray(source);
+  blendThroughCoverageInPlace(out, filtered, coverage, strength0to100);
+  return out;
+};
+
+/**
+ * `blendThroughCoverage` written over its own source: `target` holds the source bytes on entry and the
+ * blend on return, and no array is allocated. Only for a caller that OWNS `target` (a private read-back
+ * or copy that nothing else reads as the source afterwards); `filtered` must not share its memory.
+ */
+export const blendThroughCoverageInPlace = (
+  target: Uint8ClampedArray,
+  filtered: Uint8ClampedArray,
+  coverage: Float32Array,
+  strength0to100: number
+): void => {
+  if (target.length !== filtered.length || target.length !== coverage.length * 4) {
     throw new RangeError('blendThroughCoverage requires source, filtered and coverage of matching extent');
   }
 
   const strength = Number.isFinite(strength0to100) ? Math.min(100, Math.max(0, strength0to100)) : 0;
   const amount = strength / 100;
-  const out = new Uint8ClampedArray(source);
-  if (amount === 0) return out;
+  if (amount === 0) return;
 
   for (let pixel = 0; pixel < coverage.length; pixel++) {
     const weight = coverage[pixel] * amount;
     if (!(weight > 0)) continue;
     const base = pixel * 4;
     for (let channel = 0; channel < 4; channel++) {
-      const from = source[base + channel];
-      out[base + channel] = Math.round(from + (filtered[base + channel] - from) * weight);
+      const from = target[base + channel];
+      target[base + channel] = Math.round(from + (filtered[base + channel] - from) * weight);
     }
   }
-  return out;
 };
 
 /**
@@ -122,37 +136,51 @@ export const blendThroughCoveragePremultiplied = (
   coverage: Float32Array,
   strength0to100: number
 ): Uint8ClampedArray => {
-  if (source.length !== filtered.length || source.length !== coverage.length * 4) {
+  const out = new Uint8ClampedArray(source);
+  blendThroughCoveragePremultipliedInPlace(out, filtered, coverage, strength0to100);
+  return out;
+};
+
+/**
+ * `blendThroughCoveragePremultiplied` written over its own source, under the ownership rule of
+ * `blendThroughCoverageInPlace`. Order matters: a pixel's source alpha is read before its alpha byte is
+ * written, and each colour byte is read only by the step that overwrites it.
+ */
+export const blendThroughCoveragePremultipliedInPlace = (
+  target: Uint8ClampedArray,
+  filtered: Uint8ClampedArray,
+  coverage: Float32Array,
+  strength0to100: number
+): void => {
+  if (target.length !== filtered.length || target.length !== coverage.length * 4) {
     throw new RangeError('blendThroughCoveragePremultiplied requires source, filtered and coverage of matching extent');
   }
 
   const strength = Number.isFinite(strength0to100) ? Math.min(100, Math.max(0, strength0to100)) : 0;
   const amount = strength / 100;
-  const out = new Uint8ClampedArray(source);
-  if (amount === 0) return out;
+  if (amount === 0) return;
 
   for (let pixel = 0; pixel < coverage.length; pixel++) {
     const weight = coverage[pixel] * amount;
     if (!(weight > 0)) continue;
     const base = pixel * 4;
-    const sourceAlpha = source[base + 3];
+    const sourceAlpha = target[base + 3];
     const filteredAlpha = filtered[base + 3];
     const alpha = sourceAlpha + (filteredAlpha - sourceAlpha) * weight;
     const alphaByte = Math.round(alpha);
-    out[base + 3] = alphaByte;
+    target[base + 3] = alphaByte;
     if (alphaByte === 0) {
-      out[base] = 0;
-      out[base + 1] = 0;
-      out[base + 2] = 0;
+      target[base] = 0;
+      target[base + 1] = 0;
+      target[base + 2] = 0;
       continue;
     }
     for (let channel = 0; channel < 3; channel++) {
-      const from = source[base + channel] * sourceAlpha;
+      const from = target[base + channel] * sourceAlpha;
       const to = filtered[base + channel] * filteredAlpha;
-      out[base + channel] = Math.round((from + (to - from) * weight) / alpha);
+      target[base + channel] = Math.round((from + (to - from) * weight) / alpha);
     }
   }
-  return out;
 };
 
 /** A rectangle of whole frame pixels. */

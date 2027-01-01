@@ -495,6 +495,27 @@ describe('blur stroke form', () => {
     expect(data.length).toBe(width * height * 4);
   });
 
+  it('allocates two arrays of the region, the read-back and the blur, and no third copy to blend into', () => {
+    stroke({ strength: 50 });
+    const [, width, height] = vi.mocked(gaussianBlurRgba8).mock.calls[0]!;
+    const regionBytes = width * height * 4;
+    // The frame is larger than the region, so the canvas's own arrays are not counted.
+    expect(regionBytes).toBeLessThan(frame.width * frame.height * 4);
+
+    const lengths: number[] = [];
+    class Counted extends Uint8ClampedArray {
+      constructor(...args: ConstructorParameters<typeof Uint8ClampedArray>) {
+        super(...args);
+        lengths.push(this.length);
+      }
+    }
+    vi.stubGlobal('Uint8ClampedArray', Counted);
+    stroke({ strength: 50 });
+
+    // The recorder's `getImageData` and the Gaussian's output. A blend clone is a third.
+    expect(lengths.filter((length) => length === regionBytes)).toHaveLength(2);
+  });
+
   it('is deterministic: two runs over the same source give identical bytes, and no random number is drawn', () => {
     const random = vi.spyOn(Math, 'random');
     try {

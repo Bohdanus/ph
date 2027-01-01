@@ -155,9 +155,11 @@ export function gaussianBlurRgba8(
   // Pass 1 buffers: horizontal
   // tcBuffer stores Tc = (C_c + 8192) >> 14 for R,G,B (3 channels)
   // taBuffer stores Ta = (A + 32) >> 6 for alpha
+  // Both fit 16 bits: no weight is negative and they sum to 16384, so Tc <= 255 * 255 = 65025 and
+  // Ta <= 255 * 256 = 65280. gaussian.test.ts proves the sign for every radius in range.
   const pixelCount = w * ht;
-  const tcBuffer = new Uint32Array(pixelCount * 3);
-  const taBuffer = new Uint32Array(pixelCount);
+  const tcBuffer = new Uint16Array(pixelCount * 3);
+  const taBuffer = new Uint16Array(pixelCount);
 
   // Pass 1: horizontal convolution
   for (let y = 0; y < ht; y++) {

@@ -42,11 +42,15 @@ export function agentCommitIdentity(cwd = process.cwd(), env = process.env) {
   }
 }
 
+// A trailer block ends in a newline. Some Git versions join a trailer to a last line that has none (a merge message taken from
+// `-m merge` is one), with no blank line between them, and the result is no trailer at all: the final guard then refuses the commit.
+export const withTerminalNewline = (message) => (message.endsWith('\n') ? message : message + '\n');
+
 export function addAgentChat(path, { cwd = process.cwd(), env = process.env } = {}) {
   const identity = agentCommitIdentity(cwd, env);
   if (!identity) return;
   const messagePath = resolve(cwd, path);
-  const message = readFileSync(messagePath, 'utf8');
+  const message = withTerminalNewline(readFileSync(messagePath, 'utf8'));
   const trailers = git(cwd, ['interpret-trailers', '--parse'], message);
   if (/^chat\s*:/im.test(trailers)) {
     if (!hasChatTrailer(message, { cwd, env, expectedChat: identity }))
@@ -54,8 +58,12 @@ export function addAgentChat(path, { cwd = process.cwd(), env = process.env } = 
     return;
   }
   // Pinned landings never enter this path; the final guard checks their trailers.
-  const updated = git(cwd, ['interpret-trailers', '--trailer', `Chat: ${identity}`], message);
-  writeFileSync(messagePath, updated + '\n');
+  const updated = git(cwd, ['interpret-trailers', '--trailer', `Chat: ${identity}`], message) + '\n';
+  // Read back by the parser the final guard uses: a message that carries no exactly-one, exactly-this Chat trailer is never written,
+  // so the refusal names the cause here and not at the end of the commit.
+  if (!hasChatTrailer(updated, { cwd, env, expectedChat: identity }))
+    throw new Error('Chat trailer could not be inserted as a valid trailer');
+  writeFileSync(messagePath, updated);
 }
 
 if (isEntryPoint(import.meta.url)) {
