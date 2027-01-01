@@ -577,3 +577,36 @@ test.describe('Options-bar More browser contract', () => {
     await expect(undo).toBeEnabled();
   });
 });
+
+test('the reason a selection tool is unavailable stays on the bar at 1024px (PEWORK-2031)', async ({ page }) => {
+  test.setTimeout(MORE_CONTRACT_TIMEOUT_MS);
+  await openWorkspace(page, { width: 1024, height: 800 });
+  // One row more than the largest document the colour-based selection tools accept.
+  await page.getByTestId('header-file-menu-button').click();
+  await page.getByTestId('header-file-new-button').click();
+  await page.getByTestId('new-image-width-input').fill('4097');
+  await page.getByTestId('new-image-height-input').fill('4096');
+  await page.getByTestId('new-image-dialog-submit-button').click();
+  await expect(page.getByTestId('footer-dimensions')).toContainText('4097 × 4096');
+
+  await openToolFlyout(page, 'quick-selection');
+  await selectFromFlyout(page, { toolName: 'quick-selection', label: 'Quick Selection Tool' });
+  const notice = optionsBar(page).getByRole('status').filter({ hasText: 'Color-based selection is unavailable' });
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  // The narrowest mouse window has no room for all of it, so the bar has a More button, and it must not cover the text.
+  await expect(moreButton(page)).toBeVisible();
+  const coveredByMore = async () => {
+    const [text, more] = [await notice.boundingBox(), await moreButton(page).boundingBox()];
+    return !text || !more || (text.x + text.width > more.x && more.x + more.width > text.x);
+  };
+  await expect.poll(coveredByMore).toBe(false);
+  const [bar, box] = [await optionsBar(page).boundingBox(), await notice.boundingBox()];
+  expect(box!.y).toBeGreaterThanOrEqual(bar!.y);
+  expect(box!.y + box!.height).toBeLessThanOrEqual(bar!.y + bar!.height);
+  await moreButton(page).click();
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  await moreButton(page).click();
+  await expect(notice).toBeInViewport({ ratio: 1 });
+  await expect.poll(coveredByMore).toBe(false);
+  await page.screenshot({ path: test.info().outputPath('selection-budget-notice.png') });
+});
