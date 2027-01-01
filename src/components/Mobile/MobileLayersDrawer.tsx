@@ -10,7 +10,7 @@ import React, {
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
-import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
+import { getLiveLayer, getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { getHistoryItemTitle, useHistory } from '../../contexts/useHistory.ts';
 import { refuseWhileForegroundHeld } from '../../contexts/foreground-authority.ts';
 import { isDocumentGestureOpen, refuseWhileOperationHeld } from '../../hooks/document-gesture.ts';
@@ -39,8 +39,19 @@ interface RenameSession {
 }
 
 export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, onClose }) => {
-  const [{ layers, activeLayerId, history, historyIndex, totalSize, documentFrame, documentId, documentRevision }] =
-    useStore();
+  const [
+    {
+      layers,
+      activeLayerId,
+      history,
+      historyIndex,
+      totalSize,
+      documentFrame,
+      documentId,
+      documentRevision,
+      getCurrentState,
+    },
+  ] = useStore();
   const {
     createBlankLayer,
     toggleVisibility,
@@ -265,6 +276,8 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
   };
 
   const selectLayer = (id: LayerId) => {
+    // A row can outlive its layer or its document until React renders again: nothing is committed for it (PEWORK-2154).
+    if (!getLiveLayer(getCurrentState(), documentId, id)) return;
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id || activeLayerId === id) return;
       // An accepted edit still running, or a file being opened, refuses the choice before the draft is committed
