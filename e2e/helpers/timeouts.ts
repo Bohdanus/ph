@@ -180,3 +180,6 @@ export const DECODED_RGBA_UPLOAD_12MP_TEST_TIMEOUT_MS = 120_000;
 
 /** Regional and whole-raster rectangle masks compared over a case matrix and 12 and 25 megapixel rasters. */
 export const RECTANGLE_REGION_PARITY_TEST_TIMEOUT_MS = 180_000;
+
+/** Old and new Eraser selection coverage compared byte for byte over a case matrix and 12 and 25 megapixel rasters. */
+export const ERASER_RECTANGLE_REGION_PARITY_TEST_TIMEOUT_MS = 300_000;
