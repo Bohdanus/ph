@@ -11,7 +11,7 @@ import { clearCanvasBackingStore, resetOverlayAlpha } from '../../util/canvas.ts
 import type { Point, Size } from '../../contexts/general-types.ts';
 import { COLOR_SAMPLER_HIT_RADIUS, type ColorSampler, type ColorSamplerToolArgs } from '../../tools/colorSampler.ts';
 import { readColorSampler } from '../../tools/color-sampler-readback.ts';
-import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
+import { captureSamplingSource, isAcceptedPhoto } from './samplingSource.ts';
 import {
   addColorSampler,
   colorSamplerAt,
@@ -32,6 +32,9 @@ type SamplerDrag = {
   sampler: ColorSampler;
   epoch: number;
   pointerId: number;
+  /** The photo the press began on, and the replacement of it: a same-id reset keeps the marker list's identity. */
+  documentId: string;
+  documentRevision: number;
 };
 
 const isCurrentDrag = (drag: SamplerDrag) => isCurrentColorSampler(drag.sampler, drag.epoch);
@@ -145,7 +148,8 @@ const isInsideFrame = (point: Point, frame: Size): boolean =>
  * <https://helpx.adobe.com/photoshop/using/viewing-histograms-pixel-values.html>
  */
 export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerToolAreaProps) => {
-  const [{ canvasRef, containerRef, totalSize, documentId, documentFrame, renderSelector, viewState }] = useStore();
+  const [store] = useStore();
+  const { containerRef, totalSize, documentId, documentRevision, documentFrame, viewState, getCurrentState } = store;
   const frame = documentFrame;
   const { toolArgs } = useCurrentTool();
   const samplers = useColorSamplers();
@@ -177,9 +181,12 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
 
   // A change of document id, frame origin or frame size means the samplers no longer belong to the frame
   // on screen, and the store drops them. See the store's own doc.
+  // This effect can run after the Store accepted another photo, whose list is not this render's to reset.
   useEffect(() => {
-    syncColorSamplerFrame({ documentId, x: frame.x, y: frame.y, width: frame.width, height: frame.height });
-  }, [documentId, frame.x, frame.y, frame.width, frame.height]);
+    const rendered = { x: frame.x, y: frame.y, width: frame.width, height: frame.height };
+    if (!isAcceptedPhoto(getCurrentState(), { documentId, documentRevision, documentFrame: rendered })) return;
+    syncColorSamplerFrame({ documentId, ...rendered });
+  }, [documentId, documentRevision, frame.x, frame.y, frame.width, frame.height, getCurrentState]);
 
   useEffect(() => {
     const ctx = overlayCtxRef?.current;
@@ -210,10 +217,23 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     [overlayCtxRef]
   );
 
+  /** Whether a held marker is still the accepted photo's, in the marker list it was picked up from. */
+  const isHeldDrag = (drag: SamplerDrag) =>
+    drag.documentId === documentId &&
+    drag.documentRevision === documentRevision &&
+    captureSamplingSource(store).isCurrent() &&
+    isCurrentDrag(drag);
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     if (toolArgs.toolName !== 'color-sampler') return;
-    if (!isPointerDownValid(event)) return;
+    const source = captureSamplingSource(store);
+    if (!source.isCurrent() || !isPointerDownValid(event)) return;
+    // Admission calls out (the viewport measurement, pointer capture), and another photo can be accepted from there.
+    if (!source.isCurrent()) {
+      releasePointer();
+      return;
+    }
     clearDrag();
     event.preventDefault();
 
@@ -230,7 +250,13 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     // A press inside a marker moves it. Adobe does not publish a tolerance, so
     // `COLOR_SAMPLER_HIT_RADIUS` is this app's number and is declared as one in `colorSampler.ts`.
     if (hit) {
-      draggingRef.current = { sampler: hit, epoch: colorSamplerEpoch(), pointerId: event.pointerId };
+      draggingRef.current = {
+        sampler: hit,
+        epoch: colorSamplerEpoch(),
+        pointerId: event.pointerId,
+        documentId,
+        documentRevision,
+      };
       return;
     }
 
@@ -239,11 +265,11 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     // During replay, the visible canvas is the previous accepted presentation, not the requested
     // history state. Do not create a measurement from that stale image, nor from one still marked with
     // another document.
-    const canvas = canvasRef.current;
-    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvas, documentId)) return;
+    if (!source.mayReadPixels()) return;
 
     const args = toolArgs as ColorSamplerToolArgs;
-    const readback = readColorSampler(canvas, pointer, args.sampleSize, totalSize);
+    const readback = readColorSampler(source.canvas, pointer, args.sampleSize, totalSize);
+    if (!source.mayReadPixels()) return;
     if (!readback.ok) {
       console.error(readback.reason, 'the color sampler cannot read the composited canvas');
       return;
@@ -258,7 +284,7 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     if (!isPointerMoveValid(event)) return;
     const dragging = draggingRef.current;
     if (!dragging) return;
-    if (!isCurrentDrag(dragging)) {
+    if (!isHeldDrag(dragging)) {
       clearDrag();
       return;
     }
@@ -271,7 +297,7 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     const dragging = clearDrag();
     if (!dragging) return;
     const pointer = getLocalCoords(event);
-    if (!isCurrentDrag(dragging)) return;
+    if (!isHeldDrag(dragging)) return;
     // Adobe's first removal, tested on RELEASE rather than during the move for the Ruler's reason: a
     // drag out and back is one ordinary gesture and only the end of it is a decision.
     if (!isInsideFrame(pointer, totalSize)) {

@@ -17,6 +17,10 @@ const store = {
   containerRef: { current: document.createElement('div') },
   totalSize: size,
   documentId: 'sampler-drag',
+  documentRevision: 0,
+  // The accepted state of this stand-in is always the rendered one.
+  getCurrentState: (): unknown => store,
+  isStoreMounted: () => true,
   documentFrame: frame,
   renderSelector: { source: 'legacy' },
 };
