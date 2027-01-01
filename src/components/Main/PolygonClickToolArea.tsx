@@ -3,6 +3,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { useContainScale } from '../../hooks/useContainScale.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { useOptionalWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import type { Point, Selection } from '../../contexts/general-types.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
@@ -180,7 +181,21 @@ function drawPolygonOverlay({
 }
 
 export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickToolProps) => {
-  const [{ containerRef, selections, totalSize, documentFrame: currentFrame }, dispatch] = useStore();
+  const [
+    {
+      containerRef,
+      selections,
+      totalSize,
+      documentFrame: currentFrame,
+      documentId,
+      documentRevision,
+      getCurrentState,
+      isStoreMounted,
+    },
+    dispatch,
+  ] = useStore();
+  const workspace = useOptionalWorkspace();
+  const activationEpoch = workspace?.workspace.getSnapshot().activationEpoch;
   // `clearSelections` is gone with `removeLastAnchor`'s empty-list arm: a
   // Backspace aimed at nothing is a no-op now, not a deselect. `commitSelection`
   // stays, and is the one writer this component owns.
@@ -194,6 +209,43 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     toolArgs?.toolName === 'polygonal-lasso' || toolArgs?.toolName === 'freehand-lasso' ? toolArgs : undefined;
 
   const pointsRef = useRef<Point[]>([]);
+  const draftRef = useRef<ReturnType<typeof getCurrentState>['selectionDraft'] | null>(null);
+
+  function isCurrentSurface() {
+    if (!isStoreMounted()) return false;
+    const live = getCurrentState();
+    const frame = live.documentFrame ?? documentFrameFromSize(live.totalSize);
+    return (
+      live.documentId === documentId &&
+      live.documentRevision === documentRevision &&
+      documentFrameEquals(frame, documentFrame) &&
+      (workspace === null || workspace.workspace.getSnapshot().activationEpoch === activationEpoch)
+    );
+  }
+
+  function ownsDraft() {
+    const liveDraft = getCurrentState().selectionDraft;
+    // Another accepted operation may set the store draft to idle while our private anchors remain.
+    return draftRef.current !== null && (liveDraft === draftRef.current || liveDraft.status === 'idle');
+  }
+
+  function cancelOwnedDraft() {
+    if (isCurrentSurface() && draftRef.current !== null && getCurrentState().selectionDraft === draftRef.current) {
+      dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+    }
+  }
+
+  function startDraft() {
+    if (!isCurrentSurface()) return false;
+    const previousDraft = getCurrentState().selectionDraft;
+    dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: selectionSourceTool } });
+    if (!isCurrentSurface()) return false;
+    const draft = getCurrentState().selectionDraft;
+    if (draft === previousDraft || draft.status !== 'draft' || draft.sourceTool !== selectionSourceTool) return false;
+    draftRef.current = draft;
+    return true;
+  }
+
   const previewRef = useRef<Point | null>(null);
   const selectionDragRef = useRef<SelectionDragState | null>(null);
   const freehandDrawingRef = useRef(false);
@@ -303,11 +355,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   );
 
   const finishSelection = ({ cancelIncomplete = false }: { cancelIncomplete?: boolean } = {}) => {
+    if (!isCurrentSurface() || !ownsDraft()) return;
     const oldPoints = pointsRef.current;
     if (oldPoints.length < MIN_POINTS_FOR_SELECTION) {
       if (cancelIncomplete && oldPoints.length > 0) {
         resetInteractionState();
-        dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+        cancelOwnedDraft();
       }
 
       return;
@@ -538,15 +591,19 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     // document must not open a draft and reset the path, because it has no claim
     // to release and its stroke could never be closed out.
     if (!captureFreehandPointer(event)) return;
+    if (!isCurrentSurface() || !startDraft()) {
+      releaseFreehandPointer(event);
+      return;
+    }
 
     pointsRef.current = [coords];
     syncDraftAnchorGate();
     previewRef.current = null;
-    dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'freehand-lasso' } });
     redrawOverlay();
   }
 
   function finishFreehandSelection(event: PointerEvent<HTMLDivElement>) {
+    if (!isCurrentSurface() || !ownsDraft()) return;
     if (!freehandDrawingRef.current || !isActiveFreehandPointer(event)) return;
 
     appendFreehandPoint(clampToImage(getLocalCoords(event)));
@@ -555,6 +612,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   }
 
   function cancelFreehandSelection(event: PointerEvent<HTMLDivElement>) {
+    if (!isCurrentSurface() || !ownsDraft()) return;
     if (!freehandDrawingRef.current || !isActiveFreehandPointer(event)) return;
 
     releaseFreehandPointer(event);
@@ -565,7 +623,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     clearOverlay();
 
     if (hadDraft) {
-      dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+      cancelOwnedDraft();
     }
   }
 
@@ -671,10 +729,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   }
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) return;
+    if (event.button !== 0 || !isCurrentSurface()) return;
+    if (pointsRef.current.length > 0 && !ownsDraft()) return;
 
     event.preventDefault();
     blurFocusedControl();
+    if (!isCurrentSurface()) return;
 
     // A freehand stroke owns this surface for as long as it runs, and this
     // component cannot ask the hook the question every other tool area asks:
@@ -753,7 +813,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     }
 
     if (pointsRef.current.length === 0) {
-      dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: selectionSourceTool } });
+      if (!startDraft()) return;
     }
 
     pointsRef.current.push(coords);
@@ -764,6 +824,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
+    if (!isCurrentSurface()) return;
     // The single commit point for a drag, and the reason a selection drag is
     // captured on pointerdown: with the capture, a release that lands outside the
     // surface still arrives here, so a move the user watched happen commits
@@ -780,6 +841,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     const runningDrag = selectionDragRef.current;
     if (runningDrag && runningDrag.pointerId === getPointerId(event)) {
       takeSelectionDrag(event);
+      if (!isCurrentSurface()) return;
 
       // Gated on DISPLACEMENT, not on the drag having been started. Every real
       // click emits at least one pointer move, and each one rebuilds the
@@ -808,6 +870,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   };
 
   const handlePointerLeave = (event: PointerEvent<HTMLDivElement>) => {
+    if (!isCurrentSurface()) return;
     // Freehand only, and that is a consequence of the capture rather than a
     // policy. A selection drag captured on pointerdown is not ended by leaving
     // the surface: the browser follows an interruption of a captured pointer with
@@ -823,6 +886,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   };
 
   const handlePointerCancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (!isCurrentSurface()) return;
     // Capture can be revoked while the pointer is still down. Cancel only the gesture whose
     // pointer owns this event, including when a second pointer loses its capture.
     if (abortSelectionDrag(event)) return;
@@ -833,6 +897,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    if (!isCurrentSurface() || (pointsRef.current.length > 0 && !ownsDraft())) return;
     const coords = getLocalCoords(event);
     const documentCoords = canvasToDocumentPoint(coords, documentFrame);
 
@@ -925,16 +990,18 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   };
 
   function cancelSelectionDraft() {
+    if (!isCurrentSurface() || (pointsRef.current.length > 0 && !ownsDraft())) return;
     if (pointsRef.current.length === 0 && !selectionDragRef.current) return;
 
     // Escape is an abort, not a commit: a drag caught by this is dropped by
     // `resetInteractionState`, which repaints the store's unchanged selections
     // rather than the dragged one.
     resetInteractionState();
-    dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+    cancelOwnedDraft();
   }
 
   function removeLastAnchor() {
+    if (!isCurrentSurface() || !ownsDraft()) return;
     if (isFreehand || selectionDragRef.current) return;
 
     // No draft means no anchor to remove. The registration is also gated off in
@@ -953,7 +1020,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
 
     if (pointsRef.current.length === 0) {
       resetInteractionState();
-      dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+      cancelOwnedDraft();
       return;
     }
 
