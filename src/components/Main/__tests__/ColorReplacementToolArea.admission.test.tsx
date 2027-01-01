@@ -14,7 +14,8 @@ import { fieldOf, stubPixelOffscreenCanvas } from '../../../__tests__/fixtures/p
 
 const SIZE = 8;
 const BUSY = /could not start while other work is using memory/;
-const OWED = /could not be released\. Save your work and reload the page/;
+const OWED =
+  /could not be released, so editing and saving may be blocked\. If you have to reload the page, unsaved changes may be lost/;
 const UNREAD = /changed nothing: memory from reading the picture could not be released/;
 const FIELD = [200, 200, 10] as const;
 const MARK = { r: 10, g: 20, b: 30, a: 255 };
