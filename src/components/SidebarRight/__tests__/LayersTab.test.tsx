@@ -726,6 +726,8 @@ describe('LayersTab', () => {
     seed(layers, 'target');
     layerMocks.commitDirtyTool.mockImplementationOnce(() => {
       order.push('commit');
+      // The real commit publishes the record it returns.
+      updateStore((prev) => ({ ...prev, layers: committedLayers }));
       return committedLayers;
     });
     layerMocks.setActiveLayer.mockImplementationOnce((id) => {
@@ -800,6 +802,8 @@ describe('LayersTab', () => {
     seed(layers, 'current');
     layerMocks.commitDirtyTool.mockImplementationOnce(() => {
       order.push('commit');
+      // The real commit publishes the record it returns.
+      updateStore((prev) => ({ ...prev, layers: committedLayers }));
       return committedLayers;
     });
     layerMocks.setActiveLayer.mockImplementationOnce((id) => {

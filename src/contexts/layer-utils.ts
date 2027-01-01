@@ -18,6 +18,20 @@ export function getSortedLayersArray(layersRecord: Record<LayerId, Layer>): Laye
   return Object.values(layersRecord).sort((a, b) => a.order - b.order);
 }
 
+/**
+ * The layer `id` of the document a caller was rendered from, as the Store holds it now. `undefined` once that layer is
+ * removed or that document replaced, which a row or a callback can outlive until React renders again (PEWORK-2154).
+ */
+export function getLiveLayer(
+  live: { documentId: string; layers: LayersRecord },
+  documentId: string,
+  id: LayerId
+): Layer | undefined {
+  return live.documentId === documentId && Object.prototype.hasOwnProperty.call(live.layers, id)
+    ? live.layers[id]
+    : undefined;
+}
+
 /** A create records the layer it went above, and replay refuses when that layer is not there. */
 export class MissingInsertionAnchorError extends Error {
   constructor(afterLayerId: LayerId) {

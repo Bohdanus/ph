@@ -63,6 +63,7 @@ export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
       documentRevision,
       branchRevision,
       historyIndex,
+      previewLayers,
     },
   ] = useStore();
   const { tempUpdateLayer, updateLayerByTool, cancelLayerPreview } = useLayers();
@@ -121,6 +122,7 @@ export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
               id: activeLayerId,
               toolArgs: strokeArgs(points),
             }),
+          readPreview: () => previewLayers.current[activeLayerId],
           dropPreview: () => cancelLayerPreview(activeLayerId),
         });
         previewLayerIdRef.current = null;
