@@ -180,10 +180,10 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    // `useRect` refuses a second pointer, but its return value cannot distinguish
-    // that refusal from an accepted press that is not a committed-selection drag.
-    // Return before changing the selection mode or dispatching a new draft.
-    if (pointerState.isMouseDown.current) return;
+    // `useRect` refuses non-primary buttons and a second pointer, but its return value cannot
+    // distinguish either refusal from an accepted press that is not a committed-selection drag.
+    // Return before delegation, changing the selection mode or dispatching a new draft.
+    if (event.button !== 0 || pointerState.isMouseDown.current) return;
 
     // Whether this press will start a gesture at all, read BEFORE the delegation.
     // `useRect` refuses a non-primary button and a second pointer, and a press it
