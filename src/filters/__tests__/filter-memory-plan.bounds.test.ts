@@ -41,14 +41,14 @@ describe('a selection', () => {
     return outcome;
   };
 
-  it.each([1, 2])('is planned at what feathering it holds: 12N with its result (version %i)', (version) => {
+  it.each([1, 2])('is planned at what feathering it holds: 10N with its result (version %i)', (version) => {
     const selected = plan({ version, hasSelection: true });
     const mask = selected.items.filter(({ scope }) => scope === 'mask').reduce((sum, { bytes }) => sum + bytes, 0);
     const result = selected.items.find(({ label }) => label === 'selection coverage mask')!.bytes;
 
-    expect(mask + result).toBe(12 * N);
+    expect(mask + result).toBe(10 * N);
     // Canvas, ImageData and staging 12N, then the mask phase, which outweighs a small run.
-    expect(selected.cpuBytes).toBe(12 * N + 12 * N);
+    expect(selected.cpuBytes).toBe(12 * N + 10 * N);
   });
 
   it('adds nothing to the GPU bytes, and nothing at all when there is none', () => {
@@ -59,7 +59,7 @@ describe('a selection', () => {
     expect(plan({ hasSelection: true }).gpuBytes).toBe(none.gpuBytes);
   });
 
-  it('of a sliced filter is planned beside the input and output its dialog already holds: 20N more, not 12N', () => {
+  it('of a sliced filter is planned beside the input and output its dialog already holds: 18N more, not 10N', () => {
     const side = 1000;
     const pixels = side * side;
     const sliced = { type: 'noise.median', params: { radius: 3 }, width: side, height: side };
@@ -68,8 +68,8 @@ describe('a selection', () => {
     const selected = plan({ ...sliced, hasSelection: true });
 
     expect(selected.paths).toEqual(['cpu-sliced']);
-    // Canvas, ImageData, staging and the coverage result 13N; the offered input and output 8N; building the mask 11N.
-    expect(selected.cpuBytes).toBe(32 * pixels);
+    // Canvas, ImageData, staging and the coverage result 13N; the offered input and output 8N; building the mask 9N.
+    expect(selected.cpuBytes).toBe(30 * pixels);
     expect(none.cpuBytes).toBeLessThan(selected.cpuBytes);
   });
 });

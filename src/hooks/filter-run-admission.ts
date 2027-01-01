@@ -5,6 +5,7 @@ import {
   type FilterDialogGateCode,
   type FilterGpuLiveState,
 } from '../filters/filter-admission.ts';
+import type { RasterMaskSize } from '../filters/filter-memory-plan.ts';
 import type { FilterParams, RegisteredFilterType } from '../filters/filter-registry.ts';
 import type { FilterStack } from '../filters/filter-stack.ts';
 import type { GpuLifecycleSnapshot } from '../filters/gpu-runner-lifecycle.ts';
@@ -72,6 +73,8 @@ export type FilterDialogAdmissionInput = Readonly<{
   width: number;
   height: number;
   hasSelection: boolean;
+  /** The selection's packed raster mask, where it has one. */
+  rasterMask?: RasterMaskSize;
   purpose: LiveFilterRunPurpose;
   gpuState: FilterGpuLiveState;
   /** `MAX_TEXTURE_SIZE`, or null when unknown (never 0: the gate refuses that as a bad request). */
@@ -92,6 +95,7 @@ export function filterDialogAdmissionRefusal(
     width: input.width,
     height: input.height,
     hasSelection: input.hasSelection,
+    rasterMask: input.rasterMask,
     purpose: input.purpose,
     gpuState: input.gpuState,
     maxTextureSize: input.maxTextureSize,
@@ -104,6 +108,8 @@ export type FilterGalleryAdmissionInput = Readonly<{
   width: number;
   height: number;
   hasSelection: boolean;
+  /** The selection's packed raster mask, where it has one. */
+  rasterMask?: RasterMaskSize;
   purpose: LiveFilterRunPurpose;
   gpuState: FilterGpuLiveState;
   maxTextureSize: number | null;
@@ -119,6 +125,7 @@ export function filterGalleryAdmissionRefusal(
     width: input.width,
     height: input.height,
     hasSelection: input.hasSelection,
+    rasterMask: input.rasterMask,
     profile: getFilterBudgetProfile(),
     live: { gpuState: input.gpuState, maxTextureSize: input.maxTextureSize },
     purpose: input.purpose,

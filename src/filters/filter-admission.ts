@@ -5,6 +5,7 @@ import {
   planFilterPeak,
   planFilterStackPeak,
   type FilterMemoryPlan,
+  type RasterMaskSize,
   type FilterPlanOutcome,
 } from './filter-memory-plan.ts';
 import { getFilterDefinition, type FilterParams, type RegisteredFilterType } from './filter-registry.ts';
@@ -323,15 +324,17 @@ function admitStack(input: unknown): FilterAdmission {
   let width: unknown;
   let height: unknown;
   let hasSelection: unknown;
+  let rasterMask: unknown;
   try {
     stack = ownData(input, 'stack');
     width = ownData(input, 'width');
     height = ownData(input, 'height');
     hasSelection = ownData(input, 'hasSelection');
+    rasterMask = ownData(input, 'rasterMask');
   } catch {
     return refusal('invalid-request', 'This filter stack cannot be run as asked: the request cannot be read.');
   }
-  const plan = planFilterStackPeak({ stack, width, height, hasSelection });
+  const plan = planFilterStackPeak({ stack, width, height, hasSelection, rasterMask });
   if (!plan.ok) return planRefusal(plan);
   return admitPlan(plan, call, (profile) => estimateFromPlan(plan, profile), 'stack');
 }
@@ -373,6 +376,8 @@ export type FilterDialogGateRequest = Readonly<{
   width: number;
   height: number;
   hasSelection: boolean;
+  /** The selection's packed raster mask, where it has one: its decoded bytes are planned (PEWORK-2114). */
+  rasterMask?: RasterMaskSize;
   purpose: 'preview' | 'commit';
   gpuState: FilterGpuLiveState;
   /** The GPU's `MAX_TEXTURE_SIZE`, or null (or absent) when unknown, which skips that check; anything else is refused. */
@@ -426,6 +431,7 @@ function gateRun(request: unknown): FilterDialogGateResult {
       'width',
       'height',
       'hasSelection',
+      'rasterMask',
       'purpose',
       'gpuState',
       'maxTextureSize',
@@ -454,6 +460,7 @@ function gateRun(request: unknown): FilterDialogGateResult {
     width: fields.width,
     height: fields.height,
     hasSelection: fields.hasSelection,
+    rasterMask: fields.rasterMask,
     stackLength: 1,
   });
   const profile = activeProfile;
