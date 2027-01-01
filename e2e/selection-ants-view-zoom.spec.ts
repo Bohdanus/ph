@@ -4,10 +4,11 @@ import { measureAntsLine } from './helpers/ants-line-measure';
 import { expectNoDiscardPrompt } from './helpers/discard-prompt';
 import type { Point } from './helpers/screenshot-scale';
 import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
-import { clickToolButton } from './helpers/toolbar-helpers';
+import { clickToolButton, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 /**
- * The vector selection ants, measured on the screen under view zoom, rotation, pan and DPR (PEWORK-599).
+ * The vector selection ants and the Move tool's layer outline, measured on the screen under view zoom, rotation,
+ * pan and DPR (PEWORK-599).
  *
  * The border is drawn into a document-sized canvas that CSS then fits, zooms, rotates and pans, so no reading of
  * that canvas says how long a dash is on screen. These tests read a screenshot instead. The document is pure red,
@@ -38,12 +39,23 @@ const LINE_WIDTH_CSS_PX = 1;
  */
 const MIN_LINE_BACKING_PX = 1;
 const MIN_DASH_BACKING_PX = 2;
-const PERIOD_TOLERANCE = { cssPx: 0.6, ratio: 0.05 };
-// Chrome draws a stroke under one backing pixel at about 0.73 of its nominal coverage (the 800px document at DPR 1,
-// at unit zoom as much as zoomed), hence the wide relative tolerance.
-const WIDTH_TOLERANCE = { cssPx: 0.3, ratio: 0.3 };
-/** A border under this is not visible: before the floor it measured 0.08 at 400% on a 1x display. */
-const MIN_PEAK_OPACITY = 0.2;
+/**
+ * Accepted ratios of measured to expected, and the least opacity. Antialiasing differs between rasterizers, so each
+ * bound sits between what the correct drawing measures and what the broken ones do, not close around the former
+ * (measured on macOS Chrome):
+ * - period: correct 0.97-1.01. With no view-zoom divisor on the selection: 0, 0.25-0.5 or 2-4.
+ * - width: correct 0.71-1.14 (Chrome draws a stroke under one backing pixel at about 0.73 of its nominal coverage,
+ *   at unit zoom as much as zoomed). Without the one-backing-pixel floor, where the border fades: 0.5 or less.
+ *   With no view-zoom divisor on the selection: 0.27 or less zoomed out.
+ * - peak opacity: correct 0.25 or more; a border the missing floor thinned out of sight, 0.08 or less.
+ */
+const PERIOD_RANGE = { min: 0.85, max: 1.15 };
+const WIDTH_RANGE = { min: 0.6, max: 1.5 };
+const MIN_PEAK_OPACITY = 0.15;
+
+type View = { zoom: number; rotation: number; pan: Point };
+
+const UNMOVED: View = { zoom: 1, rotation: 0, pan: { x: 0, y: 0 } };
 
 const VIEWS = [
   { name: 'upright', rotation: 0, pan: { x: 0, y: 0 } },
@@ -54,7 +66,7 @@ const VIEWS = [
 const CORNER_INSET_CSS_PX = 12;
 const WORKSPACE_INSET_CSS_PX = 20;
 
-async function openRedDocumentWithSelection(page: Page, size: Size): Promise<void> {
+async function openRedDocument(page: Page, size: Size): Promise<void> {
   await page.goto('/');
   await expect(getWorkspaceCanvas(page)).toBeVisible();
   await page.getByTestId('header-file-menu-button').click();
@@ -65,24 +77,73 @@ async function openRedDocumentWithSelection(page: Page, size: Size): Promise<voi
   await page.getByTestId('new-image-background-color-input').fill('#ff0000');
   await page.getByTestId('new-image-dialog-submit-button').click();
   await expect(page.getByTestId('new-image-dialog')).toHaveCount(0);
-  await clickToolButton(page, 'rectangular-selection');
+  await expect(page.getByTestId('workspace-container')).toHaveAttribute('data-fit-document-width', String(size.width));
+}
 
-  const workspace = page.getByTestId('workspace-container');
-  await expect(workspace).toHaveAttribute('data-fit-document-width', String(size.width));
+/** A drag between two document points, made while the view is still the contain fit. */
+async function dragOnDocument(page: Page, size: Size, from: Point, to: Point): Promise<void> {
   const box = await workspaceBox(page);
-  const fit = fitScale(box, size);
-  const client = (point: Point): Point => ({
-    x: box.x + (box.width - size.width * fit) / 2 + point.x * fit,
-    y: box.y + (box.height - size.height * fit) / 2 + point.y * fit,
-  });
-  const corners = selectionCorners(size);
-  const from = client(corners.from);
-  const to = client(corners.to);
-  await page.mouse.move(from.x, from.y);
+  const start = toPage(box, size, UNMOVED, from);
+  const end = toPage(box, size, UNMOVED, to);
+  await page.mouse.move(start.x, start.y);
   await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps: 5 });
+  await page.mouse.move(end.x, end.y, { steps: 5 });
   await page.mouse.up();
 }
+
+type Marked = {
+  name: string;
+  /** Document px by which the border's box reaches past `selectionCorners` on every side. */
+  outset: number;
+  /** Puts a black-and-white dashed border around that box, or what shows it later. */
+  mark: (page: Page, size: Size) => Promise<void>;
+  show: (page: Page, size: Size, view: View) => Promise<void>;
+};
+
+const BORDERS: Marked[] = [
+  {
+    name: 'selection',
+    outset: 0,
+    mark: async (page, size) => {
+      await clickToolButton(page, 'rectangular-selection');
+      const { from, to } = selectionCorners(size);
+      await dragOnDocument(page, size, from, to);
+    },
+    show: async () => {},
+  },
+  {
+    name: 'Move tool layer outline',
+    // A shape layer's box holds its stroke, which reaches past the drag.
+    outset: 4,
+    mark: async (page, size) => {
+      await openToolFlyout(page, 'shape');
+      await selectFromFlyout(page, { toolName: 'shape', label: 'Rectangle Tool' });
+      // Red on red: the layers add nothing to the screenshot but the outline drawn around one of them.
+      await page.getByTestId('foreground-color-input').fill('#ff0000');
+      const rows = page.getByTestId('layer-row');
+      const before = await rows.count();
+      const { from, to } = selectionCorners(size);
+      await dragOnDocument(page, size, from, to);
+      await expect(rows).toHaveCount(before + 1);
+      // A second layer takes the active layer's handles away from the measured one.
+      await dragOnDocument(
+        page,
+        size,
+        { x: size.width * 0.9, y: size.height * 0.9 },
+        { x: size.width * 0.95, y: size.height * 0.95 }
+      );
+      await expect(rows).toHaveCount(before + 2);
+    },
+    // Hovering a layer with the Move tool outlines it.
+    show: async (page, size, view) => {
+      await page.keyboard.press('v');
+      const { from, to } = selectionCorners(size);
+      const inside = toPage(await workspaceBox(page), size, view, { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 });
+      await page.mouse.move(inside.x + 3, inside.y + 3);
+      await page.mouse.move(inside.x, inside.y);
+    },
+  },
+];
 
 type Box = { x: number; y: number; width: number; height: number };
 
@@ -101,7 +162,8 @@ async function effectiveZoom(page: Page): Promise<number> {
 }
 
 /** Sets the view transform the way a user does: Zoom tool wheel, Rotate View angle, Hand tool wheel. */
-async function setView(page: Page, zoom: number, rotation: number, pan: Point): Promise<void> {
+async function setView(page: Page, view: View): Promise<void> {
+  const { zoom, rotation, pan } = view;
   await page.keyboard.press('z');
   // Above 500% physical magnification the pixel grid would be drawn across the measured line.
   await page.getByTestId('pixel-grid-toggle').uncheck();
@@ -140,21 +202,23 @@ async function setView(page: Page, zoom: number, rotation: number, pan: Point): 
     );
 }
 
-/** The selection's top edge in page CSS px, trimmed to the part that is inside the workspace. */
-function visibleTopEdge(box: Box, size: Size, zoom: number, rotation: number, pan: Point): { from: Point; to: Point } {
+/** Where a document point lands on the page: the contain fit, then the view's zoom, rotation and pan. */
+function toPage(box: Box, size: Size, view: View, point: Point): Point {
   const fit = fitScale(box, size);
-  const radians = (rotation * Math.PI) / 180;
-  const toPage = (point: Point): Point => {
-    const x = (point.x - size.width / 2) * fit;
-    const y = (point.y - size.height / 2) * fit;
-    return {
-      x: box.x + box.width / 2 + pan.x + zoom * (x * Math.cos(radians) - y * Math.sin(radians)),
-      y: box.y + box.height / 2 + pan.y + zoom * (x * Math.sin(radians) + y * Math.cos(radians)),
-    };
+  const radians = (view.rotation * Math.PI) / 180;
+  const x = (point.x - size.width / 2) * fit;
+  const y = (point.y - size.height / 2) * fit;
+  return {
+    x: box.x + box.width / 2 + view.pan.x + view.zoom * (x * Math.cos(radians) - y * Math.sin(radians)),
+    y: box.y + box.height / 2 + view.pan.y + view.zoom * (x * Math.sin(radians) + y * Math.cos(radians)),
   };
-  const corners = selectionCorners(size);
-  const a = toPage(corners.from);
-  const b = toPage({ x: corners.to.x, y: corners.from.y });
+}
+
+/** The border's top edge in page CSS px, trimmed to the part that is inside the workspace. */
+function visibleTopEdge(box: Box, size: Size, view: View, outset: number): { from: Point; to: Point } {
+  const { from, to } = selectionCorners(size);
+  const a = toPage(box, size, view, { x: from.x - outset, y: from.y - outset });
+  const b = toPage(box, size, view, { x: to.x + outset, y: from.y - outset });
   const length = Math.hypot(b.x - a.x, b.y - a.y);
 
   let low = CORNER_INSET_CSS_PX / length;
@@ -177,7 +241,7 @@ function visibleTopEdge(box: Box, size: Size, zoom: number, rotation: number, pa
   return { from: at(low), to: at(Math.max(low, high)) };
 }
 
-async function measureTopEdge(page: Page, size: Size, zoom: number, rotation: number, pan: Point) {
+async function measureTopEdge(page: Page, size: Size, view: View, outset: number) {
   const box = await workspaceBox(page);
   const clip = {
     x: Math.ceil(box.x),
@@ -187,54 +251,59 @@ async function measureTopEdge(page: Page, size: Size, zoom: number, rotation: nu
   };
   const shot = await page.screenshot({ clip, scale: 'device' });
   const image = await loadImageData(shot);
-  const edge = visibleTopEdge(box, size, zoom, rotation, pan);
+  const edge = visibleTopEdge(box, size, view, outset);
   return measureAntsLine(image, clip, edge.from, edge.to);
 }
 
 for (const deviceScaleFactor of [1, 2]) {
-  test.describe(`selection ants on screen at DPR ${deviceScaleFactor}`, () => {
+  test.describe(`ants on screen at DPR ${deviceScaleFactor}`, () => {
     test.use({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor });
 
-    for (const size of DOCUMENTS) {
-      for (const zoom of [0.25, 1, 4]) {
-        const title = `keeps the border screen-sized and visible at ${zoom * 100}% on a ${size.width}px wide document`;
-        test(title, async ({ page }, testInfo) => {
-          test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
-          await openRedDocumentWithSelection(page, size);
+    for (const border of BORDERS) {
+      for (const size of DOCUMENTS) {
+        for (const zoom of [0.25, 1, 4]) {
+          const title =
+            `keeps the ${border.name} screen-sized and visible at ${zoom * 100}% ` +
+            `on a ${size.width}px wide document`;
+          test(title, async ({ page }, testInfo) => {
+            test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+            await openRedDocument(page, size);
+            await border.mark(page, size);
 
-          for (const view of VIEWS) {
-            await setView(page, zoom, view.rotation, view.pan);
-            // The ants loop draws on the next frame after a view change.
-            await page.evaluate(
-              () =>
-                new Promise<void>((done) => {
-                  requestAnimationFrame(() => requestAnimationFrame(() => done()));
-                })
-            );
+            for (const turned of VIEWS) {
+              const view: View = { zoom, ...turned };
+              await setView(page, view);
+              await border.show(page, size, view);
+              // The ants loop draws on the next frame after a view change.
+              await page.evaluate(
+                () =>
+                  new Promise<void>((done) => {
+                    requestAnimationFrame(() => requestAnimationFrame(() => done()));
+                  })
+              );
 
-            const line = await measureTopEdge(page, size, zoom, view.rotation, view.pan);
-            const fit = fitScale(await workspaceBox(page), size);
-            // CSS px on screen: the design size, unless view zoom has made the canvas's own pixels larger than that.
-            const onScreen = (cssPx: number, minBackingPx: number) =>
-              Math.max(cssPx, Math.min(cssPx * zoom, (minBackingPx * fit * zoom) / deviceScaleFactor));
-            const period = 2 * onScreen(DASH_CSS_PX, MIN_DASH_BACKING_PX);
-            const width = onScreen(LINE_WIDTH_CSS_PX, MIN_LINE_BACKING_PX);
-            const report =
-              `DPR ${deviceScaleFactor}, ${size.width}x${size.height}, fit ${fit.toFixed(3)}, ${zoom * 100}%, ` +
-              `${view.name}: period ${line.periodCssPx} (expected ${period.toFixed(2)}), width ${line.widthCssPx} ` +
-              `(expected ${width.toFixed(2)}), peak ${line.peakOpacity}, sampled ${line.sampledLengthCssPx}`;
-            testInfo.annotations.push({ type: 'measurement', description: report });
+              const line = await measureTopEdge(page, size, view, border.outset);
+              const fit = fitScale(await workspaceBox(page), size);
+              // CSS px on screen: the design size, unless view zoom has made the canvas's own pixels larger.
+              const onScreen = (cssPx: number, minBackingPx: number) =>
+                Math.max(cssPx, Math.min(cssPx * zoom, (minBackingPx * fit * zoom) / deviceScaleFactor));
+              const period = 2 * onScreen(DASH_CSS_PX, MIN_DASH_BACKING_PX);
+              const width = onScreen(LINE_WIDTH_CSS_PX, MIN_LINE_BACKING_PX);
+              const report =
+                `${border.name}, DPR ${deviceScaleFactor}, ${size.width}x${size.height}, fit ${fit.toFixed(3)}, ` +
+                `${zoom * 100}%, ${turned.name}: period ${line.periodCssPx} (expected ${period.toFixed(2)}), ` +
+                `width ${line.widthCssPx} (expected ${width.toFixed(2)}), peak ${line.peakOpacity}`;
+              testInfo.annotations.push({ type: 'measurement', description: report });
 
-            expect(line.sampledLengthCssPx, report).toBeGreaterThan(3 * period);
-            expect
-              .soft(Math.abs(line.periodCssPx - period), report)
-              .toBeLessThanOrEqual(Math.max(PERIOD_TOLERANCE.cssPx, period * PERIOD_TOLERANCE.ratio));
-            expect
-              .soft(Math.abs(line.widthCssPx - width), report)
-              .toBeLessThanOrEqual(Math.max(WIDTH_TOLERANCE.cssPx, width * WIDTH_TOLERANCE.ratio));
-            expect.soft(line.peakOpacity, report).toBeGreaterThanOrEqual(MIN_PEAK_OPACITY);
-          }
-        });
+              expect(line.sampledLengthCssPx, report).toBeGreaterThan(3 * period);
+              expect.soft(line.periodCssPx / period, report).toBeGreaterThanOrEqual(PERIOD_RANGE.min);
+              expect.soft(line.periodCssPx / period, report).toBeLessThanOrEqual(PERIOD_RANGE.max);
+              expect.soft(line.widthCssPx / width, report).toBeGreaterThanOrEqual(WIDTH_RANGE.min);
+              expect.soft(line.widthCssPx / width, report).toBeLessThanOrEqual(WIDTH_RANGE.max);
+              expect.soft(line.peakOpacity, report).toBeGreaterThanOrEqual(MIN_PEAK_OPACITY);
+            }
+          });
+        }
       }
     }
   });

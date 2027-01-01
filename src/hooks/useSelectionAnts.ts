@@ -3,7 +3,7 @@ import type { RasterSelectionMask, Selection } from '../contexts/general-types.t
 import { type DocumentFrame, documentToCanvasPoint } from '../contexts/document-frame.ts';
 
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../util/canvas.ts';
-import { DASH_LENGTH, GAP_LENGTH, LINE_WIDTH, SPEED } from './useAnts.ts';
+import { antsScales, DASH_LENGTH, GAP_LENGTH, LINE_WIDTH, SPEED } from './useAnts.ts';
 import { readSelectionDragPreview } from './selection-drag-preview.ts';
 import {
   decodeRasterSelectionMask,
@@ -21,9 +21,6 @@ import { retireCanvas } from '../contexts/retire-canvas.ts';
  */
 export const ANT_STROKE_COLOR = 'black';
 export const ANT_GAP_COLOR = 'white';
-
-/** The shortest vector dash, in backing-store pixels, that still alternates on screen instead of blurring together. */
-const MIN_DASH_BACKING_PX = 2;
 
 export type SelectionMarchingAntsProps = {
   overlayRef: RefObject<HTMLCanvasElement | null>;
@@ -446,19 +443,11 @@ export function useSelectionMarchingAnts({
       const offset = dashOffsetRef.current;
       const dragged = drag?.kind === 'follow' ? drag.selection : null;
       const scale = scaleRef?.current ?? 1;
-      const viewZoom = viewZoomRef?.current;
-      const vectorScale =
-        scale * (typeof viewZoom === 'number' && Number.isFinite(viewZoom) && viewZoom > 0 ? viewZoom : 1);
+      const vectorScales = antsScales(canvas, scale, viewZoomRef?.current);
       const vectorOffset = vectorOffsetRef.current;
-      // The canvas holds `backingRatio` pixels per document px, so view zoom cannot thin a stroke below one of them
-      // or shorten a dash below two: past that the border only turned fainter until it vanished (PEWORK-599, measured
-      // on screen). `Math.max(scale, ...)` leaves the unit-zoom and zoomed-out drawing as it was.
-      const backingRatio = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
-      const strokeScale = Math.min(vectorScale, Math.max(scale, backingRatio));
-      const dashScale = Math.min(vectorScale, Math.max(scale, (backingRatio * DASH_LENGTH) / MIN_DASH_BACKING_PX));
-      const lineWidth = LINE_WIDTH / strokeScale;
-      const dashLength = DASH_LENGTH / dashScale;
-      const gapLength = GAP_LENGTH / dashScale;
+      const lineWidth = LINE_WIDTH / vectorScales.stroke;
+      const dashLength = DASH_LENGTH / vectorScales.dash;
+      const gapLength = GAP_LENGTH / vectorScales.dash;
       const vectorCycle = dashLength + gapLength;
       const dashCycle = (DASH_LENGTH + GAP_LENGTH) / scale;
 
@@ -555,7 +544,7 @@ export function useSelectionMarchingAnts({
       // would need a re-render to restart, and the drag itself produces none.
       if (!dragged) {
         dashOffsetRef.current = (offset - SPEED / scale) % dashCycle;
-        vectorOffsetRef.current = (vectorOffset - SPEED / dashScale) % vectorCycle;
+        vectorOffsetRef.current = (vectorOffset - SPEED / vectorScales.dash) % vectorCycle;
       }
     },
     [clearCanvas, overlayRef, scaleRef, viewZoomRef]
