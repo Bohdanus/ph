@@ -14,6 +14,8 @@
 // Receipts are caller assertions. A fact that is missing or not understood never makes a row actionable
 // or ready. GitHub's check rollup can veto a green receipt but cannot stand in for one, because it does not
 // say which checks are required.
+// The writer claim is handoff.writer and the PR's own ticket (a PR-Intake-Key line). A card that only mentions
+// the PR does not override a stated 'released'.
 import { exactDelivery, normalizePr, optionalSha, REPOSITORY } from './king-pr-intake.mjs';
 import { MAX_SNAPSHOT_AGE_MS, normalizeCard, PULL_REQUEST_FIELDS, pullRequest } from './king-pr-handoff.mjs';
 
@@ -30,6 +32,7 @@ export const LANES = Object.freeze([
 ]);
 const ACTIONABLE = new Set(['needs-repair', 'needs-review']);
 export const AGED_MINUTES = 30;
+const UNRANKED = 4;
 
 const PRIORITY = /^P[0-3]$/;
 const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -38,7 +41,10 @@ const PENDING = new Set(['QUEUED', 'IN_PROGRESS', 'PENDING', 'WAITING', 'REQUEST
 const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
 
 const isText = (value) => typeof value === 'string' && value.trim().length > 0;
-const priorityRank = (priority) => (PRIORITY.test(priority ?? '') ? Number(priority[1]) : 4);
+const priorityRank = (priority) => (PRIORITY.test(priority ?? '') ? Number(priority[1]) : UNRANKED);
+const identity = (value) => value.trim().toLowerCase();
+/** The longest known wait, or -1 when none is known. */
+const oldestAge = (items) => Math.max(-1, ...items.map((item) => item.ageMinutes).filter(Number.isFinite));
 /** Known priority first, then known age, oldest first. Unknown never counts as P0 or as zero minutes. */
 const byUrgency = (a, b) =>
   priorityRank(a.priority) - priorityRank(b.priority) || (b.ageMinutes ?? -1) - (a.ageMinutes ?? -1);
@@ -90,8 +96,8 @@ function laneFor({ pr, facts, markerCards, cardsComplete, checks, mergeable, tip
 
   const scope = handoff.scope ?? null;
   const { review, finding, ci } = facts;
-  const reviewer = isText(review?.reviewer) ? review.reviewer.toLowerCase() : null;
-  const independent = reviewer !== null && !authors.some((author) => author.toLowerCase() === reviewer);
+  const reviewer = isText(review?.reviewer) ? identity(review.reviewer) : null;
+  const independent = reviewer !== null && !authors.some((author) => identity(author) === reviewer);
   const reviewsThisHead = review?.headSha === head && (review.scope ?? null) === scope && isText(review.receipt);
   const repair =
     finding?.headSha === head && isText(finding.receipt)
@@ -226,10 +232,17 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
  * PEDEC-57/58 demand rule for one free worker at a safe checkpoint: review/repair, implementation, idle, or
  * unknown. It is advice only and never preempts or claims.
  *
- * reviews: queue rows (only needs-review and needs-repair count). implementations: the whole list [{priority,
- * ageMinutes, eligible, root?}], or null when it was not read; only `eligible: true` counts. freeAgents: the workers
- * actually free, or null. lastLane/consecutive: this tier's recent picks. rootUnstaffed: the P0 root lacks a
- * worker. inventoryComplete: both queues were read in full, so counts and ages may show pressure.
+ * reviews: queue rows (only needs-review and needs-repair are work). implementations: the whole list [{priority,
+ * ageMinutes, eligible, root?}], or null when it was not read; only `eligible: true` is work. freeAgents: the
+ * workers actually free, or null. lastLane/consecutive: this tier's recent picks. rootUnstaffed: the P0 root
+ * lacks a worker. inventoryComplete: both queues were read in full, so counts and ages may show pressure.
+ *
+ * Order: P0 beats anything that is not P0. Two known priorities that differ decide next (P1 review over P2
+ * implementation and the reverse, whatever the waits), except that a review of unknown priority is not known to
+ * be lower, so those still press. Otherwise, at the same or an unknown tier: the unstaffed root, then the turn
+ * after two picks of one lane (other lane's oldest wait >= 30 minutes), then actionable reviews >= free workers,
+ * or the oldest actionable review waiting > 30 minutes. With no actionable review, an incomplete or partly
+ * unknown review queue gives unknown, never implementation or idle.
  */
 export function chooseNextWork({
   reviews,
@@ -249,26 +262,39 @@ export function chooseNextWork({
       ? pick('review', 'p0-review')
       : pick('unknown', 'implementation-queue-unknown');
   }
-  const implementation = implementations.filter((item) => item.eligible === true).sort(byUrgency)[0];
-  if (!review && !implementation) {
-    // A row of unknown standing may be review work, so it is not idle time.
-    return inventoryComplete === true && !reviews.some((row) => row.lane === 'unknown')
-      ? pick('idle', 'nothing-eligible')
-      : pick('unknown', 'inventory-incomplete');
+  const eligible = implementations.filter((item) => item.eligible === true).sort(byUrgency);
+  const implementation = eligible[0];
+  if (!review) {
+    if (inventoryComplete !== true || reviews.some((row) => row.lane === 'unknown'))
+      return pick('unknown', 'review-queue-unknown');
+    if (implementation) return pick('implementation', 'no-actionable-review');
+    return implementations.some((item) => typeof item.eligible !== 'boolean')
+      ? pick('unknown', 'implementation-eligibility-unknown')
+      : pick('idle', 'nothing-eligible');
   }
-  if (!review) return pick('implementation', 'no-actionable-review');
   if (!implementation) return pick('review', 'no-eligible-implementation');
-  const order = priorityRank(review.priority) - priorityRank(implementation.priority);
-  if (order !== 0) return pick(order < 0 ? 'review' : 'implementation', 'higher-priority');
+
+  const reviewRank = priorityRank(review.priority);
+  const workRank = priorityRank(implementation.priority);
+  if (reviewRank === 0 && workRank !== 0) return pick('review', 'higher-priority');
+  if (workRank === 0 && reviewRank !== 0) return pick('implementation', 'higher-priority');
+  let waiting = actionable;
+  if (reviewRank !== UNRANKED && workRank !== UNRANKED) {
+    if (reviewRank < workRank) return pick('review', 'higher-priority');
+    if (reviewRank > workRank) {
+      waiting = actionable.filter((row) => priorityRank(row.priority) === UNRANKED);
+      if (!waiting.length) return pick('implementation', 'higher-priority');
+    }
+  }
   if (rootUnstaffed && implementation.root) return pick('implementation', 'root-unstaffed');
-  const aged = (item) => (item.ageMinutes ?? -1) >= AGED_MINUTES;
-  if (lastLane === 'review' && consecutive >= 2 && aged(implementation))
+  if (lastLane === 'review' && consecutive >= 2 && oldestAge(eligible) >= AGED_MINUTES)
     return pick('implementation', 'aged-implementation-turn');
-  if (lastLane === 'implementation' && consecutive >= 2 && aged(review)) return pick('review', 'aged-review-turn');
+  if (lastLane === 'implementation' && consecutive >= 2 && oldestAge(waiting) >= AGED_MINUTES)
+    return pick('review', 'aged-review-turn');
   if (inventoryComplete === true) {
-    if (Number.isSafeInteger(freeAgents) && freeAgents >= 0 && actionable.length >= Math.max(1, freeAgents))
+    if (Number.isSafeInteger(freeAgents) && freeAgents >= 0 && waiting.length >= Math.max(1, freeAgents))
       return pick('review', 'review-demand-meets-capacity');
-    if (aged(review)) return pick('review', 'oldest-review-aged');
+    if (oldestAge(waiting) > AGED_MINUTES) return pick('review', 'oldest-review-aged');
   }
   return pick('implementation', 'normal-next-implementation');
 }

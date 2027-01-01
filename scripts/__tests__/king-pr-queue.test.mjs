@@ -123,6 +123,18 @@ describe('PR review queue lanes', () => {
       {},
       'needs-review:delta-review',
     ],
+    [
+      'reviewer is an author under padding and case',
+      { handoff: handoff(), review: pass({ reviewer: ' Author-1 ' }) },
+      {},
+      'needs-review:delta-review',
+    ],
+    [
+      'author id is padded',
+      { handoff: handoff({ deltaAuthors: ['reviewer-1 '] }), review: pass() },
+      {},
+      'needs-review:delta-review',
+    ],
     ['review of another scope', { handoff: handoff({ scope: 's1' }), review: pass() }, {}, 'needs-review:review'],
     [
       'review against another base',
@@ -264,7 +276,7 @@ describe('demand rule', () => {
     assert.equal(next({ reviews: [] }), 'implementation');
     assert.equal(next({ reviews: [review('P0')] }), 'review');
     assert.equal(next({ reviews: [review('P1', 500)], implementations: [work('P0')] }), 'implementation');
-    assert.equal(next({ reviews: [review('P1', 30)] }), 'review');
+    assert.equal(next({ reviews: [review('P1', 31)] }), 'review');
     assert.equal(next({ freeAgents: 1 }), 'review');
     assert.equal(
       next({ reviews: [review('P0', 90)], implementations: [work('P0', 5, { root: true })], rootUnstaffed: true }),
@@ -279,7 +291,7 @@ describe('demand rule', () => {
     assert.equal(next({ reviews: [review('P1', 90)], freeAgents: 0, inventoryComplete: false }), 'implementation');
     assert.equal(next({ freeAgents: null }), 'implementation');
     assert.equal(next({ reviews: [review('P1', null)] }), 'implementation');
-    assert.equal(next({ reviews: [review(null, 90)] }), 'implementation');
+    assert.equal(next({ reviews: [review(null, 5)] }), 'implementation');
     assert.equal(next({ implementations: null }), 'unknown');
     assert.equal(next({ implementations: null, reviews: [review('P0')] }), 'review');
     assert.equal(next({ implementations: null, reviews: [] }), 'unknown');
@@ -288,6 +300,47 @@ describe('demand rule', () => {
     assert.equal(next({ reviews: [{ lane: 'unknown' }], implementations: [] }), 'unknown');
     assert.equal(next({ implementations: [{ priority: 'P0', ageMinutes: 90 }] }), 'review');
     assert.equal(next({ reviews: [{ lane: 'ci-waiting', priority: 'P0', ageMinutes: 90 }] }), 'implementation');
+  });
+});
+
+describe('demand rule pressure and unknown queues', () => {
+  const review = (priority, ageMinutes) => ({ lane: 'needs-review', priority, ageMinutes });
+  const work = (priority, ageMinutes = 5) => ({ priority, ageMinutes, eligible: true });
+  const next = (extra) =>
+    chooseNextWork({ implementations: [work('P1')], freeAgents: 5, inventoryComplete: true, ...extra }).next;
+
+  it('does not send a worker to implementation past a review queue it cannot see', () => {
+    assert.equal(next({ reviews: [], inventoryComplete: false }), 'unknown');
+    assert.equal(next({ reviews: [{ lane: 'unknown', priority: 'P0', ageMinutes: 100 }] }), 'unknown');
+    assert.equal(next({ reviews: [{ lane: 'unknown' }], inventoryComplete: false }), 'unknown');
+  });
+
+  it('measures age pressure on the oldest actionable item, strictly over 30 minutes', () => {
+    const reviews = [review('P1', 5), review('P2', 500)];
+    assert.equal(next({ reviews }), 'review');
+    const turn = { reviews, lastLane: 'implementation', consecutive: 2, inventoryComplete: false };
+    assert.equal(next(turn), 'review');
+    const both = [work('P1', 5), work('P2', 500)];
+    const back = { reviews: [review('P1', 90)], implementations: both, lastLane: 'review', consecutive: 2 };
+    assert.equal(next(back), 'implementation');
+    assert.equal(next({ reviews: [review('P1', 30)] }), 'implementation');
+  });
+
+  it('applies pressure when priority is unknown, keeps P0 first, and keeps known tiers in order', () => {
+    const unknown = [1, 2, 3, 4, 5].map(() => review(null, 900));
+    assert.equal(next({ reviews: unknown, implementations: [work('P3')], freeAgents: 1 }), 'review');
+    assert.equal(next({ reviews: [review('P3', 1), review(null, 900)], implementations: [work('P2')] }), 'review');
+    assert.equal(next({ reviews: unknown, implementations: [work('P0')], freeAgents: 1 }), 'implementation');
+    assert.equal(next({ reviews: [review('P2', 900)], freeAgents: 1 }), 'implementation');
+    assert.equal(next({ reviews: [review('P1', 5)], implementations: [work('P2')] }), 'review');
+    assert.equal(next({ reviews: [review('P0', 5)], implementations: [work(null)] }), 'review');
+    assert.equal(next({ reviews: [review('P2', 5)], implementations: [work(null)] }), 'implementation');
+    assert.equal(next({ reviews: [review('P2', 90)], implementations: [work(null)] }), 'review');
+  });
+
+  it('is not idle while an implementation has unknown eligibility', () => {
+    assert.equal(next({ reviews: [], implementations: [{ priority: 'P0', ageMinutes: 9 }] }), 'unknown');
+    assert.equal(next({ reviews: [], implementations: [{ priority: 'P0', eligible: false }] }), 'idle');
   });
 });
 
@@ -320,6 +373,8 @@ describe('--queue', () => {
       invoke(['--queue', '-'], JSON.stringify(waiting)).stdout,
       /^blocked-draft \| no-handoff-record \| 2: 1 3\nblocked-draft \| draft-without-handoff \| 1: 2$/m
     );
+    const stale = input({ acquiredAt: '2027-01-02T11:29:00Z', demand: { implementations: [] } });
+    assert.match(invoke(['--queue', '-'], JSON.stringify(stale)).stdout, /^next: unknown \(review-queue-unknown\)$/m);
     const partial = invoke(['--queue', '-'], JSON.stringify(input({ cards: undefined })));
     assert.equal(partial.status, 3);
     assert.match(partial.stdout, /^counts: unknown \(card-list-incomplete\)$/m);
