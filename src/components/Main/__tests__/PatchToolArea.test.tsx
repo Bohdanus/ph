@@ -678,6 +678,50 @@ describe('PatchToolArea', () => {
     });
   });
 
+  // PEWORK-2237
+  describe('a release where the pointer started', () => {
+    const at = (x: number, y: number) => ({ button: 0, pointerId: 1, clientX: x, clientY: y });
+
+    it('applies nothing on a plain click', () => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, at(60, 60));
+      fireEvent.pointerMove(area, at(60, 60));
+      fireEvent.pointerUp(area, at(60, 60));
+
+      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+      expect(state.cancelLayerPreview).not.toHaveBeenCalled();
+      expect(state.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it.each([
+      ['on the release alone', [at(90, 90)]],
+      ['after a move back', [at(90, 90), at(60, 60)]],
+    ])('takes back its own preview when dragged out and back %s', (_, moves) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, at(60, 60));
+      moves.forEach((point) => fireEvent.pointerMove(area, point));
+      fireEvent.pointerUp(area, at(60, 60));
+
+      expect(state.tempUpdateLayer).toHaveBeenCalledOnce();
+      expect(state.cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('layer-1');
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    it('still commits a move along one axis only', () => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, at(60, 60));
+      fireEvent.pointerUp(area, at(60, 61));
+
+      expect(state.updateLayerByTool).toHaveBeenCalledOnce();
+    });
+  });
+
   describe('pointer cancel', () => {
     it('cancels preview and releases pointer capture', () => {
       const { area } = renderArea();
