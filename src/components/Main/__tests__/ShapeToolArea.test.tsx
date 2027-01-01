@@ -347,6 +347,45 @@ describe('ShapeToolArea', () => {
       expect(thirdCall.args.end).toEqual({ x: 42, y: 32 });
     });
 
+    // Press (100, 100), drag to (120, 110), pan by (30, 30) with Space, then let go of Space and go on resizing.
+    it.each([
+      ['from its corner', {}, { start: { x: 130, y: 130 }, end: { x: 160, y: 145 } }],
+      ['from its centre', { altKey: true }, { start: { x: 100, y: 115 }, end: { x: 160, y: 145 } }],
+      ['as a square', { shiftKey: true }, { start: { x: 130, y: 130 }, end: { x: 160, y: 160 } }],
+    ])('resizes on from where a Space pan left the shape, %s', (_name, modifiers, resized) => {
+      vi.useFakeTimers();
+      const { toolArea } = renderToolArea();
+      const event = (x: number, y: number) => ({ button: 0, clientX: x, clientY: y, ...modifiers });
+      const move = (x: number, y: number) => {
+        act(() => void fireEvent.pointerMove(toolArea, event(x, y)));
+        act(() => void vi.advanceTimersByTime(20));
+      };
+      const space = (type: 'keydown' | 'keyup') =>
+        act(() => void window.dispatchEvent(new KeyboardEvent(type, { code: 'Space' })));
+      const previewed = () => {
+        const [, { start, end }] = drawShapeMock.mock.lastCall as unknown as [unknown, { start: Point; end: Point }];
+        return { start, end };
+      };
+
+      act(() => void fireEvent.pointerDown(toolArea, event(100, 100)));
+      move(120, 110);
+      space('keydown');
+      move(150, 140);
+      const panned = previewed();
+      // A second stretch of panning, out and back.
+      move(155, 150);
+      move(150, 140);
+      expect(previewed()).toEqual(panned);
+      space('keyup');
+      move(150, 140);
+      expect(previewed()).toEqual(panned);
+      move(160, 145);
+      expect(previewed()).toEqual(resized);
+
+      act(() => void fireEvent.pointerUp(toolArea, event(160, 145)));
+      expect(committedGeometry(createLayerFromToolMock.mock.calls[0][0])).toEqual(toDocumentShape(resized));
+    });
+
     it('ignores key events that are not Space', () => {
       const { container } = render(<ShapeToolArea overlayCtxRef={{ current: storeMocks.ctx }} />);
       const toolArea = container.firstElementChild as HTMLDivElement;
