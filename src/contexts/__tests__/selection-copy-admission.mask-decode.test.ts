@@ -18,6 +18,10 @@ import {
   stubPixelOffscreenCanvas,
 } from '../../__tests__/fixtures/pixelCanvas.ts';
 
+// This file observes `atob`, so packed masks are decoded through it here, also on an engine that needs no string
+// (PEWORK-2094).
+Reflect.deleteProperty(Uint8Array, 'fromBase64');
+
 const DOC = { width: 96, height: 96 };
 const spy = { canvas: 0, readback: 0, arrays: 0, on: false };
 const fromFixture = () => /pixelCanvas|pathPixelCanvas/.test(new Error().stack ?? '');
