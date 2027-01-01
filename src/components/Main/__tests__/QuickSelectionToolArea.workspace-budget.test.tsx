@@ -53,6 +53,7 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
 }));
 
 import { StoreProvider, useStore, type Action } from '../../../contexts/StoreContext.tsx';
+import { markPaintedDocument } from '../../../contexts/painted-document.ts';
 import { WorkspaceProvider, useEditorWorkspace } from '../../../contexts/WorkspaceContext.tsx';
 import { useHistory } from '../../../contexts/useHistory.ts';
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
@@ -563,3 +564,45 @@ describe('the page a stroke needs', () => {
     release?.();
   });
 });
+
+describe.each(['foreign', 'same-document', 'stable'] as const)(
+  'Quick Selection after retirement changes %s paint',
+  (mode) => {
+    it('only reads and commits from the exact current paint', () => {
+      mount();
+      const canvas = editor().store.canvasRef.current!;
+      markPaintedDocument(canvas, live().documentId);
+      const ledger = installLedger(need());
+      const before = documentState();
+      let settle = false,
+        callbackCount = 0;
+      expect(
+        openPhysicalScope().retire({}, () => {
+          if (!settle) return false;
+          callbackCount++;
+          if (mode !== 'stable') markPaintedDocument(canvas, mode === 'foreign' ? 'quick-a' : live().documentId);
+          return true;
+        })
+      ).toBe(false);
+      settle = true;
+      stroke(5);
+      expect(callbackCount).toBe(1);
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      if (mode !== 'stable') {
+        expect({
+          reads: getImageData.mock.calls.length,
+          compute: probes.accumulator.mock.calls.length,
+          state: documentState(),
+          retained: charged(ledger),
+        }).toEqual({ reads: 0, compute: 0, state: before, retained: 0 });
+        expect(isDocumentGestureOpen()).toBe(false);
+        markPaintedDocument(canvas, 'quick-b');
+        stroke(5);
+      }
+      expect(live().history).toHaveLength(before.history.length + 1);
+      expect(activeSelection()!.pos).toEqual(outline(0, 20));
+      expect(charged(ledger)).toBe(0);
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
+  }
+);
