@@ -334,7 +334,7 @@ describe('workspace carousel thumbnails', () => {
     await release();
     expect(tiles()).toEqual(['blue 256x128', 'cyan 256x128', 'yellow 256x128']);
     expect([...urls.values()].sort()).toEqual(['blue 256x128', 'cyan 256x128', 'yellow 256x128']);
-    expect(revoked).toHaveLength(1);
+    expect(revoked).toHaveLength(0);
   });
 
   it('starts nothing in the shell left by closing without a neighbour, and resumes when a photo is shown', async () => {

@@ -407,12 +407,12 @@ describe('ThumbnailCache keeps one decode in flight across dispose and reuse (PE
 
     renders[0].finish();
     await flush();
-    // A settled: it published nothing, gave back the URL it made, and exactly B started.
+    // A settled without creating a URL, and exactly B started.
     expect(renders).toHaveLength(2);
     expect(renders[1].source).toEqual(blobOf('b'));
     expect(cache.getSnapshot().size).toBe(0);
-    expect(created).toEqual(['blob:t1']);
-    expect(revoked).toEqual(['blob:t1']);
+    expect(created).toEqual([]);
+    expect(revoked).toEqual([]);
     expect(decoders.peak).toBe(1);
 
     renders[1].finish();
@@ -425,9 +425,9 @@ describe('ThumbnailCache keeps one decode in flight across dispose and reuse (PE
     expect(renders).toHaveLength(3);
     expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 3 });
     expect([...cache.getSnapshot().keys()]).toEqual(['b', 'c']);
-    // Only the published URLs are alive: the retired A's cleanup revoked its own URL and nothing else.
+    // Only the published URLs were made and remain alive.
     expect([...live].sort()).toEqual([...cache.getSnapshot().values()].sort());
-    expect(revoked).toEqual(['blob:t1']);
+    expect(revoked).toEqual([]);
     cache.dispose();
   });
 
@@ -443,18 +443,18 @@ describe('ThumbnailCache keeps one decode in flight across dispose and reuse (PE
 
     renders[0].finish();
     await flush();
-    // The retired decode's result belongs to the retired entry: nothing is published from it, its URL is
-    // revoked, and the new entry for the same id gets one fresh decode of its own.
+    // The retired decode's result belongs to the retired entry: no URL is made, and the new
+    // entry for the same id gets one fresh decode of its own.
     expect(cache.getSnapshot().size).toBe(0);
-    expect(created).toEqual(['blob:t1']);
-    expect(revoked).toEqual(['blob:t1']);
+    expect(created).toEqual([]);
+    expect(revoked).toEqual([]);
     expect(renders).toHaveLength(2);
 
     renders[1].finish();
     await flush();
     expect(renders).toHaveLength(2);
-    expect([...cache.getSnapshot().entries()]).toEqual([['a', 'blob:t2']]);
-    expect([...live]).toEqual(['blob:t2']);
+    expect([...cache.getSnapshot().entries()]).toEqual([['a', 'blob:t1']]);
+    expect([...live]).toEqual(['blob:t1']);
     expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 2 });
     cache.dispose();
   });
@@ -567,14 +567,14 @@ describe('ThumbnailCache gives every waiting photo a turn (PEWORK-1471)', () => 
     renders[0].finish();
     await flush();
     expect(started(renders)).toEqual(['a', 'b']);
-    expect(revoked, 'the stale A is not published').toEqual(['blob:t1']);
+    expect(revoked, 'the stale A never creates a URL').toEqual([]);
     expect(cache.getSnapshot().size).toBe(0);
 
     cache.sync([photo('a', 3), photo('b')]);
     renders[1].finish();
     await flush();
-    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t2']]);
-    expect(created).toEqual(['blob:t1', 'blob:t2']);
+    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t1']]);
+    expect(created).toEqual(['blob:t1']);
     expect(started(renders)).toEqual(['a', 'b', 'a']);
     expect(decoders.peak).toBe(1);
     cache.dispose();
@@ -591,8 +591,8 @@ describe('ThumbnailCache gives every waiting photo a turn (PEWORK-1471)', () => 
       await flush();
     }
     expect(started(renders)).toEqual(['a', 'b', ...Array<string>(19).fill('a')]);
-    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t2']]);
-    expect([...live]).toEqual(['blob:t2']);
+    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t1']]);
+    expect([...live]).toEqual(['blob:t1']);
     cache.dispose();
   });
 
@@ -621,9 +621,9 @@ describe('ThumbnailCache gives every waiting photo a turn (PEWORK-1471)', () => 
     expect(started(renders)).toEqual(['a', 'a', 'b', 'a']);
     expect([...cache.getSnapshot()]).toEqual([
       ['a', 'blob:t1'],
-      ['b', 'blob:t3'],
+      ['b', 'blob:t2'],
     ]);
-    expect([...live].sort()).toEqual(['blob:t1', 'blob:t3']);
+    expect([...live].sort()).toEqual(['blob:t1', 'blob:t2']);
     cache.dispose();
   });
 
@@ -662,8 +662,8 @@ describe('ThumbnailCache gives every waiting photo a turn (PEWORK-1471)', () => 
     renders[1].finish();
     await flush();
     expect(started(renders)).toEqual(['a', 'a']);
-    expect([...cache.getSnapshot()]).toEqual([['a', 'blob:t2']]);
-    expect([...live]).toEqual(['blob:t2']);
+    expect([...cache.getSnapshot()]).toEqual([['a', 'blob:t1']]);
+    expect([...live]).toEqual(['blob:t1']);
     cache.dispose();
   });
 
@@ -679,10 +679,10 @@ describe('ThumbnailCache gives every waiting photo a turn (PEWORK-1471)', () => 
     renders[1].finish();
     await flush();
     expect(started(renders)).toEqual(['a', 'a', 'b']);
-    expect(revoked).toEqual(['blob:t1', 'blob:t2']);
+    expect(revoked).toEqual([]);
     renders[2].finish();
     await flush();
-    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t3']]);
+    expect([...cache.getSnapshot()]).toEqual([['b', 'blob:t1']]);
     expect(decoders.peak).toBe(1);
     cache.dispose();
   });
@@ -714,8 +714,8 @@ describe('ThumbnailCache gives every waiting photo a turn (PEWORK-1471)', () => 
     renders[20].finish();
     await flush();
     expect(renders).toHaveLength(21);
-    expect([...cache.getSnapshot()]).toEqual([['a', 'blob:t21']]);
-    expect([...live]).toEqual(['blob:t21']);
+    expect([...cache.getSnapshot()]).toEqual([['a', 'blob:t1']]);
+    expect([...live]).toEqual(['blob:t1']);
     expect(decoders).toEqual({ inFlight: 0, peak: 1, started: 21 });
     expect(vi.getTimerCount()).toBe(0);
     cache.dispose();
