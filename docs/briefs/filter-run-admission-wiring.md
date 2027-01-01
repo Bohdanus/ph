@@ -70,11 +70,15 @@ Specifically hold the authority busy through a due retry and verify no native pr
 50 ms retry loop; then release it and verify one backoff-respecting probe for the still-current session. Exercise
 cold creation and detach reentry, stale old-context callbacks, before- and after-effect retirement faults, and mixed
 per-object cleanup outcomes. Verify a successor remains usable and only its exact resources can be retired.
-Pause after compute resolves but before the publication continuation: close or switch the target and verify refusal,
-no accepted mutation and retained ownership until actual settlement. Also arrange for an old completion's cleanup to
+Pause after compute resolves but before the publication continuation. Attempt ordinary competing Close and Switch:
+verify those commands are refused while the filter owns the editor, the target remains current, and the original
+filter may complete. Separately exercise authorized cancellation, unmount, revocation or lifetime invalidation:
+the old result must refuse publication and its ownership and resources must drain through actual settlement. In a
+controlled port, arrange for cleanup of an obsolete, already settled or safely quarantined and accounted handle to
 run after a successor has installed its own operation/result; verify the successor remains intact and only exact
-handles are cleared. Inject failures both before and after acceptance: the former must not publish, while the latter
-must preserve the accepted snapshot and retain any unsettled physical debt.
+handles are cleared. This does not admit a successor while the common authority forbids progress due to unsettled
+debt. Inject failures both before and after acceptance: the former must not publish, while the latter must preserve
+the accepted snapshot and retain any unsettled physical debt.
 These controlled tests do not establish native GPU behavior. Run pinned real-hardware parity, context-loss, memory and
 race qualification on supported browsers before enabling or claiming the production contract.
 
