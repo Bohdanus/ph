@@ -1,26 +1,15 @@
-import { restoreToolRasterBacking } from './raster-processor-backing.ts';
+import { buildHistoryReplay } from './history-replay-build.ts';
 import { useStore } from './StoreContext.tsx';
 import { useLayers } from './useLayer.ts';
-import type { Layer, LayersRecord } from './layer-types.ts';
+import type { LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { ToolArgs } from './tool-types.ts';
-import { findToolProcessor, type ToolResult } from '../tools/toolProcessors.ts';
-import { createLayerSource, getSortedLayersArray, MissingInsertionAnchorError } from './layer-utils.ts';
+import { getSortedLayersArray, MissingInsertionAnchorError } from './layer-utils.ts';
 import { commandStatusScope, reportCommandRefusal } from '../hooks/command-status-store.ts';
-import { composeDocumentSample, drawLayersToCanvas } from './layer-renderer.ts';
-import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
+import { drawLayersToCanvas } from './layer-renderer.ts';
 import { foregroundAdmits } from './foreground-authority.ts';
-import { HistoryReplayEntryError, replayHistory } from './history-replay.ts';
-import {
-  argsInFrame,
-  grownFrameAfter,
-  isIdleOnSmallerRaster,
-  RasterFrameMismatchError,
-  rasterFrameOf,
-  worksOnlyOutside,
-  type RasterFrame,
-  type ReplayedRasterStep,
-} from './raster-frame.ts';
+import { HistoryReplayEntryError } from './history-replay.ts';
+import { RasterFrameMismatchError } from './raster-frame.ts';
 import {
   NEW_LAYER_ACTION,
   OPEN_DOCUMENT_ACTION,
@@ -31,7 +20,7 @@ import {
   TOOL_ACTION,
 } from '../util/constants.ts';
 import { updateHistoryTimeline } from './history-timeline.ts';
-import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
+import type { DocumentFrame } from './document-frame.ts';
 import type { MigrationDiagnostic } from './history-adapter.ts';
 import type { DurableDocument } from './history-model.ts';
 import {
@@ -40,46 +29,8 @@ import {
   selectionHistoryTitle,
   toolArgsHistoryTitle,
 } from './history-provenance.ts';
-import { hasEnabledAffine, operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
-import { readSelectionMove } from '../tools/moveSelection.ts';
-import { eraser } from '../tools/eraser.ts';
-
-/**
- * A live commit moves its raster from `tmpCanvas` into `bitmap` (`PROMOTE_LAYER_PRESENTATIONS`), and every later edit
- * treats `tmpCanvas` as a cache it may drop: a move, a filter, a transform, a rotated crop. Replay promotes nothing, so
- * a raster that only `tmpCanvas` holds goes into both fields, as `resizeLayers` does.
- */
-function holdRaster(layer: Layer): Layer {
-  const { tmpCanvas } = layer;
-  if (!tmpCanvas) return layer;
-  // Text and shape layers too: their source can redraw them, but a brush or an eraser edits the raster.
-  return { ...layer, bitmap: tmpCanvas };
-}
-
-/**
- * Whether a step that a switch leaves with nothing to do had its whole work outside the raster it now gets. The
- * timeline before the switch says so: a step that did nothing there either loses nothing. A comparison that cannot be
- * made answers 'unchecked', so the switch is refused rather than assumed safe.
- */
-function lostWork(
-  idle: ReadonlyMap<string, RasterFrame>,
-  replayBefore: (observe: (step: ReplayedRasterStep) => void) => unknown
-): 'lost' | 'unchecked' | null {
-  let lost = false;
-  try {
-    replayBefore((step) => {
-      const present = idle.get(step.historyId);
-      if (present && !lost) lost = worksOnlyOutside(step, present);
-    });
-  } catch (error) {
-    console.error('History replay: checking a switch against the timeline before it failed', error);
-    return lost ? 'lost' : 'unchecked';
-  }
-  return lost ? 'lost' : null;
-}
 
 /** Undo/redo timing for Phase 0 replay budget measurement (ADR-0003). */
 const undoRedoTimings: number[] = [];
@@ -477,156 +428,18 @@ export const useHistory = () => {
     // durable publication paints the normal path when every identity, coverage,
     // and materialization gate succeeds.
     try {
-      const initialFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
-      const replayTimeline = (entries: readonly HistoryItem[], observe?: (step: ReplayedRasterStep) => void) =>
-        replayHistory(
-          entries,
-          targetIndex,
-          current.totalSize,
-          {
-            // Replay layers keep their tmpCanvas, and the renderer draws from it.
-            createLayer: ({ layerId, layers: runtimeLayers, source, insertAfterLayerId }) => {
-              const backingScale = source.kind === 'tool' ? (source.backingScale ?? dpr) : dpr;
-              return holdRaster(
-                createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale })
-              );
-            },
-            applyRasterTool: (layer, args, context) => {
-              const bitmap = layer.tmpCanvas ?? layer.bitmap;
-              if (!bitmap) return layer;
-              // A tool with no processor (see `PIXEL_FREE_TOOLS`) rasterizes nothing, so the layer is
-              // left exactly as it was rather than replaced with an empty canvas.
-              const processor = context.processor ?? findToolProcessor(args.toolName);
-              if (!processor) return layer;
-              // The presented raster, not the raw one: a layer carrying a retained affine or filter
-              // is staged at its evaluated extent first, so a stroke commits against the geometry
-              // the screen showed. An evaluator throw here fails the navigation closed through the
-              // `catch` below, exactly as one from the publication does — `drawReplay` runs the same
-              // evaluation over the same layer — so it adds no failure class, only an earlier failure.
-              const staged = stageProcessorInputForTool(layer, bitmap, processor, args.toolName !== 'transform');
-              const rasterFrame = rasterFrameOf(
-                layer.grownFrame,
-                staged.bounds,
-                staged.rasterSize,
-                hasEnabledAffine(layer)
-              );
-              // The processor's output, once it is known to be this step's alone: only the built-in eraser promises
-              // a canvas nobody else holds. Another one may hand back a cache or an input it only borrows.
-              let ownOutput: ToolResult[0] | undefined;
-              let replayed: Layer | undefined;
-              try {
-                // Sample All Layers: the document as replayed up to this stroke, which is what the
-                // live preview composited from the committed layers when the stroke was made.
-                const record = args as unknown as Record<string, unknown>;
-                const documentSample = requiresDocumentSample(record)
-                  ? (composeDocumentSample(
-                      documentSampleStack(getSortedLayersArray(context.layers), record, ({ id }) => id === layer.id),
-                      context.documentFrame
-                    ) ?? undefined)
-                  : undefined;
-                let processed: ToolResult;
-                try {
-                  processed = processor.imageProcessor({
-                    bitmap: staged.bitmap,
-                    size: staged.rasterSize,
-                    ...(staged.backing ? { backing: staged.backing.canvas } : {}),
-                    ...(documentSample ? { documentSample } : {}),
-                    layerOrigin: { x: staged.bounds.x, y: staged.bounds.y },
-                    layerExtent: { width: staged.bounds.width, height: staged.bounds.height },
-                  })(argsInFrame(args, context.rasterFrame, rasterFrame, Boolean(staged.backing)));
-                } finally {
-                  // Composited for this one stroke; no result borrows it.
-                  if (documentSample) releaseCanvas(documentSample.bitmap as OffscreenCanvas);
-                }
-                const [canvas, patch] = processed;
-                if (Object.is(processor.imageProcessor, eraser)) ownOutput = canvas;
-                // A selection move and a Smudge carry pixels past the raster's edges, so none is out of their reach.
-                if (args.toolName !== 'smudge' && !readSelectionMove(args)) {
-                  observe?.({
-                    historyId: context.historyId ?? '',
-                    recorded: context.rasterFrame,
-                    present: rasterFrame,
-                    dense: Boolean(staged.backing),
-                    before: staged.bitmap,
-                    after: canvas,
-                  });
-                }
-                // Published at the bounds that raster occupies, with the operations baked into it
-                // dropped from the list the renderer evaluates again. Keeping both was the double
-                // application: `getLayerBitmap()` prefers this canvas and `drawLayerSource()` then
-                // re-evaluated a transform and a filter the canvas already carried, at the layer's
-                // original `pos` instead of the evaluated one. The disabled entries survive, so
-                // `toggleDisabled()` still governs them.
-                replayed = holdRaster({
-                  ...layer,
-                  grownFrame: grownFrameAfter(rasterFrame, staged.bounds, patch, args.toolName),
-                  pos: patch ? { ...staged.bounds, ...patch } : { ...staged.bounds },
-                  operations: operationsRetainedAfterBake(layer),
-                  source: undefined,
-                  tmpCanvas: restoreToolRasterBacking(
-                    staged.backing,
-                    canvas,
-                    staged.bounds,
-                    patch,
-                    processor,
-                    args,
-                    staged.rasterSize
-                  ),
-                  presentationBounds: null,
-                });
-                return replayed;
-              } finally {
-                // Retire step-owned scratch after its last read. A staged canvas or backing can also be the
-                // replay result, so keep it when ownership moves to the returned layer.
-                const own = new Set([staged.bitmap, staged.backing?.canvas, ownOutput]);
-                own.delete(bitmap);
-                own.delete(replayed?.tmpCanvas ?? undefined);
-                for (const surface of own) {
-                  if (surface) releaseCanvas(surface);
-                }
-              }
-            },
-          },
-          initialFrame,
-          current.documentResolution ?? null
-        );
-      // Only a switch is checked: undo, redo and a jump always go where they are asked.
-      const idle = new Map<string, RasterFrame>();
-      let uncompared = false;
-      const replay = replayTimeline(
-        replayEntries,
-        plan &&
-          ((step) => {
-            // Caught here so that a failed comparison reads as a refusal, not as a broken replay.
-            try {
-              if (isIdleOnSmallerRaster(step)) idle.set(step.historyId, step.present);
-            } catch (error) {
-              console.error('History replay: comparing a step of the switch failed', error);
-              uncompared = true;
-            }
-          })
-      );
-      if (uncompared) throw new RasterFrameMismatchError(true);
-      const loss = idle.size > 0 ? lostWork(idle, (observe) => replayTimeline(current.history, observe)) : null;
-      if (loss) throw new RasterFrameMismatchError(loss === 'unchecked');
-      const sortedLayers = getSortedLayersArray(replay.layers);
-      const nextActiveLayerId =
-        current.activeLayerId && replay.layers[current.activeLayerId]
-          ? current.activeLayerId
-          : (sortedLayers[sortedLayers.length - 1]?.id ?? null);
+      const built = buildHistoryReplay({
+        accepted: current,
+        entries: replayEntries,
+        targetIndex,
+        // Only a switch (a toggle) is checked: undo, redo and a jump always go where they are asked.
+        switched: Boolean(plan),
+        dpr,
+      });
       dispatch({
         type: 'APPLY_HISTORY_REPLAY',
         payload: {
-          updates: {
-            layers: replay.layers,
-            deletedLayers: { ...current.deletedLayers },
-            activeLayerId: nextActiveLayerId,
-            totalSize: replay.totalSize,
-            documentFrame: replay.documentFrame,
-            documentResolution: replay.documentResolution,
-            selections: replay.selections,
-            activeSelectionId: replay.activeSelectionId,
-          },
+          updates: built.updates,
           timeline: { entries: replayEntries, cursor: targetIndex, branchRevision: replayBranchRevision },
         },
       });
@@ -683,7 +496,7 @@ export const useHistory = () => {
               // while it composes does that. Cancelling here would leave the moved cursor unpainted and no longer
               // pending. Paint the store's own layers instead; a refused draw rolls back like any other.
               drawReplay(getCurrentState().layers, getCurrentState().documentFrame)
-            : drawReplay(replay.layers, replay.documentFrame);
+            : drawReplay(built.updates.layers, built.updates.documentFrame);
       if (!isCurrentAttempt(attemptId) || !isReplayTimelineCurrent()) {
         release(attemptId);
         return;
@@ -744,7 +557,7 @@ export const useHistory = () => {
       // matching the throw report below. HANDOFF.md §98 is why this exists at all:
       // skipping a malformed entry is correct, and doing it silently is a user
       // edit that vanished unnoticed.
-      for (const diagnostic of replay.diagnostics) {
+      for (const diagnostic of built.diagnostics) {
         console.error(`History replay skipped an entry (${diagnostic.code})`, diagnostic.error);
       }
     } catch (error) {
