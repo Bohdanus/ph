@@ -639,6 +639,23 @@ function monotonicNow(): number {
 }
 
 /**
+ * Whether the context draws at `scale`, read back. A browser may keep the matrix in single precision: a ratio such as 1.1 reads
+ * back a hair off, and is still the ratio. A context that cannot be asked is taken at its word.
+ */
+function transformIs(context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, scale: number): boolean {
+  if (typeof context.getTransform !== 'function') return true;
+  const transform = context.getTransform();
+  const near = (value: number, wanted: number) => Math.abs(value - wanted) <= 1e-5 * Math.max(1, Math.abs(wanted));
+  return near(transform.a, scale) && near(transform.d, scale) && near(transform.b, 0) && near(transform.c, 0);
+}
+
+/** Whether a canvas took the backing a resize asked of it, and carries the ratio it was resized at, read back. */
+function tookBacking(canvas: HTMLCanvasElement, backing: BackingSize, scale: number): boolean {
+  if (canvas.width !== backing.width || canvas.height !== backing.height) return false;
+  return canvas.getAttribute('data-hidpi-ratio') === (scale !== 1 ? String(scale) : null);
+}
+
+/**
  * Puts the previous presentation back after a publish may have partially changed the target.
  *
  * Resizing resets the canvas to transparent, and the clear issued during publish empties it
@@ -678,18 +695,8 @@ function restoreVisibleCanvas(
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.drawImage(snapshot, 0, 0);
     context.setTransform(backingScale, 0, 0, backingScale, 0, 0);
-    if (typeof context.getTransform === 'function') {
-      const transform = context.getTransform();
-      // A browser may keep the matrix in single precision: a ratio such as 1.1 reads back a hair off, and is still the ratio.
-      const near = (value: number, wanted: number) => Math.abs(value - wanted) <= 1e-5 * Math.max(1, Math.abs(wanted));
-      if (
-        !near(transform.a, backingScale) ||
-        !near(transform.d, backingScale) ||
-        !near(transform.b, 0) ||
-        !near(transform.c, 0)
-      ) {
-        throw new Error('The context did not keep the transform it is put back to');
-      }
+    if (!transformIs(context, backingScale)) {
+      throw new Error('The context did not keep the transform it is put back to');
     }
     return true;
   } catch (error) {
@@ -777,8 +784,9 @@ export type FailedPaint = PaintRollback &
 
 /**
  * What a paint attempt leaves. Null: nothing was painted, or whatever was painted has been put back exactly, and every surface
- * the attempt made is given back. A receipt: the paint stands, pending the owner's verdict. A failed paint: see `FailedPaint`;
- * null never means "failed after writing".
+ * the attempt made has been given back or is owed to the page (a surface that would not empty stays a registered debt, which
+ * the page settles and which this result does not report). A receipt: the paint stands, pending the owner's verdict. A failed
+ * paint: see `FailedPaint`; null never means "failed after writing".
  */
 export type PaintPreparationResult = PreparedPaint | FailedPaint | null;
 
@@ -828,31 +836,31 @@ function holdPaint(
 ): PaintHold {
   let held: SnapshotSurface | null = snapshot;
   let given: boolean | null = null;
+  // The one way the copy leaves: whoever gives it back, and whichever way, the first answer is the answer. A copy that would
+  // not empty is owed to the page, and neither asking again nor an earlier restoration turns that into a true.
+  const retire = (): boolean => {
+    if (given !== null) return given;
+    const surface = held;
+    held = null;
+    given = retireRenderSurface(surface);
+    return given;
+  };
   return {
     target: canvas,
     get held() {
       return held !== null;
     },
-    giveBack() {
-      // Asked again, it says what it said: a copy that would not empty is owed to the page, not emptied by asking twice.
-      if (given !== null) return given;
-      const surface = held;
-      held = null;
-      given = retireRenderSurface(surface);
-      return given;
-    },
+    giveBack: retire,
     restore() {
       const surface = held;
       if (!surface) return 'given-back';
       if (!holdsTarget(stillCurrent)) {
-        held = null;
-        retireRenderSurface(surface);
+        retire();
         return 'not-current';
       }
       const shown = paintShown.get(canvas);
       if (shown !== mine) {
-        held = null;
-        retireRenderSurface(surface);
+        retire();
         return shown?.complete == null
           ? 'superseded-unknown'
           : shown.complete
@@ -862,8 +870,7 @@ function holdPaint(
       if (!restoreVisibleCanvas(canvas, previousSize, previousBackingScale, surface)) return 'kept';
       restorePaintedDocument(canvas, previousPaint);
       showPaint(canvas, shownBefore);
-      held = null;
-      retireRenderSurface(surface);
+      retire();
       return 'restored';
     },
   };
@@ -899,7 +906,8 @@ function prepareLayersPaintAttempt(
   requireVisibleLayerBitmaps: boolean,
   purpose: 'display' | 'export',
   telemetry: MutableLayerRenderTelemetry | null,
-  preparation: PaintPreparation
+  preparation: PaintPreparation,
+  verifyGeometry: boolean
 ): PaintPreparationResult {
   const size = documentFrameSize(documentFrame);
   if (telemetry) {
@@ -927,6 +935,19 @@ function prepareLayersPaintAttempt(
     const stagingContext = stagingCanvas.getContext('2d');
     if (!stagingContext) {
       if (telemetry) telemetry.outcome = 'staging-context-missing';
+      return null;
+    }
+    // A paint an owner judges afterwards is composed only on a surface that took its size and ratio: one that did not would be
+    // drawn at the wrong scale and still reported complete. Nothing has touched the target.
+    if (
+      verifyGeometry &&
+      !(
+        tookBacking(stagingCanvas, backingOf(size, backingScale), backingScale) &&
+        transformIs(stagingContext, backingScale)
+      )
+    ) {
+      if (telemetry) telemetry.outcome = 'staging-geometry-mismatch';
+      console.error('The staging surface did not take the backing it was resized to');
       return null;
     }
 
@@ -1043,6 +1064,10 @@ function prepareLayersPaintAttempt(
       shownBefore = paintShown.get(canvas);
       paintShown.set(canvas, mine);
       resizeCanvas(canvas, size.width, size.height, backingScale);
+      // Before anything is drawn on it: a target that did not take its size or ratio is put back like any failed write.
+      if (verifyGeometry && !tookBacking(canvas, backingOf(size, backingScale), backingScale)) {
+        throw new Error('The target did not take the backing it was resized to');
+      }
       const context = canvas.getContext('2d');
       if (!context) {
         // Resizing reset the old pixels, so attempt to restore them even though publish cannot proceed.
@@ -1152,7 +1177,8 @@ function drawLayersToCanvasAttempt(
     requireVisibleLayerBitmaps,
     purpose,
     telemetry,
-    {}
+    {},
+    false
   );
   if (!prepared) return false;
   if (prepared.kind === 'failed') {
@@ -1168,9 +1194,10 @@ function drawLayersToCanvasAttempt(
 /**
  * Paints like `drawLayersToCanvas` but keeps the one private copy of the previous presentation in the returned receipt instead of
  * giving it back, so an owner that judges the paint afterwards (the History switch) can accept it or put the old pixels back
- * without drawing again. Null when nothing was painted or what was painted has been put back exactly, a `FailedPaint` (never null)
- * when the paint failed after it began to write the target and could not put the old presentation back. Dormant: no production
- * caller yet.
+ * without drawing again. The surfaces it paints on are read back: a staging surface or a target that did not take its size and
+ * ratio does not receive a paint reported complete. Null when nothing was painted or what was painted has been put back exactly
+ * (a surface that would not empty can still be a registered page debt), a `FailedPaint` (never null) when the paint failed after
+ * it began to write the target and could not put the old presentation back. Dormant: no production caller yet.
  */
 export function prepareLayersPaint(
   canvas: HTMLCanvasElement,
@@ -1192,7 +1219,9 @@ export function prepareLayersPaint(
     'display',
     null,
     // A strict paint (the History switch) is a complete one: the skip a best-effort display may accept is not one it may.
-    { ...preparation, requireComplete: preparation.requireComplete ?? requireVisibleLayerBitmaps }
+    { ...preparation, requireComplete: preparation.requireComplete ?? requireVisibleLayerBitmaps },
+    // An owner that judges the paint afterwards is told what the surfaces it paints on actually took.
+    true
   );
 }
 

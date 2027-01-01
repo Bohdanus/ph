@@ -2,6 +2,7 @@ export type LayerRenderOutcome =
   | 'published'
   | 'published-with-skips'
   | 'staging-context-missing'
+  | 'staging-geometry-mismatch'
   | 'required-layer-bitmap-missing'
   | 'required-layer-unrenderable'
   | 'composition-failed'
