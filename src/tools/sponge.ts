@@ -1,5 +1,5 @@
 import { BRUSH_SPACING_DEFAULT, clampBrushTipSettings, type BrushTipSettings } from '../util/brush-engine.ts';
-import { buildStrokeCoverage } from '../util/stroke-coverage.ts';
+import { buildRegionalStrokeCoverage, forEachStrokeRow } from '../util/stroke-coverage.ts';
 import { clampChannel, forEachPixelInSize, readRgba, writeRgba } from '../util/pixels.ts';
 import {
   applyToneToRgba8,
@@ -12,7 +12,7 @@ import { releaseCanvas } from '../util/release-canvas.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
-import { clipCoverageToSelection } from '../util/stroke-coverage.ts';
+import { clipRegionalCoverageToSelection } from '../util/stroke-coverage.ts';
 import type { SelectionProcessorSnapshot } from '../util/selection.ts';
 
 /**
@@ -445,21 +445,18 @@ const applySponge = (bitmap: BitmapSource, size: Size, args: SpongeToolArgs): To
     const extent = pixelExtent(size);
     if (extent.width === 0 || extent.height === 0) return [canvas];
 
-    const coverage = clipCoverageToSelection(
-      buildStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], tipSettings(args)),
+    const stroke = clipRegionalCoverageToSelection(
+      buildRegionalStrokeCoverage(extent, Array.isArray(args.points) ? args.points : [], tipSettings(args)),
       extent,
       args.selection
     );
-    if (!coverage) return [canvas];
+    if (!stroke) return [canvas];
 
     const imageData = ctx.getImageData(0, 0, extent.width, extent.height);
     if (!imageData.data || imageData.data.length === 0) return [canvas];
 
-    if (args.sceneLinear === true) {
-      scalePaintedChromaLinear(imageData.data, extent, coverage, args);
-    } else {
-      scalePaintedChroma(imageData.data, extent, coverage, args);
-    }
+    const scale = args.sceneLinear === true ? scalePaintedChromaLinear : scalePaintedChroma;
+    forEachStrokeRow(imageData.data, extent, stroke, (pixels, weights, row) => scale(pixels, row, weights, args));
     ctx.putImageData(imageData, 0, 0);
 
     return [canvas];

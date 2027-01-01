@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { chmodSync, cpSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { addAgentChat, withTerminalNewline } from '../lib/agent-commit-profile.mjs';
 import { dispatcher } from '../lib/hook-dispatcher.mjs';
 import { HOOK_NAMES } from '../lib/protection-profile.mjs';
 
@@ -78,6 +79,138 @@ function fixture() {
   ]);
   return { repo, task, log, run, ok, env };
 }
+
+// A Git whose `interpret-trailers --trailer` joins the trailer to a last line that has no newline, with no blank line between them
+// (PEWORK-2099): emulated, so the test does not depend on the Git that runs it. Everything else goes to the real Git. With
+// SHIM_BREAK=always it breaks on every input, to show that a message the final guard would refuse is never written.
+function brokenTrailerGit(root) {
+  const dir = join(root, 'broken-git');
+  mkdirSync(dir);
+  const real = spawnSync('sh', ['-c', 'command -v git'], { encoding: 'utf8' }).stdout.trim();
+  writeFileSync(
+    join(dir, 'git'),
+    `#!/bin/sh
+if [ "$1" = interpret-trailers ] && [ "$2" = --trailer ]; then
+  input=$(cat; printf x)
+  input=\${input%x}
+  if [ "$SHIM_BREAK" = other ]; then printf '%s\\n\\nChat: other\\n' "$(printf '%s' "$input")"; exit 0; fi
+  case "$input" in
+    *'
+') if [ "$SHIM_BREAK" != always ]; then printf '%s' "$input" | '${real}' "$@"; exit $?; fi ;;
+  esac
+  printf '%s\\n%s\\n' "$(printf '%s' "$input")" "$3"
+  exit 0
+fi
+exec '${real}' "$@"
+`
+  );
+  chmodSync(join(dir, 'git'), 0o755);
+  return dir;
+}
+
+const posixIt = process.platform === 'win32' ? it.skip : it;
+const GIT_ROUTING = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_PREFIX'];
+
+describe('a Chat trailer added to a message without a final newline (PEWORK-2099)', () => {
+  it('ends every message in the newline that a trailer block needs, and changes nothing else', () => {
+    expect(withTerminalNewline('merge')).toBe('merge\n');
+    expect(withTerminalNewline('merge\n')).toBe('merge\n');
+    expect(withTerminalNewline('merge\n\nbody')).toBe('merge\n\nbody\n');
+    expect(withTerminalNewline('merge\n\n')).toBe('merge\n\n');
+    expect(withTerminalNewline('')).toBe('\n');
+  });
+
+  /**
+   * The hook's own call, in this process: a hook's `git` is found in Git's exec path before any directory of ours, so a substitute for
+   * Git cannot stand in front of it, and the verified identity is the fixture's own (the task checkout's owner record).
+   */
+  const addChat = (f, text, { broken = false, rewrites = false } = {}) => {
+    const shim = brokenTrailerGit(join(f.repo, '..'));
+    const env = {
+      ...f.env,
+      PATH: `${shim}:${process.env.PATH}`,
+      SHIM_BREAK: broken ? 'always' : rewrites ? 'other' : '',
+    };
+    const path = join(f.repo, '..', 'COMMIT_EDITMSG');
+    try {
+      for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
+      // Git exports these to the hooks of a linked worktree (this suite runs from the push gate); left set, they would route the
+      // fixture's git calls to the repository that is pushing.
+      for (const key of GIT_ROUTING) vi.stubEnv(key, undefined);
+      writeFileSync(path, text);
+      addAgentChat(path, { cwd: f.task, env });
+      return { error: null, written: readFileSync(path, 'utf8') };
+    } catch (error) {
+      return { error, written: readFileSync(path, 'utf8') };
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  };
+  const chatsOf = (text) =>
+    spawnSync('git', ['interpret-trailers', '--parse'], { input: text, encoding: 'utf8' })
+      .stdout.split('\n')
+      .filter((line) => /^chat:/i.test(line));
+
+  posixIt.each([
+    ['a bare subject', 'merge', []],
+    ['a subject and a body without a final newline', 'merge\n\nwhy the branch is merged', ['why the branch is merged']],
+    ['a subject that already ends in its newline', 'merge\n', []],
+    [
+      'a message that has another trailer',
+      'merge\n\nSigned-off-by: Someone <someone@example.invalid>',
+      ['Signed-off-by: Someone <someone@example.invalid>'],
+    ],
+    ['a line that only looks like the Chat trailer', 'merge\n\nChatter: not the trailer', ['Chatter: not the trailer']],
+  ])('writes exactly one valid trailer and keeps the rest of the message for %s', (_name, text, kept) => {
+    const f = fixture();
+
+    const { error, written } = addChat(f, text);
+
+    expect(error).toBeNull();
+    expect(chatsOf(written)).toEqual([`Chat: ${chat}`]);
+    expect(written.startsWith('merge')).toBe(true);
+    for (const line of kept) expect(written).toContain(line);
+  });
+
+  posixIt('leaves a message that already carries the right Chat as it is', () => {
+    const f = fixture();
+
+    const { error, written } = addChat(f, `merge\n\nChat: ${chat}`);
+
+    expect(error).toBeNull();
+    expect(written).toBe(`merge\n\nChat: ${chat}`);
+  });
+
+  posixIt.each([
+    ['a wrong Chat', 'merge\n\nChat: wrong'],
+    ['a duplicated Chat', `merge\n\nChat: ${chat}\nChat: ${chat}`],
+  ])('refuses %s instead of replacing or guessing it, and leaves the message as it was', (_name, text) => {
+    const f = fixture();
+
+    const { error, written } = addChat(f, text);
+
+    expect(error?.message).toMatch(/Chat trailer must match the verified task owner/);
+    expect(written).toBe(text);
+  });
+
+  posixIt('fails closed when the inserted trailer does not read back, and writes no message', () => {
+    const f = fixture();
+
+    const { error, written } = addChat(f, 'merge', { broken: true });
+
+    expect(error?.message).toMatch(/Chat trailer could not be inserted as a valid trailer/);
+    expect(written, 'the message file is untouched').toBe('merge');
+  });
+
+  posixIt('fails closed when what reads back is a Chat that is not the verified one', () => {
+    const f = fixture();
+
+    const { error, written } = addChat(f, 'merge', { rewrites: true });
+
+    expect(error?.message).toMatch(/Chat trailer could not be inserted as a valid trailer/);
+    expect(written).toBe('merge');
+  });
+});
 
 describe('agent commit profile in real Git hooks', () => {
   it('uses the light gate and adds the verified chat, while strict and mismatched identities retain the full gate', () => {
