@@ -126,7 +126,7 @@ export function usePointerPosition<T extends HTMLElement>(
   const containerScrollTargetRef = useRef<T | null>(null);
   const pointerCancelTargetRef = useRef<T | null>(null);
   const activePointerId = useRef<number | null>(null);
-  const cancelCollapsedPointerRef = useRef<(() => void) | null>(null);
+  const cancelTrackedPointerRef = useRef<(() => void) | null>(null);
   const validatedPointRef = useRef<{
     event: React.PointerEvent<T>;
     rect: Pos;
@@ -205,11 +205,11 @@ export function usePointerPosition<T extends HTMLElement>(
     [ref, imageSize]
   );
 
-  // A collapsed viewport cannot map a pointer to a document point. Cancel its owner
-  // before a later release can commit invalid coordinates. Tools with loss recovery
-  // receive the same cancellation as a browser loss. Other tools already handle
+  // Give up a gesture that cannot finish: a collapsed viewport cannot map the pointer to
+  // a document point, and a mouse chord sends no primary pointerup. Tools with loss
+  // recovery receive the same cancellation as a browser loss. Other tools already handle
   // pointercancel on their capture target or container.
-  cancelCollapsedPointerRef.current = () => {
+  cancelTrackedPointerRef.current = () => {
     const pointerId = activePointerId.current;
     if (pointerId === null) return;
     if (onPointerLostRef.current) {
@@ -229,7 +229,7 @@ export function usePointerPosition<T extends HTMLElement>(
     const rect = ref.current ? calculateDimensions() : null;
     const { scale } = dimensionsRef.current;
     const usable = usablePointerViewport(rect, imageSize) && Number.isFinite(scale) && scale > 0;
-    if (!usable) cancelCollapsedPointerRef.current?.();
+    if (!usable) cancelTrackedPointerRef.current?.();
     validatedPointRef.current =
       usable && rect
         ? { event, rect, dimensions: dimensionsRef.current, scroll: { ...containerScrollRef.current } }
@@ -472,7 +472,7 @@ export function usePointerPosition<T extends HTMLElement>(
     if (dimensionsChanged) onResizeRef.current?.(dimensionsRef.current);
     const { scale } = dimensionsRef.current;
     if (!Number.isFinite(scale) || scale <= 0 || !Number.isFinite(rect.width) || !Number.isFinite(rect.height)) {
-      cancelCollapsedPointerRef.current?.();
+      cancelTrackedPointerRef.current?.();
     }
     return rect;
   }, [imageSize, publishFit, readContainerRect]);
@@ -584,6 +584,13 @@ export function usePointerPosition<T extends HTMLElement>(
 
   const isPointerMoveValid = (e: React.PointerEvent<T>) => {
     if (activePointerId.current !== e.pointerId) return false;
+    // A mouse that releases the primary button while another is still held sends only a
+    // pointermove, and the later pointerup names the other button. Zero buttons is left
+    // alone: it says nothing about which button was released.
+    if (e.pointerType === 'mouse' && e.buttons > 0 && (e.buttons & 1) === 0) {
+      cancelTrackedPointerRef.current?.();
+      return false;
+    }
     if (!hasUsableViewport(e)) return false;
 
     return true;

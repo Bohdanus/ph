@@ -1294,6 +1294,69 @@ describe('usePointerPosition', () => {
     });
   });
 
+  describe('mouse chord that releases the primary button', () => {
+    function press(onPointerLost?: (outcome: 'ended' | 'cancelled') => void) {
+      const { el } = createContainer({ left: 0, top: 0, width: 200, height: 200 });
+      const cancelled = vi.fn();
+      el.addEventListener('pointercancel', cancelled);
+      const { result } = renderHook(() => usePointerPosition({ ref: createRef(el), imageSize: IMAGE, onPointerLost }));
+      expect(result.current.isPointerDownValid(pointerEvent(el, { pointerId: 1, buttons: 1 }))).toBe(true);
+      const move = (overrides: Parameters<typeof createPointerEvent>[0]) =>
+        result.current.isPointerMoveValid(pointerEvent(el, { pointerId: 1, button: -1, ...overrides }));
+      return { el, result, cancelled, move };
+    }
+
+    it.each([
+      ['right', 2],
+      ['middle', 4],
+      ['middle and right', 6],
+    ])('cancels once and releases the capture when %s is still held', (_held, buttons) => {
+      const { el, result, cancelled, move } = press();
+
+      expect(move({ button: 0, buttons })).toBe(false);
+      expect(move({ buttons })).toBe(false);
+
+      expect(cancelled).toHaveBeenCalledTimes(1);
+      expect(el.releasePointerCapture).toHaveBeenCalledExactlyOnceWith(1);
+      expect(result.current.pointerIdRef.current).toBeNull();
+      expect(result.current.isMouseDown.current).toBe(false);
+      expect(result.current.isPointerDownValid(pointerEvent(el, { pointerId: 1, buttons: 1 }))).toBe(true);
+      result.current.releasePointer();
+    });
+
+    it('reports the chord as cancelled to a caller with loss recovery', () => {
+      const lost = vi.fn();
+      const { result, cancelled, move } = press(lost);
+
+      expect(move({ button: 0, buttons: 4 })).toBe(false);
+      expect(move({ buttons: 4 })).toBe(false);
+
+      expect(lost).toHaveBeenCalledExactlyOnceWith('cancelled');
+      expect(cancelled).not.toHaveBeenCalled();
+      expect(result.current.pointerIdRef.current).toBeNull();
+    });
+
+    it.each([
+      ['mouse with no buttons reported', { buttons: 0 }],
+      ['mouse with the primary button alone', { buttons: 1 }],
+      ['mouse after a secondary release with primary held', { button: 2, buttons: 1 }],
+      ['mouse holding primary and right', { buttons: 3 }],
+      ['mouse holding primary and middle', { buttons: 5 }],
+      ['touch', { pointerType: 'touch' as const, buttons: 4 }],
+      ['pen with the barrel button', { pointerType: 'pen' as const, buttons: 2 }],
+      ['pen eraser', { pointerType: 'pen' as const, buttons: 32 }],
+      ['another pointer', { pointerId: 2, buttons: 4 }],
+    ])('keeps the press for %s', (_case, overrides) => {
+      const { el, result, cancelled, move } = press();
+
+      expect(move(overrides)).toBe(!('pointerId' in overrides));
+
+      expect(cancelled).not.toHaveBeenCalled();
+      expect(el.releasePointerCapture).not.toHaveBeenCalled();
+      expect(result.current.isPointerUpValid(pointerEvent(el, { pointerId: 1, buttons: 0 }))).toBe(true);
+    });
+  });
+
   describe('container scroll listener', () => {
     it('registers once and removes the same handler on unmount', () => {
       const { el, added, removed } = createContainer({ left: 0, top: 0, width: 200, height: 200 });
