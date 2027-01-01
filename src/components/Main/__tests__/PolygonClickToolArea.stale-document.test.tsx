@@ -29,16 +29,36 @@ let editor: {
   dispatch: ReturnType<typeof useStore>[1];
   layers: ReturnType<typeof useLayers>;
 };
+let contextOverride: CanvasRenderingContext2D | null = null;
+let unmountEditor: () => void;
 function Harness() {
   const [store, dispatch] = useStore();
   const layers = useLayers();
   useEffect(() => {
     editor = { store, dispatch, layers };
   });
-  const overlay = useRef<CanvasRenderingContext2D | null>(null);
+  const overlay = useRef<CanvasRenderingContext2D | null>(contextOverride);
   return <PolygonClickToolArea key={`${store.documentId}:${store.documentRevision}`} overlayCtxRef={overlay} />;
 }
 const live = () => editor.store.getCurrentState();
+function overlayContext() {
+  return {
+    canvas: { width: 800, height: 600 },
+    save: vi.fn(),
+    restore: vi.fn(),
+    setTransform: vi.fn(),
+    clearRect: vi.fn(),
+    beginPath: vi.fn(),
+    closePath: vi.fn(),
+    moveTo: vi.fn(),
+    lineTo: vi.fn(),
+    stroke: vi.fn(),
+    fill: vi.fn(),
+    arc: vi.fn(),
+    setLineDash: vi.fn(),
+  } as unknown as CanvasRenderingContext2D;
+}
+
 function mount() {
   const view = render(
     <StoreProvider>
@@ -47,6 +67,7 @@ function mount() {
       </KeyboardEventsProvider>
     </StoreProvider>
   );
+  unmountEditor = view.unmount;
   act(() => {
     editor.store.canvasRef.current = document.createElement('canvas');
     editor.store.toolOverlayRef.current = document.createElement('canvas');
@@ -102,6 +123,7 @@ function replace() {
 
 afterEach(() => {
   selectedTool.name = 'polygonal-lasso';
+  contextOverride = null;
   resetDocumentGestures();
   clearSelectionDragPreview();
 });
@@ -240,5 +262,38 @@ describe('polygon callbacks from a replaced photo', () => {
     fireEvent.pointerUp(area, { pointerId: 7, clientX: 85, clientY: 45 });
     expect(area.releasePointerCapture).toHaveBeenCalledOnce();
     expect(readSelectionDragPreview()).toBe(successor);
+  });
+  it('does not clear the shared overlay from an old surface after replacement', () => {
+    const ctx = overlayContext();
+    contextOverride = ctx;
+    const area = open();
+    act(() => {
+      replace();
+      expect(area.isConnected).toBe(true);
+      vi.mocked(ctx.clearRect).mockClear();
+    });
+    expect(area.isConnected).toBe(false);
+    // The new surface redraws once; the obsolete surface must not clear first.
+    expect(ctx.clearRect).toHaveBeenCalledTimes(1);
+  });
+  it('clears its own overlay on an ordinary unmount', () => {
+    const ctx = overlayContext();
+    contextOverride = ctx;
+    open();
+    vi.mocked(ctx.clearRect).mockClear();
+    unmountEditor();
+    expect(ctx.clearRect).toHaveBeenCalledOnce();
+  });
+  it('clears its overlay after an accepted same-photo frame change', () => {
+    const ctx = overlayContext();
+    contextOverride = ctx;
+    open();
+    act(() => {
+      editor.layers.applyCanvasSize({ width: 400, height: 300 }, 'center');
+    });
+    expect(live().totalSize).toEqual({ width: 400, height: 300 });
+    vi.mocked(ctx.clearRect).mockClear();
+    unmountEditor();
+    expect(ctx.clearRect).toHaveBeenCalledOnce();
   });
 });

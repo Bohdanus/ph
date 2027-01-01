@@ -216,8 +216,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   const pointsRef = useRef<Point[]>([]);
   const draftRef = useRef<ReturnType<typeof getCurrentState>['selectionDraft'] | null>(null);
 
-  function isCurrentSurface() {
-    if (!isStoreMounted()) return false;
+  function hasCurrentSurfaceIdentity() {
     const live = getCurrentState();
     const frame = live.documentFrame ?? documentFrameFromSize(live.totalSize);
     return (
@@ -227,6 +226,15 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       (workspace === null || workspace.workspace.getSnapshot().activationEpoch === activationEpoch)
     );
   }
+
+  function isCurrentSurface() {
+    return isStoreMounted() && hasCurrentSurfaceIdentity();
+  }
+
+  const cleanupSurfaceRef = useRef<() => boolean>(() => false);
+  useLayoutEffect(() => {
+    cleanupSurfaceRef.current = hasCurrentSurfaceIdentity;
+  });
 
   function ownsDraft() {
     const liveDraft = getCurrentState().selectionDraft;
@@ -1114,6 +1122,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
 
   useEffect(() => {
     const ctx = overlayCtxRef.current;
+    const stillUsesContext = () => overlayCtxRef.current === ctx;
 
     return () => {
       // An unmount mid-drag is an abort like any other: the running drag is
@@ -1121,8 +1130,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       // that ends here can never reach the commit point — and that primitive also
       // gives up the document claim, which is what stops an unmount mid-gesture
       // from leaving the keyboard gated for the rest of the session. The freehand
-      // route is called for the same reason. The clear below tears the overlay
-      // down, so there is nothing left to repaint.
+      // route is called for the same reason. The overlay is cleared only while
+      // this surface still names the live document and context.
       //
       // Both are named as dependencies because they are memoized with empty
       // dependency lists, so every identity in this array is stable and the
@@ -1138,7 +1147,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       releaseFreehandPointer();
       resetDoubleClick();
 
-      if (ctx) {
+      if (ctx && stillUsesContext() && cleanupSurfaceRef.current()) {
         clearCanvasBackingStore(ctx);
       }
     };
