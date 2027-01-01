@@ -48,8 +48,10 @@ describe('useMarchingAnts', () => {
     act(() => pending.forEach((callback) => callback(0)));
   }
 
-  function setup(scale?: number, viewZoomRef?: { current: number }) {
+  // The default backing ratio is fine enough to draw the exact chrome at the zooms used here.
+  function setup(scale?: number, viewZoomRef?: { current: number }, backingRatio = 8) {
     const canvas = document.createElement('canvas');
+    canvas.setAttribute('data-hidpi-ratio', String(backingRatio));
     const ctx = createMockCanvasContext(canvas);
     vi.spyOn(canvas, 'getContext').mockReturnValue(ctx);
     const overlayRef = { current: canvas as HTMLCanvasElement | null };
@@ -336,6 +338,29 @@ describe('useMarchingAnts', () => {
     expect(ctx.setLineDash).toHaveBeenLastCalledWith([6, 6]);
     unmount();
   });
+
+  // A canvas holds `ratio` pixels per document px, so one of them is `fit * zoom / ratio` CSS px on screen.
+  it.each([
+    // fit, zoom, ratio -> stroke and dash in document px
+    [1, 4, 1, 1, 2],
+    [1, 4, 2, 0.5, 1.5],
+    [0.5, 4, 1, 1, 3],
+    [12, 4, 1, 1 / 12, 0.5],
+    [12, 1, 1, 1 / 12, 0.5],
+    [1, 0.25, 1, 4, 24],
+  ])(
+    'does not let view zoom thin the outline past the canvas (fit %s, zoom %s, ratio %s)',
+    (fit, zoom, ratio, width, dash) => {
+      const { result, ctx, unmount } = setup(fit, { current: zoom }, ratio);
+      act(() => result.current.draw(createMockLayer({ pos: { x: 10, y: 20, width: 30, height: 40 } })));
+
+      frame();
+
+      expect(ctx.lineWidth).toBeCloseTo(width, 12);
+      expect(ctx.setLineDash).toHaveBeenLastCalledWith([dash, dash]);
+      unmount();
+    }
+  );
 
   it.each([0, -1, NaN, Infinity])('falls back to fit for invalid zoom %s', (zoom) => {
     const { result, ctx, unmount } = setup(0.5, { current: zoom });
