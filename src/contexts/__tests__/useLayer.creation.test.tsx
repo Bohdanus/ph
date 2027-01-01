@@ -502,34 +502,53 @@ describe('useLayers concurrent bitmap append', () => {
       });
     });
 
-    let firstCreate!: Promise<boolean>;
-    act(() => {
-      firstCreate = result.current.firstLayers.createLayerFromBitmap({
-        bitmap: firstSource as unknown as ImageBitmap,
-        name: 'First pasted image',
-        pos: { x: 0, y: 0, width: 12, height: 8 },
-      });
-    });
+    let firstCreate: Promise<boolean> | undefined;
     const secondArgs = {
       bitmap: secondSource as unknown as ImageBitmap,
       name: 'Second pasted image',
       pos: { x: 12, y: 0, width: 12, height: 8 },
     };
+    let secondCreate: Promise<boolean> | undefined;
+    const observed: { result: 'pending' | 'refused' | 'accepted' | 'rejected' } = { result: 'pending' };
+    let refusalVerified = false;
     try {
+      act(() => {
+        firstCreate = result.current.firstLayers.createLayerFromBitmap({
+          bitmap: firstSource as unknown as ImageBitmap,
+          name: 'First pasted image',
+          pos: { x: 0, y: 0, width: 12, height: 8 },
+        });
+        void firstCreate.catch(() => undefined);
+      });
       expect(createImageBitmapSpy).toHaveBeenCalledOnce();
       const before = result.current.store.getCurrentState();
       await act(async () => {
-        await expect(result.current.secondLayers.createLayerFromBitmap(secondArgs)).resolves.toBe(false);
+        secondCreate = result.current.secondLayers.createLayerFromBitmap(secondArgs);
+        void secondCreate.then(
+          (accepted) => {
+            observed.result = accepted ? 'accepted' : 'refused';
+          },
+          () => {
+            observed.result = 'rejected';
+          }
+        );
       });
+      // Do not await a potentially queued competitor while its prerequisite is held.
+      expect(observed.result, 'competing append must refuse before releasing the first').toBe('refused');
       expect(createImageBitmapSpy.mock.calls.filter(([source]) => source === secondSource)).toHaveLength(0);
       expect(result.current.store.getCurrentState().history).toBe(before.history);
       expect(result.current.store.getCurrentState().layers).toBe(before.layers);
+      refusalVerified = true;
     } finally {
       await act(async () => {
+        // On failed assertions, release both test-owned raster callbacks before
+        // draining all started requests. Do not mask the original assertion.
+        if (!refusalVerified) secondMaterialization.resolve(secondRaster);
         firstMaterialization.resolve(firstRaster);
-        await expect(firstCreate).resolves.toBe(true);
+        await Promise.allSettled([...(firstCreate ? [firstCreate] : []), ...(secondCreate ? [secondCreate] : [])]);
       });
     }
+    await expect(firstCreate).resolves.toBe(true);
     await settlePage();
     await act(async () => {
       const fresh = result.current.secondLayers.createLayerFromBitmap(secondArgs);
@@ -537,8 +556,9 @@ describe('useLayers concurrent bitmap append', () => {
         expect(createImageBitmapSpy.mock.calls.filter(([source]) => source === secondSource)).toHaveLength(1);
       } finally {
         secondMaterialization.resolve(secondRaster);
-        await expect(fresh).resolves.toBe(true);
+        await Promise.allSettled([fresh]);
       }
+      await expect(fresh).resolves.toBe(true);
     });
     await settlePage();
 
@@ -557,7 +577,12 @@ describe('useLayers concurrent bitmap append', () => {
     for (const layer of layers) {
       const original = originalByLayer.get(layer.id);
       let root = layer.bitmap as ImageBitmapSource;
-      while (copiedFrom.has(root as ImageBitmap)) root = copiedFrom.get(root as ImageBitmap)!;
+      const seen = new Set<ImageBitmapSource>();
+      while (copiedFrom.has(root as ImageBitmap)) {
+        expect(seen.has(root), 'raster copy provenance contains a cycle').toBe(false);
+        seen.add(root);
+        root = copiedFrom.get(root as ImageBitmap)!;
+      }
       expect(root).toBe(original);
       expect(layer.bitmap).toMatchObject({ width: 12, height: 8 });
     }
