@@ -164,7 +164,14 @@ describe('PEWORK-2157 private plane reuse', () => {
   const bytes = (a: Float32Array) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
 
   it('matches the independent eleven-plane reference byte for byte without retaining or modifying input', () => {
-    const shapes = [[1, 1], [1, 13], [14, 1], [3, 5], [12, 9], [19, 17]];
+    const shapes = [
+      [1, 1],
+      [1, 13],
+      [14, 1],
+      [3, 5],
+      [12, 9],
+      [19, 17],
+    ];
     for (const [width, height] of shapes) {
       // Offset view plus sentinel elements: neither the view nor the surrounding bytes may change.
       const backing = new Float32Array(width * height * 4 + 8).fill(-17);
