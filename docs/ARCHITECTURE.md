@@ -347,6 +347,17 @@ what backing that passes through, for the forward resize and the way back alike.
 production caller yet: `drawLayersToCanvas()` is `prepareLayersPaint()` followed at once by
 `accept()`.
 
+**The canvas half of a History command.** `history-paint-host.ts` (dormant) is the paint
+callback of the command's publication and what the command settles with the Store's answer
+before it releases the page: `paint()` is a strict prepared paint that keeps the one copy (and
+refuses, writing nothing, while an earlier paint of the same host is held); `settle(published)`
+accepts a published paint and otherwise puts the old pixels, geometry, ratio and mark back from
+that copy as the same owner, with one bounded immediate retry when the first putting back could
+not be confirmed and the copy and paint identity kept (`held()`, `retry()`) when it still could
+not; the Store's first answer is the answer, so a refused paint is never accepted by a later call. A canvas the command no longer holds is left alone (`left`), and a copy that would not
+empty stays owed to the page without changing an accepted result. It allocates nothing after
+the paint and never draws twice.
+
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
 `ctx.filter = getLayerFilter(layer.operations)` before the draw, the string itself
