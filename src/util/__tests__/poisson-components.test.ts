@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { correctionAt, solvePoissonCorrection } from '../poisson-blend.ts';
 
 type Point = [number, number];
@@ -270,5 +270,44 @@ describe('Poisson work budget with several components (PEWORK-1168)', () => {
     expect(pixels(both, ANCHORED)).toEqual(pixels(alone, ANCHORED));
     expect(pixels(both, SECOND)).toEqual(pixels(alone, ANCHORED));
     expect(solveBlocks([ANCHORED, SECOND], [ISLAND], budget - 1).converged).toBe(false);
+  });
+});
+
+// The solve consumes its right-hand side as the residual (PEWORK-2122): only gathering an island's own copy allocates.
+describe('Poisson right-hand side copies', () => {
+  const border: Array<[number, number, number, number, number]> = [
+    [0, 0, 100, 120, 30],
+    [4, 0, 60, 90, 200],
+  ];
+
+  it.each([
+    [
+      'a connected region',
+      [
+        [1, 0],
+        [2, 0],
+        [3, 0],
+      ] as Point[],
+      0,
+    ],
+    [
+      'two anchored islands',
+      [
+        [1, 0],
+        [3, 0],
+      ] as Point[],
+      6,
+    ],
+  ])('copies per island and channel only what it gathers for %s', (_, points, gathered) => {
+    const from = vi.spyOn(Float64Array, 'from');
+    try {
+      const result = solve(5, 1, points, border)!;
+
+      expect(result.converged).toBe(true);
+      expect(correctionAt(result, 1, 0, 0)).not.toBe(0);
+      expect(from).toHaveBeenCalledTimes(gathered);
+    } finally {
+      from.mockRestore();
+    }
   });
 });
