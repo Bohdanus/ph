@@ -37,6 +37,7 @@ export type RasterCommandRefusalCode =
   | 'preview-failed'
   | 'commit-refused'
   | 'cancelled'
+  | 'busy'
   | 'unsupported-clipboard-format'
   | 'invalid-clipboard-image'
   | 'over-memory-budget'
@@ -97,7 +98,7 @@ export function rasterCommandFailure(
   command: RasterCommand,
   code: Extract<
     RasterCommandRefusalCode,
-    'nothing-to-apply' | 'stage-failed' | 'preview-failed' | 'commit-refused' | 'cancelled'
+    'nothing-to-apply' | 'stage-failed' | 'preview-failed' | 'commit-refused' | 'cancelled' | 'busy'
   >,
   label: string = COMMAND_LABELS[command]
 ): RasterCommandRefusal {
@@ -112,6 +113,8 @@ export function rasterCommandFailure(
       return refusal(code, `${label} could not be applied to this layer. Nothing was changed.`);
     case 'cancelled':
       return refusal(code, `${label} was cancelled. Nothing was changed.`);
+    case 'busy':
+      return refusal(code, `${label} cannot start while other work is running. Try again. Nothing was changed.`);
   }
 }
 

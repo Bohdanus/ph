@@ -15,7 +15,12 @@ import type { EditorAuthority } from '../editor-authority.ts';
 import { deriveSetDocumentFrameEntry } from '../history-adapter.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
-import { pageView, resetOpenPhysicalScopeForTests, openPhysicalScope } from '../open-physical-scope.ts';
+import {
+  beginHeavyResource,
+  pageView,
+  resetOpenPhysicalScopeForTests,
+  openPhysicalScope,
+} from '../open-physical-scope.ts';
 import {
   FOREGROUND_ACTION_POLICY,
   OPERATION_ACTION_POLICY,
@@ -215,6 +220,34 @@ describe('the writes that are not the command’s own, while it holds the page',
 
     editor.dispatch({ type: 'SET_FILE_NAME', payload: 'renamed.png' });
     expect(editor.live().fileName).toBe('renamed.png');
+  });
+
+  it('keeps refusing the writes that are not its own while a cancelled command still drains a child, and admits them after', () => {
+    const editor = mountEditor('admission-draining');
+    const operation = held(editor);
+    const child = beginHeavyResource(operation.owner);
+    expect(child).not.toBeNull();
+    child?.start();
+    operation.release();
+    expect(operation.permit({ type: 'SET_FILE_NAME', payload: 'late.png' }), 'the old command issues nothing').toBe(
+      false
+    );
+    expect(pageView().operationHeld()).toBe(true);
+
+    for (const { name, action, changed } of writes(editor)) {
+      const before = changed();
+      const stateBefore = editor.live();
+      editor.dispatch(action);
+      expect(changed(), `${name} did not land while the child drains`).toEqual(before);
+      expect(editor.live(), `${name} left the state object as it was`).toBe(stateBefore);
+    }
+    editor.dispatch({ type: 'SET_COLOR', payload: '#654321' });
+    expect(editor.live().color, 'a colour belongs to no document').toBe('#654321');
+
+    child?.finish();
+    expect(pageView().operationHeld()).toBe(false);
+    editor.dispatch({ type: 'SET_FILE_NAME', payload: 'after-drain.png' });
+    expect(editor.live().fileName).toBe('after-drain.png');
   });
 
   it('refuses the writes of another Store of the same page: the page is one', () => {

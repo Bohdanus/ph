@@ -1,7 +1,8 @@
 import { brushDabCenters, tipAlphaAt, type BrushTipSettings } from './brush-engine.ts';
 import { forEachPixelInRect } from './pixels.ts';
-import type { Point, Size } from '../contexts/general-types.ts';
-import { createSelectionAlphaMask, type SelectionProcessorSnapshot } from './selection.ts';
+import type { Point, Pos, Size } from '../contexts/general-types.ts';
+import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from './selection-mask.ts';
+import { createSelectionAlphaMask, createSelectionRegionMask, type SelectionProcessorSnapshot } from './selection.ts';
 
 /**
  * The per-pixel coverage field of a brush STROKE: a `Float32Array` of the size's pixel
@@ -67,6 +68,33 @@ export const buildStrokeCoverage = (size: Size, points: Point[], settings: Brush
   return touched ? coverage : null;
 };
 
+/** The selection's 0-255 coverage over `bounds`; it selects nothing outside them. */
+type SelectionWindow = { alpha: Uint8Array; bounds: Pos };
+
+/**
+ * The selection's coverage over no more of the raster than it can reach, where that is known to equal the whole-raster
+ * mask: a readable packed selection, whose pixels and feather halo have computable bounds. Anything else, and a raster
+ * over the selection pixel limit (where the regional mask may refuse), is answered over the whole raster.
+ */
+const selectionWindow = (size: Size, selection: SelectionProcessorSnapshot): SelectionWindow => {
+  const { rasterMask, featherRadius } = selection;
+  if (
+    rasterMask &&
+    [rasterMask.x, rasterMask.y, featherRadius].every(Number.isFinite) &&
+    size.width * size.height <= MAX_RASTER_SELECTION_PIXELS &&
+    readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+  ) {
+    return (
+      createSelectionRegionMask(selection, size) ?? {
+        alpha: new Uint8Array(0),
+        bounds: { x: 0, y: 0, width: 0, height: 0 },
+      }
+    );
+  }
+
+  return { alpha: createSelectionAlphaMask(selection, size, selection), bounds: { x: 0, y: 0, ...size } };
+};
+
 /**
  * Scale a stroke's coverage field by the selection's own 0-255 coverage, in place, so a
  * pixel outside the selection gets 0 and a feathered edge pixel gets the tip's weight times
@@ -85,11 +113,14 @@ export const clipCoverageToSelection = (
 ): Float32Array | null => {
   if (!coverage || !selection) return coverage;
 
-  const mask = createSelectionAlphaMask(selection, size, selection);
+  const { alpha, bounds } = selectionWindow(size, selection);
   let touched = false;
   for (let index = 0; index < coverage.length; index++) {
     if (!(coverage[index] > 0)) continue;
-    const clipped = coverage[index] * ((mask[index] ?? 0) / 255);
+    const column = (index % size.width) - bounds.x;
+    const row = Math.floor(index / size.width) - bounds.y;
+    const inside = column >= 0 && row >= 0 && column < bounds.width && row < bounds.height;
+    const clipped = coverage[index] * (inside ? alpha[row * bounds.width + column] / 255 : 0);
     coverage[index] = clipped;
     if (clipped > 0) touched = true;
   }

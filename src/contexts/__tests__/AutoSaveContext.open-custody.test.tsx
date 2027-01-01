@@ -1,4 +1,4 @@
-import { act, cleanup, render } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { StrictMode, createElement } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -6,6 +6,7 @@ import { AutoSaveProvider, useAutoSave } from '../AutoSaveContext.tsx';
 import { foregroundAdmits } from '../foreground-authority.ts';
 import { createOpenDecodeLane, markRefusedBeforePublication } from '../open-decode-lane.ts';
 import { createOpenPhysicalScope, type OpenPhysicalScope } from '../open-physical-scope.ts';
+import { clearAutosaveIfCurrent, loadAutosave } from '../autosave-storage.ts';
 import type { ImageUploadResponse } from '../useFile.tsx';
 import type { AutosaveMetadata } from '../autosave-storage.ts';
 import type { LayersRecord } from '../layer-types.ts';
@@ -53,6 +54,7 @@ const double = vi.hoisted(() => ({
   renewGate: null as null | Promise<void>,
   importGate: null as null | Promise<void>,
   holdReads: false,
+  importRevision: 0,
   heldReads: [] as Array<(record: { metadata: Record<string, unknown>; buffer: ArrayBuffer } | null) => void>,
   renewAsks: 0,
   renewed: null as null | boolean,
@@ -173,7 +175,7 @@ vi.mock('../../hooks/useApp.ts', () => ({
       return double.importReturns;
     },
   }),
-  documentImportRevision: () => 0,
+  documentImportRevision: () => double.importRevision,
 }));
 vi.mock('../psd-utils.ts', () => ({
   savePsd: async (layers: LayersRecord) => {
@@ -315,6 +317,7 @@ beforeEach(() => {
   double.renewGate = null;
   double.importGate = null;
   double.holdReads = false;
+  double.importRevision = 0;
   double.heldReads.length = 0;
   double.renewAsks = 0;
   double.renewed = null;
@@ -900,16 +903,62 @@ describe('Recover when the offered copy is no longer stored', () => {
     expect(laneIsFree()).toBe(true);
   });
 
-  it('leaves the offer up until the next edit, which takes it down and is autosaved', async () => {
+  it('takes the offer down at the click and says why, and later work is autosaved', async () => {
     const tab = await recoverAfterItVanished();
-    expect(tab.api.autosaveMetadata?.fileName, 'the click alone changes nothing').toBe('crashed.psd');
+    expect(tab.api.autosaveMetadata).toBeNull();
+    expect(goneNotice()).toBe('The recovery copy is no longer stored, so nothing was recovered.');
 
     await workOn(tab);
 
-    expect(tab.api.autosaveMetadata).toBeNull();
     expect(double.writes).not.toEqual([]);
   });
+
+  // The offer a failed cleanup leaves has no hold under it, so nothing else would ask for the save again.
+  it('saves work done while the read that found nothing was still out, over an offer with no hold', async () => {
+    double.slot = null;
+    const tab = await openTab();
+    await settle();
+    const work = async (changes: Record<string, unknown>) => {
+      Object.assign(double.store, { hasImage: true, ...changes });
+      await act(async () => tab.view.rerender(tab.tree()));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+      await settle();
+    };
+    await work({ hasUnsavedChanges: true, fileName: 'old.psd', documentId: 'doc-A', historyIndex: 1 });
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(clearAutosaveIfCurrent).mockResolvedValueOnce({ status: 'error', cause: new Error('blocked') });
+    await work({ hasUnsavedChanges: false, fileName: 'next.psd', documentId: 'doc-B', historyIndex: 0 });
+    expect(tab.api.autosaveMetadata, 'the copy that could not be cleared is offered').not.toBeNull();
+    reported.mockRestore();
+    const before = double.writes.length;
+
+    double.slot = null;
+    double.holdReads = true;
+    let recovered: Promise<void> | undefined;
+    await act(async () => void (recovered = tab.api.recoverFromAutosave()));
+    await settle();
+    await work({ hasUnsavedChanges: true, historyIndex: 1 });
+    expect(double.writes.length, 'nothing is written while the read is out').toBe(before);
+    await act(async () => {
+      double.heldReads.shift()!(null);
+      await recovered;
+    });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(60_000)));
+    await settle();
+
+    expect(double.writes.length).toBe(before + 1);
+  });
+
+  it('puts the notice away when asked', async () => {
+    await recoverAfterItVanished();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss recovery notice' }));
+
+    expect(goneNotice()).toBeNull();
+  });
 });
+
+const goneNotice = () => screen.queryByTestId('autosave-copy-gone-notice')?.textContent ?? null;
 
 // PEWORK-2050: here the user's own work began while the start-up read was still out, so the copy is offered under the
 // recovery hold. That hold is what turns a copy which has since vanished into unprotected work.
@@ -950,7 +999,7 @@ describe('Recover finds the offered copy gone while newer work is held back (PEW
     await tick();
   }
 
-  it('as it is today: nothing is recovered, the offer stays and the work stays unprotected', async () => {
+  it('recovers nothing and deletes nothing, takes the gone offer down and autosaves the held work, with no further edit', async () => {
     const tab = await offeredOverDirtyWork();
     double.slot = null;
 
@@ -961,19 +1010,43 @@ describe('Recover finds the offered copy gone while newer work is held back (PEW
       imports: 0,
       clears: [],
     });
-    expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
-    expect(double.writes).toEqual([]);
+    expect(tab.api.autosaveMetadata).toBeNull();
+    expect(goneNotice()).not.toBeNull();
+    expect(double.writes).not.toEqual([]);
     expect(laneIsFree()).toBe(true);
   });
 
-  it.fails('takes the gone offer down and autosaves the held work, with no further edit', async () => {
+  it('keeps the offer and its hold when a newer document request overtook the read that found nothing', async () => {
     const tab = await offeredOverDirtyWork();
     double.slot = null;
+    double.holdReads = true;
+    let recovered: Promise<void> | undefined;
+    await act(async () => void (recovered = tab.api.recoverFromAutosave()));
+    await settle();
+    double.importRevision += 1;
+    await act(async () => {
+      double.heldReads.shift()!(null);
+      await recovered;
+    });
+    await tick();
+
+    expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+    expect(goneNotice()).toBeNull();
+    expect(double.writes).toEqual([]);
+  });
+
+  it('keeps the offer and its hold when the read fails: a failure does not say the copy is gone', async () => {
+    const tab = await offeredOverDirtyWork();
+    const reported = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.mocked(loadAutosave).mockRejectedValueOnce(new Error('transaction aborted'));
 
     await recover(tab);
 
-    expect(tab.api.autosaveMetadata).toBeNull();
-    expect(double.writes).not.toEqual([]);
+    expect(tab.api.autosaveMetadata?.fileName).toBe('crashed.psd');
+    expect(goneNotice()).toBeNull();
+    expect(double.writes).toEqual([]);
+    expect(reported).toHaveBeenCalledOnce();
+    reported.mockRestore();
   });
 
   it('control: Dismiss lifts the hold and the held work is autosaved', async () => {
