@@ -27,4 +27,6 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
 
 ## Completion
 
-A change is done only after independent review, canonical origin publication, mirror synchronization to the same commit, and passing ticket-related CI. Verify the exact SHA and results in the [publication guide](docs/PUBLICATION-GUARD.md); attribute failures with `node scripts/ci-brief.mjs <sha> --base <base-sha>`.
+A task is done when its pull request against `main` on the mirror is open and a small set of tests covering the change has passed: the tests of the changed files, type check, lint, and the browser spec when the change is on screen. State in the pull request what was not run. Do not wait for CI, the full suites, landing or publication. Review happens on the pull request.
+
+Merged work still publishes through the [publication guide](docs/PUBLICATION-GUARD.md); attribute a CI failure with `node scripts/ci-brief.mjs <sha> --base <base-sha>`.
