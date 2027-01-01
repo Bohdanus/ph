@@ -1,14 +1,12 @@
 /**
  * PEWORK-2095 (PE1672 A4): a Small Caps draft schedules its own retries, so no second input is needed for it to draw. While
- * a command holds the page, a retry already scheduled must do no rendering and no painting.
+ * a command holds the page, a retry already scheduled must do no rendering and no painting. It is dropped, not put off:
+ * nothing is scheduled in its place, and the next ordinary draw paints the draft, which is still live.
  *
  * Native canvas, the real Text tool and the real page scope; the command is taken on the page directly because no command
  * takes one yet. The retry is the app's own: one `drawImage` on the document canvas throws once, the app schedules, and
  * the test holds the callback back and runs it by hand, so nothing here waits on a timer. The two retries are told apart
  * by the names in their source, which the dev server keeps; a capture that matched nothing fails before anything is asserted.
- *
- * RED ON PURPOSE, until the retries ask the page: the held cases are marked `test.fail` at their last step, after every
- * other part of the journey has been checked. Delete that one line when the retries are closed.
  */
 import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup.ts';
 import { drawLine, getWorkspaceCanvas } from './helpers/canvas-helpers';
@@ -260,7 +258,7 @@ for (const route of ['draw-only', 'republish'] as const) {
     });
 
     for (const command of ['ready', 'waiting', 'draining'] as const) {
-      test(`does nothing while a ${command} command holds the page`, async ({ page, browser, consolePolice }) => {
+      test(`drops the attempt while a ${command} command holds the page`, async ({ page, browser }) => {
         await openDraft(page, route);
         const rows = await historyRows(page).count();
         await typeIntoTheFault(page, route);
@@ -270,28 +268,27 @@ for (const route of ['draw-only', 'republish'] as const) {
         expect(await takeCommand(page, command)).toEqual({ holdsPage: true, waiting: command === 'waiting' });
 
         const work = await runHeld(page);
-        const during = await canvasState(page);
 
+        // No render, no private surface, no paint, and nothing scheduled in its place.
+        expect(work).toEqual({ ran: [route], renders: 0, paints: 0, surfaces: 0 });
+        expect(await heldRoutes(page)).toEqual([]);
+        expect(await canvasState(page)).toEqual(before);
         await expect(historyRows(page)).toHaveCount(rows);
         expect(await draftOf(page).textContent()).toBe(text);
         expect(await draftOf(page).boundingBox()).toEqual(frame);
 
-        // After the command the retry is put off, not dropped: with no further input the new letter still appears. Then
-        // typing and Commit work as if nothing had happened: one History entry, the same pixels.
+        // Release starts nothing of its own.
         await finishCommand(page);
-        await runHeld(page);
-        await expect.poll(async () => (await canvasState(page)).ink).toBeGreaterThan(before.ink);
+        expect(await heldRoutes(page)).toEqual([]);
+        expect(await canvasState(page)).toEqual(before);
+
+        // The next ordinary input paints all of the draft, and Commit gives one History entry and the undisturbed pixels.
         await draftOf(page).focus();
         await page.keyboard.type('!');
+        await expect.poll(async () => (await canvasState(page)).ink).toBeGreaterThan(before.ink);
         await commit(page);
         await expect(historyRows(page)).toHaveCount(rows + 1);
         expect(await canvasState(page)).toEqual(await undisturbedCommit(browser, route, 's!'));
-
-        // A marked failure hides what fails after the body, so the console is judged here first.
-        consolePolice.assertClean(test.info());
-        test.fail(true, 'PEWORK-2095: the retry still renders and paints under the command');
-        const { renders, paints, surfaces } = work;
-        expect({ renders, paints, surfaces, during }).toEqual({ renders: 0, paints: 0, surfaces: 0, during: before });
       });
     }
   });
