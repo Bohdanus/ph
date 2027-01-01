@@ -38,6 +38,11 @@ must deny Bash and all file-mutation tools. Use the project's read-only `explore
 cannot enforce those permissions. The reviewer reports; it does not fix. A reviewer
 that edits is no longer a review.
 
+That is the rule for the review child. A coding agent that takes over a pull request's
+review is responsible for the pull request: it fixes its own confirmed finding there under
+an exclusive claim of its head, and another independent review covers the change
+([`AGENTS.md`](../AGENTS.md), Delivery).
+
 ## Why the copy lives here
 
 `.kilo/agents/code-reviewer.md` is where Kilo loads the mode from, and `.kilo/` is

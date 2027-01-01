@@ -4,26 +4,34 @@ Photo Editor is a Photoshop clone; toolbar fidelity is required.
 
 ## Start here
 
-- Start with the task, relevant source, and Git state. Read [HANDOFF.md](HANDOFF.md). Git governs code; Supabase coordinates work; Notion is historical.
-- Check branches and history for overlap before coding. For a named ticket, confirm eligibility, owner, and dependencies; coordinate with owners when work overlaps. For duplicate work, compare source, tests, and behavior; combine the best verified parts and cross-review the reconciliation.
+- Start with the task, the scoped Git state, and the affected source and tests. Git governs code; Supabase coordinates work; Notion is historical.
+- Do not read `HANDOFF.md`, `docs/ORCHESTRATION.md` or the docs index in full by default. Search [HANDOFF.md](HANDOFF.md) for the area, path or heading you are changing and read only the matching sections.
+- Check branches and history for overlap before coding. For a named ticket, confirm eligibility, owner, and dependencies; coordinate with owners when work overlaps. Before claiming, by name or from pickup, confirm that its code prerequisites are published: Done, Review or a merged mirror pull request does not show that. For duplicate work, compare source, tests, and behavior; combine the best verified parts and cross-review the reconciliation.
 - Before changing source for a claimed King ticket, read that exact current row through the supported King connection. Read its complete body and evidence, state, owner, attempt, lease and dependencies. Pickup can return only part of the body and evidence, so a pickup summary or `king:landed` result does not supply the full requirements. Confirm the claim and lease still belong to this session. Repeat the read if ownership, attempt or the row version changes. If the complete row or current claim cannot be verified, stop that ticket and record the blocker.
 - Use Supabase for named task/message reads and necessary claim/start, ownership, status, evidence, handoff, blocker, or registration work. Never list projects/tables or run exploratory SQL at startup or while implementing. Request only needed rows/fields; resume repository work before a fourth consecutive Supabase call. Limit SQL responses over 5 KB to one per implementation session, except complete reads of the currently claimed ticket and explicit record-update work. See [Supabase workflow](docs/SUPABASE-WORKFLOW.md).
 - For King coordination, use this chat's verified registration. The [host-native chat ID](docs/CHAT-ID.md) is distinct; use it in commit trailers and landing leases.
-- For durable-state or replay changes, read [architecture](docs/ARCHITECTURE.md) and HANDOFF; otherwise use the [docs index](docs/README.md).
+- For durable-state or replay changes, read the relevant [architecture](docs/ARCHITECTURE.md) sections and `HANDOFF.md` entries.
+
+## Read for your role
+
+- **Implementer:** this file, the task, and the code and tests you touch; other docs by named section when their subject comes up.
+- **Review child (read-only):** the parent's pinned diff, tests and contract, and the matching [code review](docs/CODE-REVIEW.md) checklist.
+- **Agent taking over a pull request's review:** the same, then fix your own confirmed finding on that pull request (see Delivery).
+- [Model guidance](MODELS.md): only when routing work to a model.
 
 ## Work safely
 
 - Use WSL and an isolated task worktree. Preserve dirty or unowned worktrees and keep one writer. See [WSL setup](docs/WSL-SETUP.md) and [orchestration](docs/ORCHESTRATION.md).
 - `origin/main` is canonical; `mirror/main` follows accepted origin work. Check landing status and scoped repository state; use the guarded [main landing and publisher](docs/PUBLICATION-GUARD.md). Never update main directly, force-push, or bypass a gate.
 - The formatted `board_post` limit is 4096 bytes; budget 3800 ASCII characters or 1200 when non-ASCII may appear. See [orchestration](docs/ORCHESTRATION.md).
-- Follow [review](docs/CODE-REVIEW.md) and [model](MODELS.md) guidance. Reviewers stay read-only; run mutation checks only through `runInFixture` after verifying isolation. See the [review controller](docs/REVIEW-CONTROLLER.md#mutation-isolation-incident-1538).
+- Follow [review](docs/CODE-REVIEW.md) guidance. A review child stays read-only; run mutation checks only through `runInFixture` after verifying isolation. See the [review controller](docs/REVIEW-CONTROLLER.md#mutation-isolation-incident-1538).
 
 ## Product and validation
 
-- Follow [device support](docs/DEVICE-SUPPORT.md), [architecture](docs/ARCHITECTURE.md), and [HANDOFF.md](HANDOFF.md) for product invariants and durable history; keep pixel-substitution tools separate from paint tools. Document-visible changes need one titled, replayable history entry.
+- Product invariants and durable history are in [device support](docs/DEVICE-SUPPORT.md), [architecture](docs/ARCHITECTURE.md) and [HANDOFF.md](HANDOFF.md): read the sections that cover your change. Keep pixel-substitution tools separate from paint tools. Document-visible changes need one titled, replayable history entry.
 - Run applicable checks from [testing](docs/TESTING.md) and [E2E fixtures](e2e/README.md); preserve console, theme, and publication gates.
 - Keep line-number citations out of prose and human-written source/config/markup comments; see [documentation guidance](docs/DOCUMENTATION.md).
-- Use the [docs index](docs/README.md) for other repository guidance.
+- Look other guidance up in the [docs index](docs/README.md); it is not required reading.
 
 ## Delivery
 
