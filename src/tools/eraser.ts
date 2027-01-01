@@ -14,6 +14,7 @@ import { pixelIndex } from '../util/pixels.ts';
 import { parseHexColorBytes } from '../util/smudge-linear-color.ts';
 import { createSelectionAlphaMask, createSelectionRegionMask } from '../util/selection.ts';
 import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from '../util/selection-mask.ts';
+import { completeRectangleRegion } from '../util/selection-coverage.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type {
@@ -368,9 +369,12 @@ interface EraserCoverage {
   bounds: Pos;
 }
 
+/** A selection that reaches no pixel of the raster. It is still a selection, so the stroke erases nothing. */
+const NOTHING_COVERED: EraserCoverage = { alpha: new Uint8Array(0), bounds: { x: 0, y: 0, width: 0, height: 0 } };
+
 /**
- * A readable packed selection smaller than the raster is covered over its own rectangle and feather halo only. Every
- * other selection keeps the whole-raster mask.
+ * A readable packed selection smaller than the raster, or a complete snapshot of one rectangle on whole pixels, is
+ * covered over its own reach and feather halo only. Every other selection keeps the whole-raster mask.
  */
 const selectionCoverage = (selection: NonNullable<EraserToolArgs['selection']>, size: Size): EraserCoverage => {
   // The raster as the masks measure it: whole pixels.
@@ -386,16 +390,13 @@ const selectionCoverage = (selection: NonNullable<EraserToolArgs['selection']>, 
     const margin = 2 * Math.ceil(Math.max(0, featherRadius)) + 2;
     const reach = (rasterMask.width + margin) * (rasterMask.height + margin);
     if (reach <= MAX_RASTER_SELECTION_PIXELS && reach < raster.width * raster.height) {
-      // A region the selection does not reach is still a selection: it covers nothing. The mask decides the region,
-      // so the outline is not read.
-      return (
-        createSelectionRegionMask({ ...selection, points: [] }, raster) ?? {
-          alpha: new Uint8Array(0),
-          bounds: { x: 0, y: 0, width: 0, height: 0 },
-        }
-      );
+      // The mask decides the region, so the outline is not read.
+      return createSelectionRegionMask({ ...selection, points: [] }, raster) ?? NOTHING_COVERED;
     }
   }
+  // PEWORK-2118: the size as given, so that a fractional one keeps the whole-raster mask.
+  const rectangle = completeRectangleRegion(selection, size);
+  if (rectangle !== undefined) return rectangle ?? NOTHING_COVERED;
   return { alpha: createSelectionAlphaMask(selection, raster, selection), bounds: { x: 0, y: 0, ...raster } };
 };
 

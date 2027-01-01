@@ -78,6 +78,71 @@ describe.each([0, 3, 7])('patch donor buffer, diffusion %i', (diffusion) => {
   });
 });
 
+/** The pixel buffers of a given length that `act` allocates; the canvas mock copies arrays and is not counted. */
+const buffersAllocated = (act: () => void): number[] => {
+  const native = globalThis.Uint8ClampedArray;
+  const lengths: number[] = [];
+  globalThis.Uint8ClampedArray = new Proxy(native, {
+    construct(target, args, newTarget) {
+      if (typeof args[0] === 'number') lengths.push(args[0]);
+      return Reflect.construct(target, args, newTarget) as object;
+    },
+  });
+  try {
+    act();
+  } finally {
+    globalThis.Uint8ClampedArray = native;
+  }
+  return lengths;
+};
+
+/** The bytes of the box around every donor pixel the written rectangle samples, found pixel by pixel; 0 when apart. */
+const sampledBoxBytes = ({ sourceRect, donorPoint }: Pick<PatchToolArgs, 'sourceRect' | 'donorPoint'>): number => {
+  const left = Math.round(sourceRect.x);
+  const top = Math.round(sourceRect.y);
+  const columns: number[] = [];
+  const rows: number[] = [];
+  let overlaps = false;
+  const inRect = (x: number, y: number) =>
+    x >= Math.max(0, left) &&
+    y >= Math.max(0, top) &&
+    x < Math.min(CASE_SIZE.width, left + Math.round(sourceRect.width)) &&
+    y < Math.min(CASE_SIZE.height, top + Math.round(sourceRect.height));
+  for (let y = 0; y < CASE_SIZE.height; y += 1) {
+    for (let x = 0; x < CASE_SIZE.width; x += 1) {
+      if (!inRect(x, y)) continue;
+      const column = Math.min(CASE_SIZE.width - 1, Math.max(0, Math.round(donorPoint.x + x - left)));
+      const row = Math.min(CASE_SIZE.height - 1, Math.max(0, Math.round(donorPoint.y + y - top)));
+      columns.push(column);
+      rows.push(row);
+      overlaps ||= inRect(column, row);
+    }
+  }
+  if (!overlaps) return 0;
+  return (Math.max(...columns) - Math.min(...columns) + 1) * (Math.max(...rows) - Math.min(...rows) + 1) * 4;
+};
+
+// PEWORK-2123
+describe('patch donor snapshot', () => {
+  const bounded = DONOR_CASES.filter(({ copies }) => copies === 0);
+
+  it.each(bounded)('$name: sets aside exactly the sampled box, and nothing when apart', (geometry) => {
+    const bitmap = bitmapOf(texture(CASE_SIZE));
+    const lengths = buffersAllocated(() =>
+      patch({ bitmap, size: CASE_SIZE })({ toolName: 'patch', diffusion: 3, ...geometry })
+    );
+    const box = sampledBoxBytes(geometry);
+    // The canvas mock allocates its backing pixels first, one raster's worth.
+    expect(lengths).toEqual([CASE_SIZE.width * CASE_SIZE.height * 4, ...(box ? [box] : [])]);
+  });
+
+  it('covers overlapping cases, most of them on far less than the raster', () => {
+    const boxes = bounded.map(sampledBoxBytes).filter(Boolean);
+    expect(boxes.length).toBeGreaterThan(20);
+    expect(boxes.filter((bytes) => bytes <= 7 * 6 * 4).length).toBeGreaterThan(20);
+  });
+});
+
 describe('patch donor buffer reference', () => {
   it('is not vacuous: an adjacent donor changes the target and nothing outside it', () => {
     const pixels = texture(CASE_SIZE);
