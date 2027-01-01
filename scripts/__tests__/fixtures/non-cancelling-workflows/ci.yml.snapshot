@@ -6,15 +6,18 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # A draft runs the cheap jobs only; marking it ready starts the full pipeline.
+    types: [opened, synchronize, reopened, ready_for_review]
   repository_dispatch:
     types: [mirror-e2e-full]
 
-# A newer pull_request run supersedes the older one. Every main push has a group of its own, so it cancels
-# nothing and the publisher need not wait for the previous run (scripts/lib/ci-push-guard.mjs reads this line).
-# Mirror repository dispatches are never cancelled.
+# A newer pull_request run cancels the older one. Main pushes share one group and never cancel a running run: one run
+# goes and only the newest push waits behind it, so a push replaced while waiting gets no jobs (scripts/ci-push-base.mjs
+# widens the range checks over it). A rerun of a main push and a mirror repository dispatch keep a group each, so
+# neither can take the place of the waiting push.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || 'automatic' }}
-  cancel-in-progress: ${{ github.event_name != 'repository_dispatch' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || github.event_name == 'push' && github.run_attempt > 1 && github.run_id || 'automatic' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Read-only by default. No job in this workflow needs to write to the repository,
 # and an un-scoped GITHUB_TOKEN inherits whatever the org default happens to be.
@@ -55,13 +58,17 @@ jobs:
   # ci-push-boundary-rollout:v1
   capture-push-boundary:
     name: Capture main push boundary
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    # After `CI checks` only for its push base: a replaced push's commits belong to this run's range too.
+    needs: ci-checks
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     continue-on-error: true
     permissions: {}
     steps:
       - name: Write push event receipt
+        env:
+          PUSH_BASE: ${{ needs.ci-checks.outputs.base }}
         shell: bash
         run: |
           set -euo pipefail
@@ -72,12 +79,13 @@ jobs:
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
           const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+          const before = process.env.PUSH_BASE || event.before;
           if (
             process.env.GITHUB_EVENT_NAME !== 'push' ||
             process.env.GITHUB_REF !== 'refs/heads/main' ||
             event.ref !== 'refs/heads/main' ||
             event.repository?.full_name !== process.env.GITHUB_REPOSITORY ||
-            !shaPattern.test(event.before ?? '') ||
+            !shaPattern.test(before ?? '') ||
             !shaPattern.test(event.after ?? '') ||
             event.after.toLowerCase() !== process.env.GITHUB_SHA?.toLowerCase() ||
             !/^\d{1,20}$/.test(process.env.GITHUB_RUN_ID ?? '') ||
@@ -97,7 +105,7 @@ jobs:
             ref: event.ref,
             runId: process.env.GITHUB_RUN_ID,
             runAttempt: attempt,
-            before: event.before.toLowerCase(),
+            before: before.toLowerCase(),
             after: event.after.toLowerCase(),
           };
           writeFileSync(join(directory, 'ci-push-boundary.json'), `${JSON.stringify(receipt)}\n`, {
@@ -117,6 +125,12 @@ jobs:
   ci-checks:
     name: CI checks
     needs: validate-dispatch
+    # `actions: read` is for the run list behind the push base.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      base: ${{ steps.push-base.outputs.base }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -143,6 +157,15 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Resolve the push base
+        id: push-base
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: node scripts/ci-push-base.mjs --before "$PUSH_BEFORE"
+
       - name: Reject new line-number citations
         # The batch base is the pull request's base commit, or the push's `before`. A mirror dispatch carries no
         # base field and an all-zero `before` (branch creation) names no commit, so both use the merge base with
@@ -152,7 +175,7 @@ jobs:
         # Failing is deliberate: an empty or unrelated range shows no citation because it shows no batch.
         env:
           CITATION_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          CITATION_PUSH_BEFORE: ${{ github.event.before }}
+          CITATION_PUSH_BEFORE: ${{ steps.push-base.outputs.base }}
           CITATION_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}
         shell: bash
         run: |
@@ -195,7 +218,7 @@ jobs:
         # since that pin was recorded, and is inactive otherwise. See docs/TESTING.md.
         if: ${{ github.event_name == 'push' }}
         env:
-          PUSH_BASE: ${{ github.event.before }}
+          PUSH_BASE: ${{ steps.push-base.outputs.base || github.event.before }}
         shell: bash
         run: node scripts/check-export-baseline-provenance.mjs --event "$GITHUB_EVENT_NAME" --base "$PUSH_BASE" --head HEAD
 
@@ -253,6 +276,7 @@ jobs:
   unit-tests:
     name: Unit tests (shard ${{ matrix.shard }}/4)
     needs: validate-dispatch
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -427,6 +451,7 @@ jobs:
   windows-platform-tests:
     name: Windows platform tests (${{ matrix.group }})
     needs: validate-dispatch
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 30
     # Two legs, because one runner often needed 28 or more of these 30 minutes and was cancelled at 30
@@ -664,6 +689,7 @@ jobs:
             timeout: 40
             install-command: npm run test:e2e:install
     needs: validate-dispatch
+    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
@@ -852,7 +878,7 @@ jobs:
   e2e-skip-baseline:
     name: E2E skip baseline
     needs: [validate-dispatch, e2e]
-    if: ${{ always() && needs.validate-dispatch.result == 'success' }}
+    if: ${{ always() && needs.validate-dispatch.result == 'success' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -907,7 +933,8 @@ jobs:
   ci:
     # prettier-ignore
     needs: [validate-dispatch, ci-checks, unit-tests, unit-coverage, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline]
-    if: ${{ always() }}
+    # No verdict on a draft: its heavy jobs did not run.
+    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

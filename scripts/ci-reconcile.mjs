@@ -125,6 +125,19 @@ export function listWorkflowRuns({
   };
 }
 
+/**
+ * A main push replaced while it waited for its concurrency group: cancelled with no job, so there is no evidence to
+ * reconcile. Anything unreadable keeps the run as a failed attempt.
+ */
+function wasSuperseded(source, { repo, getJson }) {
+  if (source.conclusion !== 'cancelled' || source.run_attempt !== 1) return false;
+  try {
+    return getJson(`repos/${repo}/actions/runs/${source.id}/jobs?per_page=1`)?.total_count === 0;
+  } catch {
+    return false;
+  }
+}
+
 /** Find the first trusted mainline commit that added the explicit boundary rollout marker. */
 export function findBoundaryRolloutSha({ cwd = REPO_ROOT, run = runCommand } = {}) {
   const result = run(
@@ -613,6 +626,7 @@ export function reconcileCiEvidence({
       inspected: [],
     },
     skippedPreRolloutRuns: 0,
+    skippedSupersededRuns: 0,
     deferred: [],
     issues: [],
     incomplete: false,
@@ -676,6 +690,10 @@ export function reconcileCiEvidence({
     for (const source of recentSourceRuns) {
       if (!ancestorCheck(report.rolloutSha, source.head_sha.toLowerCase())) {
         report.skippedPreRolloutRuns += 1;
+        continue;
+      }
+      if (wasSuperseded(source, { repo, getJson })) {
+        report.skippedSupersededRuns += 1;
         continue;
       }
       eligibleRuns.push(source);
@@ -917,6 +935,7 @@ export function renderReconciliationMarkdown(report) {
     `- Unprocessed attempts this pass: ${report.unprocessedFailureAttempts ?? 0}`,
     ...(report.selection ? [`- Attempt selection: ${describeSelection(report.selection)}`] : []),
     `- Pre-rollout runs skipped: ${report.skippedPreRolloutRuns}`,
+    `- Superseded runs skipped (no job ran): ${report.skippedSupersededRuns}`,
     '',
   ];
   if (report.error) lines.push(`Reconciliation error: ${report.error}`, '');
@@ -1043,6 +1062,7 @@ export function runReconciliationCli(
       scannedSourceRuns: 0,
       checkedFailureAttempts: 0,
       skippedPreRolloutRuns: 0,
+      skippedSupersededRuns: 0,
       deferred: [],
       issues: [],
       incomplete: false,

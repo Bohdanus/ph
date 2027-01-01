@@ -178,7 +178,10 @@ export function summarizeJobs(jobs) {
   const finished = (job) => job.status === 'completed';
   const bad = jobs.filter((job) => finished(job) && job.conclusion !== 'success' && job.conclusion !== 'skipped');
   const running = jobs.filter((job) => !finished(job)).length;
+  // The `ci` gate job is skipped only for a draft pull request, whose heavy jobs do not run.
+  const gateSkipped = jobs.some((job) => job.name === 'ci' && job.conclusion === 'skipped');
   return {
+    ...(gateSkipped && { gateSkipped }),
     ok: jobs.length - bad.length - running,
     running,
     bad: bad.map((job) => `${job.conclusion || job.status} ${normalizeJobName(job.name).slice(0, 70)}`),
@@ -418,6 +421,7 @@ export function assess(head, base) {
   if (!cancelledHeadJobs.length && !timedOutHeadJobs.length && isIncompleteRun(head.run))
     reasons.push(`the run concluded ${head.run.conclusion}; evidence is incomplete`);
   if (hasNoJobs(head)) reasons.push('the run lists no jobs');
+  if (head.jobs.gateSkipped) reasons.push('the gate job was skipped (draft pull request): the pipeline did not run');
   if (!base) {
     if (head.run.conclusion !== 'success') reasons.push(`the run concluded ${head.run.conclusion ?? 'unknown'}`);
   } else {

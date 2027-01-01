@@ -223,6 +223,9 @@ function readConditionalTestSkipCounts(testRoots, pattern, testFilePattern = /\.
   return Object.fromEntries(Object.entries(counts).sort(([left], [right]) => left.localeCompare(right)));
 }
 
+// The gate runs whatever its jobs did. A draft pull request is the one case without a verdict: its heavy jobs do not run.
+const GATE_CONDITION = "${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}";
+
 describe('E2E timeout contract', () => {
   it('detects an unguarded direct Playwright invocation alongside a supervised one', () => {
     const direct = 'node node_modules/@playwright/test/cli.js test --workers=1';
@@ -430,7 +433,7 @@ describe('E2E timeout contract', () => {
     });
 
     const gate = readJobBlock(ciWorkflow, 'ci');
-    expect(gate).toContain('if: ${{ always() }}');
+    expect(gate).toContain(`if: ${GATE_CONDITION}`);
     expect(gate).toMatch(/^    needs:.*\bwindows-platform-tests\b/m);
     expect(gate).toContain('WINDOWS_PLATFORM_TESTS_RESULT: ${{ needs.windows-platform-tests.result }}');
     expect(gate).toContain('[[ "$WINDOWS_PLATFORM_TESTS_RESULT" == "success" ]]');
@@ -440,7 +443,7 @@ describe('E2E timeout contract', () => {
     const gate = readJobBlock(ciWorkflow, 'ci');
     const activeLines = gate.split('\n').filter((line) => !line.trimStart().startsWith('#'));
 
-    expect(activeLines.some((line) => /^\s*if:\s*\$\{\{\s*always\(\)\s*\}\}$/.test(line))).toBe(true);
+    expect(activeLines.some((line) => line.trim() === `if: ${GATE_CONDITION}`)).toBe(true);
     expect(readJobNeeds(gate).sort()).toEqual([
       'ci-checks',
       'e2e',

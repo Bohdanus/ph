@@ -778,7 +778,7 @@ describe('wiring', () => {
 
   it('passes the push base through the environment, not by interpolating it into the shell', () => {
     const step = ci.slice(stepStart, ci.indexOf('\n      - name:', stepStart + 10));
-    expect(step).toContain('PUSH_BASE: ${{ github.event.before }}');
+    expect(step).toContain('PUSH_BASE: ${{ steps.push-base.outputs.base || github.event.before }}');
     expect(step).toContain('--base "$PUSH_BASE"');
     expect(step.split('run:')[1]).not.toContain('${{');
   });

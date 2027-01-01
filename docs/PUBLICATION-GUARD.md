@@ -3,15 +3,19 @@
 PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main` through the existing protected process. Other sessions may prepare/review and hand off; no other session merges or pushes either main. Every publication still follows the guard below.
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
-A new push must not destroy the CI evidence of the previous publication. The publisher skips its pre-push hosted-CI
+A new push must not cancel the running CI of a previous publication. The publisher skips its pre-push hosted-CI
 registration wait only when the candidate contains the exact reviewed workflow directory tree
-`df60e6a817c76a36ced854d0caf740264ff25645`, including `ci.yml` Git blob
-`ffd2185bd4098f0ae47864558fffd3015196a761` at regular-file path `.github/workflows/ci.yml`. This pins every
+`0e258d2ea66d948355720f4870874d8123657123`, including `ci.yml` Git blob
+`e27139c2f4efe0a4a4469708b9aadb25aca1029d` at regular-file path `.github/workflows/ci.yml`. This pins every
 workflow file because GitHub concurrency groups can be shared across workflows. It writes a versioned local precondition
 receipt bound to both object IDs; the pre-push hook checks those candidate tree entries and receipt again for each leg. This is a local publication precondition, not a CI registration or success
 claim. Every other, missing, unreadable or changed workflow keeps the full hosted-CI registration and idle wait. The
-pinned workflow gives every `main` push its own concurrency group, so successive runs may overlap and share hosted
-runner limits with pull requests.
+pinned workflow puts every `main` push in one concurrency group with `cancel-in-progress` off for pushes: a running
+run is never cancelled, and at most one newer run waits behind it. A push that arrives while one is waiting replaces
+it; the replaced run started no job, so it holds no evidence, and the run that takes its place tests a descendant.
+A commit replaced this way has no verdict of its own: cite a later run on `main` that contains it, and use such a
+run wherever a procedure asks for the run of that commit. The citation and
+export-baseline checks read back to the last main run whose `CI checks` passed (`scripts/ci-push-base.mjs`).
 
 ## Outcomes
 

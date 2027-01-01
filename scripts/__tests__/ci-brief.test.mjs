@@ -232,6 +232,12 @@ describe('compareFailures', () => {
 });
 
 describe('summarizeJobs', () => {
+  it('flags a skipped gate job, as a draft pull request run has', () => {
+    const job = (name, conclusion) => ({ name, status: 'completed', conclusion });
+    expect(summarizeJobs([job('ci', 'skipped'), job('CI checks', 'success')]).gateSkipped).toBe(true);
+    expect(summarizeJobs([job('ci', 'success'), job('unit', 'skipped')]).gateSkipped).toBeUndefined();
+  });
+
   it('counts green and skipped jobs as fine and names the rest', () => {
     const summary = summarizeJobs([
       { name: 'a', conclusion: 'success', status: 'completed' },

@@ -767,6 +767,11 @@ const REVIEWED = {
       'Pure string transformations over fixed credential examples; no filesystem, network or subprocess operations.',
     patterns: '',
   },
+  'ci-push-base.test.mjs': {
+    scope:
+      'Reads ci.yml from the repository; the base selection takes injected runs, so nothing is spawned or written.',
+    patterns: '',
+  },
   'ci-push-guard.test.mjs': {
     scope:
       'Workflow-run reads go to an injected fake GitHub transport; nothing touches the network or the filesystem. One test spawns the guard CLI with a missing argument to prove the usage error; it exits before any network call and writes nothing.',
