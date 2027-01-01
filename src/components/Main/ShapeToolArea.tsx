@@ -27,9 +27,9 @@ type ShapeHandlerProps = {
 };
 
 export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) => {
-  const [{ containerRef, totalSize, documentFrame: currentFrame, activeLayerId, layers }] = useStore();
+  const [{ containerRef, totalSize, documentFrame: currentFrame }] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
-  const { createLayerFromTool, replaceLayerSource } = useLayers();
+  const { createLayerFromTool } = useLayers();
   const { toolArgs } = useCurrentTool();
 
   const args = toolArgs as ShapeToolArgs;
@@ -259,18 +259,11 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
       args: newArgs,
       pos: pos,
     };
-    const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
-    const editsActiveLayer =
-      activeLayer?.source?.kind === 'tool' &&
-      activeLayer.source.args.toolName === 'shape' &&
-      pos.x === activeLayer.pos.x &&
-      pos.y === activeLayer.pos.y;
+    // Every commit is a new layer, as Photoshop's default path operation is. A shape drawn from the
+    // same corner as the active one is not an edit of it (PEWORK-1322).
     // A refused write (null) changed nothing, so the preview that still shows the user's shape must stay: clearing
     // it would erase the only copy of a shape the document does not hold (PEWORK-617).
-    const committed =
-      editsActiveLayer && activeLayer
-        ? replaceLayerSource(activeLayer.id, { kind: 'tool', args: newArgs, pos })
-        : createLayerFromTool(fullArgs);
+    const committed = createLayerFromTool(fullArgs);
     if (committed === null) return false;
 
     // The committed layer is now the source of truth; remove the preview so it is not painted twice.
