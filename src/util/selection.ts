@@ -1089,13 +1089,14 @@ export function alphaFromSignedDistance(signedDistance: number, featherRadius: n
   return Math.round(smoothStep(t) * 255);
 }
 
-export function createFeatheredAlphaMask(
+function featherAlphaMask(
   binaryMask: Uint8Array,
   width: number,
   height: number,
   featherRadius: number,
-  antiAlias = true,
-  preservesCoverage = false
+  antiAlias: boolean,
+  preservesCoverage: boolean,
+  ownsBinaryMask: boolean
 ): Uint8Array {
   // Canvas read-back stores coverage as 0-255 alpha, while the CPU fallback deliberately
   // remains a 0/1 mask. The explicit flag keeps a canvas pixel with alpha 1 distinguishable
@@ -1106,9 +1107,9 @@ export function createFeatheredAlphaMask(
   // subpixel edge. A hard mask is already exact; allocating two Float32 distance
   // planes for a large raster selection would multiply its memory cost needlessly.
   if (Math.max(0, featherRadius) === 0) {
-    const hardMask = new Uint8Array(binaryMask.length);
+    const hardMask = ownsBinaryMask ? binaryMask : new Uint8Array(binaryMask.length);
     if (useCoverage && antiAlias) {
-      hardMask.set(binaryMask);
+      if (hardMask !== binaryMask) hardMask.set(binaryMask);
     } else {
       for (let index = 0; index < binaryMask.length; index += 1) {
         hardMask[index] = useCoverage ? (binaryMask[index] >= 128 ? 255 : 0) : binaryMask[index] ? 255 : 0;
@@ -1132,7 +1133,8 @@ export function createFeatheredAlphaMask(
 
   const distanceToOutside = chamferDistanceFromSeeds(outsideSeeds, width, height);
   const distanceToInside = chamferDistanceFromSeeds(insideSeeds, width, height);
-  const alphaMask = new Uint8Array(binaryMask.length);
+  // Each pixel below reads only its own coverage and the finished distance planes, so the result may replace it.
+  const alphaMask = ownsBinaryMask ? binaryMask : new Uint8Array(binaryMask.length);
 
   for (let i = 0; i < binaryMask.length; i++) {
     const coverage = binaryMask[i] / 255;
@@ -1146,6 +1148,18 @@ export function createFeatheredAlphaMask(
   }
 
   return alphaMask;
+}
+
+/** The alpha of a coverage mask its caller keeps: a new array. */
+export function createFeatheredAlphaMask(
+  binaryMask: Uint8Array,
+  width: number,
+  height: number,
+  featherRadius: number,
+  antiAlias = true,
+  preservesCoverage = false
+): Uint8Array {
+  return featherAlphaMask(binaryMask, width, height, featherRadius, antiAlias, preservesCoverage, false);
 }
 
 /**
@@ -1169,13 +1183,15 @@ export function createSelectionAlphaMask(
     rasterMask && isSelected
       ? rasterizePackedMaskCoverage(rasterMask, isSelected, rasterMask, width, height)
       : rasterizePolygonMask(selectionPointPathsToContours(points), width, height);
-  return createFeatheredAlphaMask(
+  // The coverage was rasterized just above and nothing else holds it.
+  return featherAlphaMask(
     rasterized.values,
     width,
     height,
     featherRadius,
     antiAlias,
-    rasterized.preservesCoverage
+    rasterized.preservesCoverage,
+    true
   );
 }
 
@@ -1219,13 +1235,14 @@ export function createSelectionRegionMask(
       : rasterizeContoursInRegion(contours, bounds);
   return {
     bounds,
-    alpha: createFeatheredAlphaMask(
+    alpha: featherAlphaMask(
       rasterized.values,
       bounds.width,
       bounds.height,
       featherRadius,
       antiAlias,
-      rasterized.preservesCoverage
+      rasterized.preservesCoverage,
+      true
     ),
   };
 }

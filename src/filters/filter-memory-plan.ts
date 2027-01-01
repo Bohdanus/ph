@@ -60,9 +60,10 @@ import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
  *   selection coverage mask (`createSelectionAlphaMask`) N, with a selection         analytic
  * Building that mask happens after the canvas and ImageData exist and before any run, and is its own candidate peak.
  * A request only says THAT there is a selection, so the worst phase any selection can reach is planned (PEWORK-1527):
- * a feathered one holds its rasterized coverage N, two seed planes 2N and two Float32 distance planes 8N beside the
- * result N (`createFeatheredAlphaMask`). Rasterizing a polygon (canvas 4N, its ImageData 4N, coverage N) holds no more
- * than that. NOT counted: the decoded bytes of a raster selection's own mask, whose size the request does not carry
+ * a feathered one holds its rasterized coverage N, two seed planes 2N and two Float32 distance planes 8N, and the plan
+ * adds a result N. `createSelectionAlphaMask` writes that result into the coverage (PEWORK-2093), so the plan stands N
+ * above what is held. Rasterizing a polygon (canvas 4N, its ImageData 4N, coverage N) holds no more than that.
+ * NOT counted: the decoded bytes of a raster selection's own mask, whose size the request does not carry
  * (packed bits, at most `MAX_RASTER_SELECTION_PIXELS` / 8 = 2 MiB a decode).
  * The staging term follows ADR 0005 "Peak memory" (analytic ~275 MiB = 12N at 24 MP for "canvas,
  * ImageData and its staging"; +183 MiB measured in the renderer): the readback and the write-back each
