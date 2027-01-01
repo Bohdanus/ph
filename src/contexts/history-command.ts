@@ -34,29 +34,42 @@ export type HistoryCommandEnd =
   | Readonly<{ status: 'published'; presentation: 'durable' | 'legacy'; paint: HistoryPaintEnd }>
   | Readonly<{ status: 'refused'; reason: HistoryCommandRefusal; paint: HistoryPaintEnd; failure?: unknown }>;
 
-/** What one command asks of the page and the editor, each asked where it is needed and never cached. */
-export type HistoryCommandPorts = Readonly<{
+/**
+ * What one command asks of the page and the editor, each asked where it is needed and never cached. `Intent` is what the caller
+ * captured in the tick of the click: the row to go to and the lifetime it was asked in. It reaches `plan` as it was captured,
+ * through the argument of `run`, and is never read from anything shared that a second click could rewrite.
+ */
+export type HistoryCommandPorts<Intent = undefined> = Readonly<{
   /** The page held for this command, or why it could not be: `authority.holdOperation`, taken synchronously in the user's tick. */
   hold: (label: string) => EditorOperationResult;
   /** Whether native memory is owed now, asked without retrying anything. */
   owesMemory: () => boolean;
-  /** H3: the one Text flush, through the two owned leaves. False ends the command before anything is planned. */
-  flushText: () => boolean | Promise<boolean>;
-  /** H4: the plan, made from the accepted state as it is now, for the target this command was asked for; null when there is none. */
-  plan: () => HistoryPlan | null;
+  /**
+   * H3: the one Text flush, through the two owned leaves, as the exact operation that is asked: the owner is handed over, never
+   * taken from something ambient. False ends the command before anything is planned.
+   */
+  flushText: (operation: EditorOperation) => boolean | Promise<boolean>;
+  /** H4: the plan, made from the accepted state as it is now, for the intent this command was asked; null when there is none. */
+  plan: (intent: Readonly<Intent>) => HistoryPlan | null;
   /** Whether the accepted state is still the one the plan was made against: asked before every native start of the paint, beside the page. */
   stillPlanned: (plan: HistoryPlan) => boolean;
   /** H5: the Store's publication. */
   publish: (plan: HistoryPlan, operation: EditorOperation, paint: HistoryPaint['paint']) => Promise<HistoryPlanOutcome>;
   /** The canvas half: which canvas, at what ratio, and what the page admits of the paint's own native backing. */
   paint: Omit<HistoryPaintPorts, 'holdsTarget'>;
-  /** Shows "finishing the earlier work" with a Cancel while the command waits for an earlier holder; returns what hides it. */
+  /**
+   * Shows "finishing the earlier work" with a Cancel while the command waits for an earlier holder; returns what hides it. Neither
+   * may change how the wait ended: a notice that cannot be shown or hidden is reported and nothing more.
+   */
   showWaiting?: (cancel: () => void) => () => void;
-  /** What the page could not do while the command held it: the display backing grows only once nothing holds the page. */
+  /**
+   * What the page could not do while the command held it: the display backing grows only once nothing holds the page. It runs
+   * after the command's result is settled and the page is released, so a failure of it is reported and never replaces the result.
+   */
   retryDisplayBacking: () => void;
   /** The canvas no longer belonged to the command: one coalesced mark that the accepted state is to be drawn again. */
   requestRedraw: () => void;
-  /** The one truthful message of a command that did not publish. Said once, by reason. */
+  /** The one truthful message of a command that did not publish. Said once, by reason; a message that cannot be said changes nothing. */
   notify: (refusal: HistoryCommandRefusal) => void;
   /** After a published command: what belongs to the published state (preview layers, diagnostics). Reports its own failures. */
   afterPublished?: () => void;
@@ -70,9 +83,12 @@ export type HistoryCommandRun = Readonly<{
   cancel: () => void;
 }>;
 
-export type HistoryCommands = Readonly<{
-  /** One command: one hold, one publication attempt, one end. A refusal ends the intent; the next command is a fresh one. */
-  run: (label: string) => HistoryCommandRun;
+export type HistoryCommands<Intent = undefined> = Readonly<{
+  /**
+   * One command: one hold, one publication attempt, one end, for the intent it was given. A refusal ends the intent; the next
+   * command is a fresh one, with its own.
+   */
+  run: (label: string, intent: Readonly<Intent>) => HistoryCommandRun;
   /** Whether the last command could not put the canvas back and still holds the page for it. */
   recovering: () => boolean;
   /** One explicit attempt to put the canvas back; releases the page once it has been. */
@@ -98,7 +114,7 @@ function ended(reason: HistoryCommandRefusal, paint: HistoryPaintEnd = none): Hi
  * no queue. When the canvas cannot be put back the command keeps the page and the copy (`recovering()`), ends with
  * `recovery-required`, and `recover()` tries once more on explicit request.
  */
-export function createHistoryCommands(ports: HistoryCommandPorts): HistoryCommands {
+export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandPorts<Intent>): HistoryCommands<Intent> {
   let running = false;
   let recovery: { host: HistoryPaint; operation: EditorOperation } | null = null;
 
@@ -115,12 +131,14 @@ export function createHistoryCommands(ports: HistoryCommandPorts): HistoryComman
     }
   };
 
+  const say = (reason: HistoryCommandRefusal) => afterwards('say why it ended', () => ports.notify(reason));
+
   const finish = (reason: HistoryCommandRefusal, paint?: HistoryPaintEnd): HistoryCommandEnd => {
-    ports.notify(reason);
+    say(reason);
     return ended(reason, paint);
   };
 
-  const run = (label: string): HistoryCommandRun => {
+  const run = (label: string, intent: Readonly<Intent>): HistoryCommandRun => {
     if (recovery) return { done: Promise.resolve(finish('recovery-required')), cancel: () => undefined };
     if (running) return { done: Promise.resolve(finish('busy')), cancel: () => undefined };
     // Nothing is awaited before this line: the page is asked in the tick of the click or the shortcut.
@@ -137,22 +155,29 @@ export function createHistoryCommands(ports: HistoryCommandPorts): HistoryComman
       try {
         // H2: wait for the earlier holder, only for as long as the operation is pending.
         wait = waitForOperation(operation, ports.waitOptions);
-        const hide = operation.pending() ? ports.showWaiting?.(cancel) : undefined;
+        const waiting: { hide?: () => void } = {};
+        if (operation.pending()) {
+          afterwards('show the waiting notice', () => {
+            waiting.hide = ports.showWaiting?.(cancel);
+          });
+        }
         let waited: OperationWaitEnd;
         try {
           waited = await wait.end;
         } finally {
-          hide?.();
+          afterwards('hide the waiting notice', waiting.hide);
         }
         if (waited !== 'ready') return finish(waited);
-        // Ready is a judgement of the page at that moment, not a grant: debt is looked at again before anything is written.
+        // Ready is a judgement of the page at that moment, not a grant, and it was made before this continuation: the owner is
+        // asked again, then debt, before anything is written. A release or a Store that went away in between ends the intent here.
+        if (!operation.admits()) return finish('operation');
         if (ports.owesMemory()) return finish('debt');
         // H3
-        if (!(await ports.flushText())) return finish('text');
+        if (!(await ports.flushText(operation))) return finish('text');
         if (!operation.admits()) return finish('operation');
         if (ports.owesMemory()) return finish('debt');
         // H4
-        const plan = ports.plan();
+        const plan = ports.plan(intent);
         if (!plan) return finish('stale');
         // H5: one publication attempt, whatever it answers.
         const host = createHistoryPaint({
@@ -185,7 +210,7 @@ export function createHistoryCommands(ports: HistoryCommandPorts): HistoryComman
           afterwards('finish what belongs to the published state', ports.afterPublished);
           return { status: 'published', presentation: answer.presentation, paint };
         }
-        ports.notify(answer.reason);
+        say(answer.reason);
         return answer.reason === 'replay'
           ? { status: 'refused', reason: answer.reason, paint, failure: answer.failure }
           : ended(answer.reason, paint);
@@ -194,7 +219,7 @@ export function createHistoryCommands(ports: HistoryCommandPorts): HistoryComman
           if (!keptForRecovery) {
             // The page lets go, and then the page does what it could not while it was held.
             operation.release();
-            ports.retryDisplayBacking();
+            afterwards('retry the display backing', ports.retryDisplayBacking);
           }
         } finally {
           // Whatever the page's retry did, the next command is judged by the page, not by a flag that never came back.
@@ -217,7 +242,7 @@ export function createHistoryCommands(ports: HistoryCommandPorts): HistoryComman
       recovery = null;
       if (paint.state === 'left') afterwards('mark the accepted state to be drawn again', ports.requestRedraw);
       operation.release();
-      ports.retryDisplayBacking();
+      afterwards('retry the display backing', ports.retryDisplayBacking);
       return paint;
     },
   };
