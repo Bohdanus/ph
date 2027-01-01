@@ -12,6 +12,8 @@ import { isRasterSelectionSizeWithinBudget } from './selection-mask.ts';
 const MAX_COLOR_DISTANCE = Math.sqrt(255 * 255 * 4);
 const MAX_TOLERANCE = 255;
 const DEFAULT_TOLERANCE = 32;
+/** Temporary mask mark for a pixel the contiguous search has queued but not matched. Even, so `& 1` clears it. */
+const QUEUED = 2;
 
 export type FloodFillOptions = {
   /** Adobe's tolerance scale, 0-255. Clamped. Default 32, which is Adobe's default for the bucket and the magic eraser. */
@@ -115,12 +117,13 @@ function createContiguousScan(
 ): MaskScan {
   const { data, width, height } = imageData;
   const pixelCount = width * height;
+  // The mask is also the visitation state while the search runs: 0 = unseen, QUEUED, 1 = matched.
   const mask = new Uint8Array(pixelCount);
-  const visited = new Uint8Array(pixelCount);
   // Grow with the pending worklist instead of reserving one slot per image pixel.
   let stack = new Int32Array(Math.min(pixelCount, 1_024));
   let stackLength = 0;
   let selectedPixelCount = 0;
+  let hasRejectedPixel = false;
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
@@ -139,7 +142,7 @@ function createContiguousScan(
   };
 
   stack[stackLength++] = seedIndex;
-  visited[seedIndex] = 1;
+  mask[seedIndex] = QUEUED;
 
   while (stackLength > 0) {
     const index = stack[--stackLength];
@@ -148,7 +151,10 @@ function createContiguousScan(
     const dg = data[dataIndex + 1] - sampleColor.g;
     const db = data[dataIndex + 2] - sampleColor.b;
     const da = data[dataIndex + 3] - sampleColor.a;
-    if (!(dr * dr + dg * dg + db * db + da * da <= toleranceSquared)) continue;
+    if (!(dr * dr + dg * dg + db * db + da * da <= toleranceSquared)) {
+      hasRejectedPixel = true;
+      continue;
+    }
 
     const y = (index / width) | 0;
     const x = index - y * width;
@@ -162,34 +168,48 @@ function createContiguousScan(
     // Inline the four neighbor checks; a call per edge dominates large contiguous fills.
     if (x > 0) {
       const neighbor = index - 1;
-      if (!visited[neighbor]) {
-        visited[neighbor] = 1;
+      if (!mask[neighbor]) {
+        mask[neighbor] = QUEUED;
         if (stackLength === stack.length) growStack();
         stack[stackLength++] = neighbor;
       }
     }
     if (x < width - 1) {
       const neighbor = index + 1;
-      if (!visited[neighbor]) {
-        visited[neighbor] = 1;
+      if (!mask[neighbor]) {
+        mask[neighbor] = QUEUED;
         if (stackLength === stack.length) growStack();
         stack[stackLength++] = neighbor;
       }
     }
     if (y > 0) {
       const neighbor = index - width;
-      if (!visited[neighbor]) {
-        visited[neighbor] = 1;
+      if (!mask[neighbor]) {
+        mask[neighbor] = QUEUED;
         if (stackLength === stack.length) growStack();
         stack[stackLength++] = neighbor;
       }
     }
     if (y < height - 1) {
       const neighbor = index + width;
-      if (!visited[neighbor]) {
-        visited[neighbor] = 1;
+      if (!mask[neighbor]) {
+        mask[neighbor] = QUEUED;
         if (stackLength === stack.length) growStack();
         stack[stackLength++] = neighbor;
+      }
+    }
+  }
+
+  // Every pixel but the seed was queued by a matched 4-neighbor, so the leftover marks lie within one pixel
+  // of the matched bounds. A rejected seed matches nothing, and that mask is never returned.
+  if (hasRejectedPixel && selectedPixelCount > 0) {
+    const left = Math.max(0, minX - 1);
+    const right = Math.min(width - 1, maxX + 1);
+    const bottom = Math.min(height - 1, maxY + 1);
+    for (let y = Math.max(0, minY - 1); y <= bottom; y++) {
+      const rowEnd = y * width + right;
+      for (let index = y * width + left; index <= rowEnd; index++) {
+        mask[index] &= 1;
       }
     }
   }

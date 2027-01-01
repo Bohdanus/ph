@@ -171,3 +171,6 @@ export const ERASER_BOUNDED_READ_TEST_TIMEOUT_MS = 120_000;
 
 /** Several photos opened in the development preview, each decoded, painted and saved. */
 export const MULTI_PHOTO_PREVIEW_TEST_TIMEOUT_MS = 240_000;
+
+/** Regional and whole-raster Gradient output compared over a case matrix and one large photo-sized raster. */
+export const GRADIENT_REGION_PARITY_TEST_TIMEOUT_MS = 120_000;
