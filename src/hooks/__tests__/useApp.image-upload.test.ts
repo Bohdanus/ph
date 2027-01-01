@@ -32,6 +32,7 @@ const harness = vi.hoisted(() => {
 
   return {
     documentId: 'old-document',
+    totalSize: { width: 640, height: 480 },
     canvas,
     canvasSize,
     currentArgs: { current: {} as Record<string, unknown> },
@@ -58,7 +59,7 @@ const layerMocks = vi.hoisted(() => ({
 vi.mock('../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
-      getCurrentState: () => ({ documentId: harness.documentId }),
+      getCurrentState: () => ({ documentId: harness.documentId, totalSize: harness.totalSize }),
       canvasRef: { current: harness.canvas },
       clearPreviewLayers: vi.fn(),
       currentArgs: harness.currentArgs,
@@ -133,6 +134,11 @@ describe('useApp setImageFromUpload', () => {
     harness.canvasSize.height = 480;
     harness.currentArgs.current = {};
     harness.fileName.current = 'untitled.png';
+    // The layer command publishes an accepted blank document, which is what lets a New resize and overtake.
+    layerMocks.createBlankLayer.mockImplementation((params: { size: { width: number; height: number } }) => {
+      harness.documentId = `blank-after-${harness.documentId}`;
+      harness.totalSize = params.size;
+    });
     harness.dispatch.mockImplementation((action: { type: string; payload?: unknown }) => {
       harness.events.push(action.type);
       if (action.type === 'REPLACE_DOCUMENT') {
