@@ -171,7 +171,6 @@ export function liftSelectionPixels(
   const selected = readSelectedRegion(source, selection, releaseCanvas);
   if (!selected) return null;
   const { region, rest, coverageAt } = selected;
-  const movedAlpha = new Uint8Array(region.width * region.height);
   let left = region.width;
   let top = region.height;
   let right = -1;
@@ -179,10 +178,7 @@ export function liftSelectionPixels(
   for (let y = 0, pixel = 0; y < region.height; y += 1) {
     for (let x = 0; x < region.width; x += 1, pixel += 1) {
       const present = rest.data[pixel * 4 + 3];
-      if (present === 0) continue;
-      const share = movedShare(present, coverageAt(x, y));
-      if (share === 0) continue;
-      movedAlpha[pixel] = share;
+      if (present === 0 || movedShare(present, coverageAt(x, y)) === 0) continue;
       left = Math.min(left, x);
       right = Math.max(right, x);
       top = Math.min(top, y);
@@ -198,16 +194,19 @@ export function liftSelectionPixels(
     const pixels = movedContext.createImageData(box.width, box.height);
     for (let y = 0; y < box.height; y += 1) {
       for (let x = 0; x < box.width; x += 1) {
-        const pixel = (top + y) * region.width + left + x;
-        const share = movedAlpha[pixel];
+        const from = ((top + y) * region.width + left + x) * 4;
+        // Worked out again rather than kept in a plane of its own. This pixel has not been divided yet and is visited
+        // once, so it gives the share the first pass saw.
+        const present = rest.data[from + 3];
+        if (present === 0) continue;
+        const share = movedShare(present, coverageAt(left + x, top + y));
         if (share === 0) continue;
-        const from = pixel * 4;
         const to = (y * box.width + x) * 4;
         pixels.data[to] = rest.data[from];
         pixels.data[to + 1] = rest.data[from + 1];
         pixels.data[to + 2] = rest.data[from + 2];
         pixels.data[to + 3] = share;
-        const kept = rest.data[from + 3] - share;
+        const kept = present - share;
         if (kept === 0) rest.data.fill(0, from, from + 4);
         else rest.data[from + 3] = kept;
       }

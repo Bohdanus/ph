@@ -391,3 +391,24 @@ describe('whether a selection holds any pixels', () => {
     expect(made).toContain(retired[0]);
   });
 });
+
+describe('the memory a lift takes', () => {
+  it('keeps no second alpha plane the size of the region', () => {
+    // At two raster pixels per logical pixel the region (400) differs from the selection's own mask (100).
+    const raster = { width: 40, height: 40 };
+    const bitmap = source(raster, 200);
+    const lengths: number[] = [];
+    class Counted extends Uint8Array {
+      constructor(...args: unknown[]) {
+        super(...(args as ConstructorParameters<typeof Uint8Array>));
+        lengths.push(this.length);
+      }
+    }
+    vi.stubGlobal('Uint8Array', Counted);
+
+    const lift = liftSelectionPixels({ raster: asBitmap(bitmap), size: { width: 20, height: 20 } }, rect(2, 2, 10, 10));
+
+    expect(lift!.box).toEqual({ x: 4, y: 4, width: 20, height: 20 });
+    expect(lengths).not.toContain(400);
+  });
+});
