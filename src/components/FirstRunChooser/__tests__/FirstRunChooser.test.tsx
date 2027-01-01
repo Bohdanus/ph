@@ -204,9 +204,13 @@ describe('FirstRunChooser', () => {
 
   describe('the second click of a double-click on Start', () => {
     it('does not choose an option or dismiss the dialog', () => {
+      const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+      const wallClock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
       const onClose = vi.fn();
       const { container } = render(<FirstRunChooser onClose={onClose} />);
 
+      wallClock.mockReturnValue(86_401_000);
+      now.mockReturnValue(1_599);
       fireEvent.click(within(dialog()).getByTestId('main-preset-square-button'), { detail: 2 });
       fireEvent.click(container.querySelector('[aria-hidden="true"].fixed') as HTMLElement, { detail: 2 });
 
@@ -215,17 +219,16 @@ describe('FirstRunChooser', () => {
       expect(dialog()).toBeInTheDocument();
     });
 
-    it('is only swallowed while the dialog is new: a later double-click is a normal activation', () => {
+    it.each([
+      { elapsed: 600, detail: 2, gesture: 'a double-click at the opening window boundary' },
+      { elapsed: 100, detail: 1, gesture: 'a fresh single click inside the opening window' },
+    ])('allows $gesture', ({ elapsed, detail }) => {
       const now = vi.spyOn(performance, 'now').mockReturnValue(1_000);
       render(<FirstRunChooser onClose={vi.fn()} />);
       const square = within(dialog()).getByTestId('main-preset-square-button');
 
-      now.mockReturnValue(1_100);
-      fireEvent.click(square, { detail: 2 });
-      expect(setBlankImage).not.toHaveBeenCalled();
-
-      now.mockReturnValue(5_000);
-      fireEvent.click(square, { detail: 2 });
+      now.mockReturnValue(1_000 + elapsed);
+      fireEvent.click(square, { detail });
       expect(setBlankImage).toHaveBeenCalledTimes(1);
     });
   });
