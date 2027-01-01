@@ -289,9 +289,9 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
           setHeldSeconds(estimateSmudgeSeconds(work));
           return;
         }
-        await updateLayerByTool({ id: activeLayerId!, toolArgs: commitArgs });
         previewLayerIdRef.current = null;
         gestureArgsRef.current = null;
+        await updateLayerByTool({ id: activeLayerId!, toolArgs: commitArgs });
       },
       onCancel: () => {
         const layerId = previewLayerIdRef.current;
