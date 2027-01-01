@@ -852,8 +852,9 @@ dropped offset.
 **A refused write consumes nothing.** `createLayerFromTool()` and `replaceLayerSource()`
 answer a layer only when the Store accepted the exact action they dispatched
 (`wasDocumentEditAccepted`). Refused, the Text draft, the overlay, the preview, the timeline
-and the pixels stay as they were, and only the raster the call itself built, which is
-private until published, is given back. Both refuse before they build anything while a file
+and the pixels stay as they were, and only a raster private to the call is given back:
+one its creator's cache also keeps (the Text creator's) is left whole (`releaseCanvas` skips
+it), because other layers may hold that same canvas. Both refuse before they build anything while a file
 opens, a release runs, or a semantic command that is not the flush holds the page (they
 ask `refusesEdits`, which says so for every layer writer). The command's own Text flush
 passes `owned` through `commitDirtyTool` to the two leaves: the operation the Store's
@@ -876,7 +877,8 @@ action that was dispatched, not by whether the write returned. The writers keep 
 layer append judge their own faults, and each records the receipt even when its dispatch threw. A fault after the Store accepted the
 layer (a listener, the presentation request, the overlay) is said through a non-throwing diagnostic and the write stands: the flush
 spends the draft once and answers the Store's accepted layers, so the next flush cannot write it a second time. A fault before
-the receipt is the caller's error: the draft stays, and the raster that was built for it is given back.
+the receipt is the caller's error: the draft stays, and the raster that was built for it is given back
+unless a cache keeps it.
 
 **A Text draft is frozen while a command holds the page.** The command reads the draft once,
 through its own flush, so what is typed, pasted, composed or styled after it was asked for

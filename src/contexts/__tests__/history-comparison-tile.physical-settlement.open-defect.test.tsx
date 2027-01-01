@@ -321,38 +321,6 @@ async function runFaultedToggle(scenario: { caller: 'isIdleOnSmallerRaster'; mod
   };
 }
 
-const isKnownUnsettledContinuation = (result: Awaited<ReturnType<typeof runFaultedToggle>>) =>
-  result.targetedConstructions > 0 &&
-  result.firstSize !== null &&
-  result.firstSize[0] > 0 &&
-  result.firstSize[1] > 0 &&
-  result.readsAfterDebt > 0 &&
-  result.paintsAfterDebt > 0 &&
-  !result.unsettledMemory &&
-  result.extraHeavyAdmitted &&
-  !result.unsettledAfterRetry &&
-  result.firstTileSizeAfterRetry !== null &&
-  result.firstTileSizeAfterRetry[0] > 0 &&
-  result.firstTileSizeAfterRetry[1] > 0;
-
-/** In the open-defect version, setup and fixture errors return normally; only the full observed defect throws. */
-async function reproduceOnlyOnObservedDebtLoss(
-  scenario: { caller: 'isIdleOnSmallerRaster'; mode: ResetMode },
-  id: string
-) {
-  let result: Awaited<ReturnType<typeof runFaultedToggle>>;
-  try {
-    result = await runFaultedToggle(scenario, id);
-  } catch {
-    return;
-  }
-  if (isKnownUnsettledContinuation(result)) {
-    throw new Error(
-      `Open defect reproduced: ${scenario.caller} continued after a ${scenario.mode} tile reset failure.`
-    );
-  }
-}
-
 function outsideOnlyRasterStep(): { step: ReplayedRasterStep; oldFrame: ReplayedRasterStep['present'] } {
   const before = new SoftCanvas(4, 4);
   const after = new SoftCanvas(4, 4);
@@ -377,7 +345,8 @@ function runFaultedWorksOnlyOutside(mode: ResetMode) {
   const fault = installResetFault('worksOnlyOutside', mode, () => 0);
   let observation:
     | {
-        result: boolean;
+        result: boolean | undefined;
+        failure: unknown;
         targetCount: number;
         tileCount: number;
         firstSize: number[] | null;
@@ -397,9 +366,12 @@ function runFaultedWorksOnlyOutside(mode: ResetMode) {
   try {
     const comparisonOwner = pageView().holdHeavy('History comparison witness');
     if (!comparisonOwner) throw new Error('The comparison fixture owner was not admitted');
-    let result: boolean;
+    let result: boolean | undefined;
+    let failure: unknown;
     try {
       result = worksOnlyOutside(step, oldFrame);
+    } catch (error) {
+      failure = error;
     } finally {
       comparisonOwner();
     }
@@ -412,6 +384,7 @@ function runFaultedWorksOnlyOutside(mode: ResetMode) {
     extraHeavy?.();
     observation = {
       result,
+      failure,
       targetCount: fault.targetedConstructions,
       tileCount: fault.tiles.length,
       firstSize: firstTile ? [firstTile.canvas.width, firstTile.canvas.height] : null,
@@ -432,33 +405,6 @@ function runFaultedWorksOnlyOutside(mode: ResetMode) {
 
   if (!observation || !cleanup) throw new Error('The comparison fixture did not produce an observation');
   return { ...observation, ...cleanup };
-}
-
-const isKnownWorksOnlyOutsideDebtLoss = (result: ReturnType<typeof runFaultedWorksOnlyOutside>) =>
-  result.result &&
-  result.targetCount > 0 &&
-  result.tileCount > 1 &&
-  result.firstSize !== null &&
-  result.firstSize[0] > 0 &&
-  result.firstSize[1] > 0 &&
-  result.readsAfterDebt > 0 &&
-  !result.unsettledMemory &&
-  result.extraHeavyAdmitted &&
-  !result.unsettledAfterRetry &&
-  result.firstTileSizeAfterRetry !== null &&
-  result.firstTileSizeAfterRetry[0] > 0 &&
-  result.firstTileSizeAfterRetry[1] > 0;
-
-function reproduceOnlyOnObservedWorksOnlyOutsideDebtLoss(mode: ResetMode) {
-  let result: ReturnType<typeof runFaultedWorksOnlyOutside>;
-  try {
-    result = runFaultedWorksOnlyOutside(mode);
-  } catch {
-    return;
-  }
-  if (isKnownWorksOnlyOutsideDebtLoss(result)) {
-    throw new Error(`Open defect reproduced: worksOnlyOutside allocated another tile after a ${mode} reset failure.`);
-  }
 }
 
 describe('History comparison tile physical settlement (PEWORK-2187)', () => {
@@ -486,46 +432,94 @@ describe('History comparison tile physical settlement (PEWORK-2187)', () => {
   });
 
   for (const scenario of scenarios) {
-    it(`witness: ${scenario.caller} loses a ${scenario.mode} reset and continues work`, async () => {
-      const result = await runFaultedToggle(scenario, `pework-2187-witness-${scenario.caller}-${scenario.mode}`);
-      expect(result.targetedConstructions).toBeGreaterThan(0);
+    it(`keeps a tile whose ${scenario.mode} reset failed owed, compares nothing more and refuses the switch`, async () => {
+      const result = await runFaultedToggle(scenario, `pework-2187-stop-${scenario.mode}`);
+      expect(result.targetedConstructions).toBe(1);
+      expect(result.tileCount).toBe(1);
       expect(result.firstResetAttempts).toEqual(['width', 'height']);
       expect(result.firstSize?.[0]).toBeGreaterThan(0);
-      expect(result.firstSize?.[1]).toBeGreaterThan(0);
-      expect(result.tileCount).toBeGreaterThan(1);
-      expect(result.readsAfterDebt).toBeGreaterThan(0);
-      if (scenario.caller === 'isIdleOnSmallerRaster') expect(result.paintsAfterDebt).toBeGreaterThan(0);
-      expect(result.unsettledMemory).toBe(false);
-      expect(result.extraHeavyAdmitted).toBe(true);
+      expect(result.readsAfterDebt).toBe(0);
+      expect(result.unsettledMemory).toBe(true);
+      expect(result.extraHeavyAdmitted).toBe(false);
+      expect(result.stateDetails).toEqual({
+        historySame: true,
+        cursorSame: true,
+        branchSame: true,
+        layersSame: true,
+        selectionsSame: true,
+        dirtySame: true,
+      });
+      expect(result.sharedRasterPixelsUnchanged).toBe(true);
       expect(result.unsettledAfterRetry).toBe(false);
-      expect(result.firstTileSizeAfterRetry).toEqual(result.firstSize);
-      expect(result.stateUnchanged).toBe(false);
-      expect(result.sharedRasterPixelsUnchanged).toBe(false);
+      expect(result.firstTileSizeAfterRetry).toEqual([0, 0]);
     });
 
-    it.fails(`open defect: ${scenario.caller} must stop on a ${scenario.mode} tile reset`, async () => {
-      await reproduceOnlyOnObservedDebtLoss(scenario, `pework-2187-tripwire-${scenario.caller}-${scenario.mode}`);
+    // Open: the builder keeps replaying after the comparison fails (history-replay-build.ts). Flip when it stops.
+    it(`witness: the replay still runs a later processor after a ${scenario.mode} reset failed`, async () => {
+      const result = await runFaultedToggle(scenario, `pework-2187-open-${scenario.mode}`);
+      expect(result.paintsAfterDebt).toBeGreaterThan(0);
     });
   }
 
   for (const mode of resetModes) {
-    it(`witness: worksOnlyOutside discards a ${mode} reset failure and allocates its second comparison tile`, () => {
+    it(`refuses worksOnlyOutside before a second tile when the first ${mode} reset fails`, () => {
       const result = runFaultedWorksOnlyOutside(mode);
-      expect(result.result).toBe(true);
-      expect(result.targetCount).toBeGreaterThan(0);
-      expect(result.firstResetAttempts).toEqual(['width', 'height']);
-      expect(result.firstSize?.[0]).toBeGreaterThan(0);
-      expect(result.firstSize?.[1]).toBeGreaterThan(0);
-      expect(result.tileCount).toBeGreaterThan(1);
-      expect(result.readsAfterDebt).toBeGreaterThan(0);
-      expect(result.unsettledMemory).toBe(false);
-      expect(result.extraHeavyAdmitted).toBe(true);
+      expect(result.failure).toMatchObject({ name: 'RasterFrameMismatchError', unchecked: true });
+      expect(result.result).toBeUndefined();
+      expect(result.tileCount).toBe(1);
+      expect(result.readsAfterDebt).toBe(0);
+      expect(result.unsettledMemory).toBe(true);
+      expect(result.extraHeavyAdmitted).toBe(false);
       expect(result.unsettledAfterRetry).toBe(false);
-      expect(result.firstTileSizeAfterRetry).toEqual(result.firstSize);
+      expect(result.firstTileSizeAfterRetry).toEqual([0, 0]);
     });
 
-    it.fails(`open defect: worksOnlyOutside must stop after a ${mode} tile reset`, () => {
-      reproduceOnlyOnObservedWorksOnlyOutsideDebtLoss(mode);
+    it(`compares again once a retry has cleared the ${mode} reset`, () => {
+      runFaultedWorksOnlyOutside(mode);
+      const { step, oldFrame } = outsideOnlyRasterStep();
+      expect(worksOnlyOutside(step, oldFrame)).toBe(true);
+      expect(pageView().hasUnsettledMemory()).toBe(false);
     });
   }
+
+  it('lets the read failure stand when the tile then cannot be reset', () => {
+    const { step, oldFrame } = outsideOnlyRasterStep();
+    const sides = { width: 0, height: 0 };
+    let refuse = true;
+    vi.stubGlobal(
+      'OffscreenCanvas',
+      class {
+        constructor(width: number, height: number) {
+          Object.assign(sides, { width, height });
+        }
+        get width() {
+          return sides.width;
+        }
+        set width(value: number) {
+          if (!refuse) sides.width = value;
+        }
+        get height() {
+          return sides.height;
+        }
+        set height(value: number) {
+          if (!refuse) sides.height = value;
+        }
+        getContext() {
+          return {
+            clearRect: () => {},
+            drawImage: () => {},
+            getImageData: () => {
+              throw new Error('the pixels cannot be read');
+            },
+          };
+        }
+      }
+    );
+
+    expect(() => worksOnlyOutside(step, oldFrame)).toThrow('the pixels cannot be read');
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    refuse = false;
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect([sides.width, sides.height]).toEqual([0, 0]);
+  });
 });
