@@ -1993,9 +1993,10 @@ export const useLayers = () => {
     // exact record an open gallery's draft installed out of the layers it returns and the history
     // it records, and keeps it previewing in its slot (PEWORK-262). Any other record is flushed.
     const galleryDrafts = ownedLayerId ? null : filterGalleryDraftPreviews();
-    const keptDrafts: Record<LayerId, LayerPreviewRecord> = {};
-    // The records this flush publishes, by identity: a newer one in the same slot is another edit.
+    // The records this flush publishes, and those that can no longer be published, by identity: a newer one in the
+    // same slot, or one that appeared meanwhile, is another edit and is not this flush's to drop.
     const staged: [LayerId, LayerPreviewRecord][] = [];
+    const discarded: [LayerId, LayerPreviewRecord][] = [];
     for (const [id, preview] of Object.entries(previewLayersRef.current)) {
       // The ownership scope, ahead of the publication boundary below: a preview the caller does
       // not own is still a draft, and a draft the caller did not stage must not become published
@@ -2003,10 +2004,7 @@ export const useLayers = () => {
       if (ownedLayerId && id !== ownedLayerId) continue;
       // So is a selection move still being dragged: its release commits pixels and outline together,
       // and publishing the pixels alone here (Save mid-drag) would leave the outline behind.
-      if (galleryDrafts?.has(preview) || (!ownedLayerId && readSelectionMove(preview.toolArgs))) {
-        keptDrafts[id] = preview;
-        continue;
-      }
+      if (galleryDrafts?.has(preview) || (!ownedLayerId && readSelectionMove(preview.toolArgs))) continue;
       // The publication boundary, not a second copy of the preview guard: `commitDirtyTool` is
       // reached from the tool switch, the merge and the new-document paths as well as from
       // `updateLayerByTool`, so this is where a preview that no longer renders stops becoming a
@@ -2015,11 +2013,12 @@ export const useLayers = () => {
       const previewRefusal = previewToolName ? canvasFilterRefusal(previewToolName, preview.toolArgs) : null;
       if (previewRefusal) {
         console.error(previewRefusal);
+        discarded.push([id, preview]);
         continue;
       }
       const liveLayer = baseLayers[id];
       if (!liveLayer) {
-        if (!preservePreviewState) delete previewLayersRef.current[id];
+        discarded.push([id, preview]);
         continue;
       }
       if (
@@ -2029,7 +2028,7 @@ export const useLayers = () => {
           isLayerLocked(liveLayer))
       ) {
         console.error('Unable to commit a tool preview after its layer inputs or lock state changed');
-        if (!preservePreviewState) delete previewLayersRef.current[id];
+        discarded.push([id, preview]);
         continue;
       }
       const previewToolArgs = preview.toolArgs as ToolArgs | undefined;
@@ -2067,15 +2066,14 @@ export const useLayers = () => {
       }
       if (layer.tmpCanvas) pendingPresentations.set(id, layer);
     }
-    // Autosave snapshots preserve previews because they return layers without publishing history.
-    // What is published stays in its slot until the write is accepted; what is not (stale, locked, unrenderable) goes now.
-    if (!preservePreviewState) {
-      const published = new Set(staged.map(([, record]) => record));
-      for (const [id, record] of Object.entries(previewLayersRef.current)) {
-        if (ownedLayerId && id !== ownedLayerId) continue;
-        if (keptDrafts[id] !== record && !published.has(record)) delete previewLayersRef.current[id];
+    const dropExact = (records: readonly [LayerId, LayerPreviewRecord][]) => {
+      for (const [id, record] of records) {
+        if (previewLayersRef.current[id] === record) delete previewLayersRef.current[id];
       }
-    }
+    };
+    // Autosave snapshots preserve previews because they return layers without publishing history.
+    // What is published stays in its slot until the write is accepted; what cannot be (stale, locked, unrenderable) goes now.
+    if (!preservePreviewState) dropExact(discarded);
 
     // Find every remaining dirty layer and save detached copies. A document-scoped
     // commit can carry more than one staged cache; stopping at the first one leaves
@@ -2090,20 +2088,20 @@ export const useLayers = () => {
       }
     }
 
-    const dropStaged = () => {
-      for (const [id, record] of staged) {
-        if (previewLayersRef.current[id] === record) delete previewLayersRef.current[id];
-      }
-    };
+    // Run only once the write is accepted, so a promotion that cannot be asked for is reported, not thrown.
     const consume = () => {
-      dropStaged();
-      requestPresentations(pendingPresentations.values());
+      dropExact(staged);
+      try {
+        requestPresentations(pendingPresentations.values());
+      } catch (error) {
+        reportAfterAccept('A layer presentation', error);
+      }
     };
     // One logical edit is taken only by its accepted write (PEWORK-2176). Several rows, and a cache with no logical
     // change, are taken as they are published: all-or-none publication of several rows is PEWORK-318's.
     const oneEdit = !deferDispatch && pendingToolEdits.length === 1;
     const takenNow = !preservePreviewState && !deferDispatch && !oneEdit;
-    if (takenNow) dropStaged();
+    if (takenNow) dropExact(staged);
 
     if (hasPreviewLayers && !deferDispatch) {
       if (!pendingToolEdits.length) {
