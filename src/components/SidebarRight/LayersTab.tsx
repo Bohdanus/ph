@@ -486,6 +486,12 @@ export default function LayersTab() {
 
   /** The layer a row stands for, while it is still there in the document the row was rendered from (PEWORK-2154). */
   const liveRowLayer = (id: LayerId) => getLiveLayer(getCurrentState(), documentId, id);
+  /** Resolve the editable source and frame from the same accepted Store snapshot. */
+  const liveRowTextTarget = (id: LayerId) => {
+    const current = getCurrentState();
+    const layer = getLiveLayer(current, documentId, id);
+    return layer ? textLayerEditTarget(layer, current.documentFrame ?? documentFrameFromSize(current.totalSize)) : null;
+  };
 
   const selectLayer = (id: LayerId, allowTextEdit = true) => {
     // A stale row is refused before anything is committed for it.
@@ -505,11 +511,13 @@ export default function LayersTab() {
     if (source?.kind === 'tool' && source.args.toolName === toolArgs.toolName) {
       if (source.args.toolName === 'text') {
         if (!allowTextEdit) return;
-        const target = textLayerEditTarget(selectedLayer, documentFrame ?? documentFrameFromSize(totalSize));
+        const target = liveRowTextTarget(id);
         if (target) {
           beginTextLayerEdit(target.layerId);
-          setToolArgs(target.args);
-          requestTextEditFocus({ kind: 'select-all', layerId: target.layerId });
+          const currentTarget = liveRowTextTarget(id);
+          if (!currentTarget) return;
+          setToolArgs(currentTarget.args);
+          requestTextEditFocus({ kind: 'select-all', layerId: currentTarget.layerId });
         }
       } else {
         setToolArgs(source.args);
@@ -518,10 +526,7 @@ export default function LayersTab() {
   };
 
   const enterTextLayer = (id: LayerId) => {
-    const editTarget = () => {
-      const layer = liveRowLayer(id);
-      return layer ? textLayerEditTarget(layer, documentFrame ?? documentFrameFromSize(totalSize)) : null;
-    };
+    const editTarget = () => liveRowTextTarget(id);
     let target = editTarget();
     if (!target) return;
     if (textEditActive && toolArgs.toolName === 'text') {
@@ -538,7 +543,11 @@ export default function LayersTab() {
     target = editTarget();
     if (!target) return;
     if (setActiveLayer(id) === false) return;
+    target = editTarget();
+    if (!target) return;
     beginTextLayerEdit(target.layerId);
+    target = editTarget();
+    if (!target) return;
     setToolArgs(target.args);
     requestTextEditFocus({ kind: 'select-all', layerId: target.layerId });
   };
