@@ -413,6 +413,8 @@ export const SmudgeToolArea = ({ className }: smudgeToolAreaProps) => {
     // The dialog covers the page, but a press that still reached the surface must not start a
     // second gesture on top of a stroke that has not been answered or committed yet.
     if (heldStrokeRef.current || committingStrokeRef.current) return;
+    // 0% Strength changes no pixels, so start nothing. Checked only here: a running or held stroke keeps its own.
+    if (args.strength === 0) return;
     altKeyRef.current = event.altKey;
     startStroke(event);
   };
