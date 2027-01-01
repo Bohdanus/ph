@@ -4,7 +4,7 @@
  * The model is written from the stated behaviour and from the planner header's description of each run, not from the
  * planner's code. Per processor call it knows three phases that sit on top of the processor's canvas, ImageData and
  * browser staging (12N): building the selection's coverage (with a selection only: the result N is already held, and what
- * building it holds beside the result is 11N, so 12N in all), each run (its own allocations, plus the 4N result it reads
+ * building it holds beside the result is 9N, so 10N in all), each run (its own allocations, plus the 4N result it reads
  * from the second run on), and the end (the last result and the `replaceByCoverage` output, 8N). A sliced filter's input
  * and output (8N) were computed before the call and are still held while the mask is built. The call's CPU peak is the
  * largest of those phases, each on top of the base. GPU bytes are the largest run, and `gpuChurnBytes` their sum. A
@@ -109,7 +109,7 @@ function model(
     // A sliced run's input and output were computed before the call and stay offered while the mask is built.
     if (selected)
       phases.push(
-        11n * pixels +
+        9n * pixels +
           (entries.some((entry) => run(entry.type, entry.params, width, height, raster).sliced) ? 2n * raster : 0n)
       );
     const cpu = safe(base + (selected ? pixels : 0n) + largest(phases));
@@ -206,13 +206,13 @@ describe('planFilterPeak against a model of the peak', () => {
     }
   });
 
-  it('puts the exact edge of the safe integers on the mask phase: 24N with a selection, 16N without', () => {
+  it('puts the exact edge of the safe integers on the mask phase: 22N with a selection, 16N without', () => {
     const edge = (hasSelection: boolean, per: number) => {
       const width = Math.floor(Number.MAX_SAFE_INTEGER / per);
       const request = { type: 'adjustment.invert', params: {}, width, height: 1, hasSelection, stackLength: 1 };
       return [planFilterPeak(request), planFilterPeak({ ...request, width: width + 1 })] as const;
     };
-    const [selectedAt, selectedOver] = edge(true, 24);
+    const [selectedAt, selectedOver] = edge(true, 22);
     expect(selectedAt).toMatchObject({ ok: true });
     expect(selectedOver).toMatchObject({ ok: false, reason: 'overflow' });
     const [plainAt, plainOver] = edge(false, 16);
@@ -324,26 +324,23 @@ describe('a selection is planned at the worst phase of building it', () => {
     return outcome;
   };
 
-  it.each([1, 2] as const)(
-    'holds the coverage, two seed planes, two distance planes and the result: 12N (version %i)',
-    (version) => {
-      const selected = plan({ version });
-      const building = selected.items.filter(({ scope }) => scope === 'mask');
-      expect(building.map(({ bytes }) => bytes).sort((a, b) => a - b)).toEqual([N, 2 * N, 8 * N]);
-      expect(selected.items.find(({ label }) => label === 'selection coverage mask')?.bytes).toBe(N);
-      // Canvas, ImageData and staging, then the result and what building it holds.
-      expect(selected.cpuBytes).toBe(12 * N + 12 * N);
-    }
-  );
+  it.each([1, 2] as const)('holds the coverage, two distance planes and the result: 10N (version %i)', (version) => {
+    const selected = plan({ version });
+    const building = selected.items.filter(({ scope }) => scope === 'mask');
+    expect(building.map(({ bytes }) => bytes).sort((a, b) => a - b)).toEqual([N, 8 * N]);
+    expect(selected.items.find(({ label }) => label === 'selection coverage mask')?.bytes).toBe(N);
+    // Canvas, ImageData and staging, then the result and what building it holds.
+    expect(selected.cpuBytes).toBe(12 * N + 10 * N);
+  });
 
   it('is the largest phase only while a run is smaller: a big run or the end can outweigh it', () => {
-    // High Pass holds 8N beyond its taps and the end holds 8N: both below 11N, so the mask phase decides.
-    expect(plan({ type: 'other.high-pass', params: { radius: 1 } }).cpuBytes).toBe(24 * N);
-    // Median holds its offered input and output (8N) while the mask is built: 13N + 19N, above its own run.
+    // High Pass holds 8N beyond its taps and the end holds 8N: both below 9N, so the mask phase decides.
+    expect(plan({ type: 'other.high-pass', params: { radius: 1 } }).cpuBytes).toBe(22 * N);
+    // Median holds its offered input and output (8N) while the mask is built: 13N + 17N.
     const median = plan({ type: 'noise.median', params: { radius: 2 } });
     const withoutSelection = plan({ type: 'noise.median', params: { radius: 2 }, hasSelection: false });
     expect(median.cpuBytes).toBeGreaterThanOrEqual(withoutSelection.cpuBytes + N);
-    expect(median.cpuBytes).toBeGreaterThanOrEqual(32 * N);
+    expect(median.cpuBytes).toBeGreaterThanOrEqual(30 * N);
   });
 
   it('adds nothing when no entry is enabled, since the processor returns before it builds the mask', () => {
@@ -362,7 +359,7 @@ describe('a selection is planned at the worst phase of building it', () => {
     });
   });
 
-  it('the 25 megapixel product target, 5000 x 5000, with a selection: 24N, 600,000,000 bytes', () => {
+  it('the 25 megapixel product target, 5000 x 5000, with a selection: 22N, 550,000,000 bytes', () => {
     const big = planFilterPeak({
       type: 'adjustment.invert',
       params: {},
@@ -371,7 +368,7 @@ describe('a selection is planned at the worst phase of building it', () => {
       hasSelection: true,
       stackLength: 1,
     });
-    expect(big).toMatchObject({ ok: true, cpuBytes: 600_000_000, gpuBytes: 300_000_000 });
+    expect(big).toMatchObject({ ok: true, cpuBytes: 550_000_000, gpuBytes: 300_000_000 });
     const none = planFilterPeak({
       type: 'adjustment.invert',
       params: {},

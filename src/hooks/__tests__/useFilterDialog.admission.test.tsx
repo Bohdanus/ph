@@ -530,7 +530,7 @@ const select = (result: Harness) =>
     result.current.dispatch({ type: 'SET_SELECTIONS', payload: [SELECTION as never] });
   });
 
-// With a selection the planner adds the mask and building it: Invert 64 x 48 needs 73,728 CPU bytes instead of 49,152, so a budget
+// With a selection the planner adds the mask and building it: Invert 64 x 48 needs 67,584 CPU bytes instead of 49,152, so a budget
 // equal to the no-selection need admits the run without a selection and refuses it with one. A gate that is never
 // told about the selection under-estimates every selected run.
 describe('the selection is part of what the dialog asks the gate (PEWORK-1033 review)', () => {
@@ -541,7 +541,7 @@ describe('the selection is part of what the dialog asks the gate (PEWORK-1033 re
     const plain = plan(false);
     const masked = plan(true);
     if (!plain.ok || !masked.ok) throw new Error('the planner refused the oracle run');
-    expect([plain.cpuBytes, masked.cpuBytes]).toEqual([49_152, 73_728]);
+    expect([plain.cpuBytes, masked.cpuBytes]).toEqual([49_152, 67_584]);
 
     install({ maxCpuBytesPerRun: plain.cpuBytes });
     const { result, a } = openDialog();

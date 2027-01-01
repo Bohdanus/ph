@@ -491,12 +491,12 @@ const selectedStack = (): void => {
 };
 
 describe('Apply asks the gate about the selection too (review)', () => {
-  // With a selection the planner adds the mask and building it: the v1 Invert stack on 10 x 10 needs 2,400 CPU bytes
+  // With a selection the planner adds the mask and building it: the v1 Invert stack on 10 x 10 needs 2,200 CPU bytes
   // instead of 1,600.
   it('a recomputing Apply is admitted as a commit WITH its selection, and the budget bites on the mask', async () => {
     expect(planFilterStackPeak({ stack: invertStack, width: SIDE, height: SIDE, hasSelection: true })).toMatchObject({
       ok: true,
-      cpuBytes: STACK_CPU + 800,
+      cpuBytes: STACK_CPU + 600,
     });
     install({ maxCpuBytesPerRun: STACK_CPU });
     const { result } = renderGallery();

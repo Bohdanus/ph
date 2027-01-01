@@ -15,6 +15,7 @@ import {
   type FilterMemoryPlan,
   type FilterPlanOutcome,
 } from '../filter-memory-plan';
+import { filter } from '../../tools/filter';
 import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../webgl2-filter-runner';
 
 /*
@@ -53,7 +54,7 @@ const TEXEL_BYTES: Record<number, number> = {
   [GL.RGBA32I]: 16,
 };
 
-function installRecordingGl() {
+function installRecordingGl(twoD: object | null = null) {
   const live = new Map<object, number>();
   let bound: object | null = null;
   let current = 0;
@@ -98,7 +99,7 @@ function installRecordingGl() {
     'OffscreenCanvas',
     class {
       getContext(kind: string) {
-        return kind === 'webgl2' ? gl : null;
+        return kind === 'webgl2' ? gl : twoD;
       }
     }
   );
@@ -279,7 +280,7 @@ describe('planFilterPeak: exact hand-computed coefficients', () => {
     expect(plan.cpuBytes).toBe(16 * n + 65_536);
   });
 
-  it('Invert v2 holds 12N; with a selection the CPU adds the mask N and building it 11N', () => {
+  it('Invert v2 holds 12N; with a selection the CPU adds the mask N and building it 9N', () => {
     const plan = ok(
       planFilterPeak({
         type: 'adjustment.invert',
@@ -291,9 +292,9 @@ describe('planFilterPeak: exact hand-computed coefficients', () => {
       })
     );
     expect(plan.gpuBytes).toBe(12 * 1000);
-    // processor 12N + mask N, then the largest of: building the mask (11N), the run (readback 4N) and the end (result
+    // processor 12N + mask N, then the largest of: building the mask (9N), the run (readback 4N) and the end (result
     // 4N + coverage 4N).
-    expect(plan.cpuBytes).toBe(12 * 1000 + 1000 + 11 * 1000);
+    expect(plan.cpuBytes).toBe(12 * 1000 + 1000 + 9 * 1000);
   });
 
   it('Unsharp Mask adds the combine output 4N to the Gaussian', () => {
@@ -510,5 +511,99 @@ describe('planFilterStackPeak', () => {
       reason: 'invalid-request',
     });
     expect(planFilterStackPeak(null)).toMatchObject({ ok: false, reason: 'invalid-request' });
+  });
+});
+
+/** A 2D context that reads back every other pixel as covered, so a feather finds both sides of an edge. */
+const HALF_COVERED_2D = new Proxy(
+  {
+    getImageData: (_x: number, _y: number, width: number, height: number) => {
+      const data = new Uint8ClampedArray(width * height * 4);
+      for (let alpha = 3; alpha < data.length; alpha += 8) data[alpha] = 255;
+      return { data, width, height };
+    },
+  } as Record<string, unknown>,
+  { get: (target, key) => (key in target ? target[key as string] : () => undefined), set: () => true }
+);
+
+/** The bytes of every NEW `Uint8Array` and `Float32Array` made while `work` runs; a view of a buffer is not one. */
+function recordMaskArrays(work: () => void): { coverage: number[]; planes: number[] } {
+  const coverage: number[] = [];
+  const planes: number[] = [];
+  const recording = (Original: Uint8ArrayConstructor | Float32ArrayConstructor, bytes: number[]) =>
+    class extends (Original as Uint8ArrayConstructor) {
+      constructor(...args: unknown[]) {
+        super(...(args as [number]));
+        if (typeof args[0] === 'number' || Array.isArray(args[0]) || ArrayBuffer.isView(args[0]))
+          bytes.push(this.byteLength);
+      }
+    };
+  const originals = { Uint8Array, Float32Array };
+  vi.stubGlobal('Uint8Array', recording(originals.Uint8Array, coverage));
+  vi.stubGlobal('Float32Array', recording(originals.Float32Array, planes));
+  try {
+    work();
+    return { coverage, planes };
+  } finally {
+    vi.stubGlobal('Uint8Array', originals.Uint8Array);
+    vi.stubGlobal('Float32Array', originals.Float32Array);
+  }
+}
+
+// PEWORK-2114: the selection terms are what the real processor's feather allocates, not a figure read once from the code.
+describe('planFilterPeak against the arrays a feathered filter run allocates', () => {
+  const [width, height] = [24, 16];
+  const N = width * height;
+  /** Not a whole-pixel rectangle, so version 2 builds the mask of the whole raster. */
+  const triangle = [
+    { x: 1, y: 1 },
+    { x: 20, y: 2 },
+    { x: 3, y: 14 },
+  ];
+  const rectangle = [
+    { x: 6, y: 5 },
+    { x: 12, y: 5 },
+    { x: 12, y: 9 },
+    { x: 6, y: 9 },
+  ];
+
+  function run(version: 1 | 2, points: readonly { x: number; y: number }[]) {
+    installRecordingGl(HALF_COVERED_2D);
+    const stack =
+      version === 1
+        ? { version: 1, filters: [{ id: 'a', type: 'adjustment.invert', enabled: true }] }
+        : {
+            version: 2,
+            edge: 'clamp',
+            filters: [{ id: 'a', type: 'adjustment.invert', algo: 1, enabled: true, params: {} }],
+          };
+    const recorded = recordMaskArrays(() => {
+      filter({ bitmap: {} as ImageBitmap, size: { width, height } } as never)({
+        toolName: 'filter',
+        stack,
+        selection: { points, featherRadius: 2, antiAlias: true },
+      } as never);
+    });
+    const plan = ok(planFilterStackPeak({ stack, width, height, hasSelection: true }));
+    return { ...recorded, plan };
+  }
+  const item = (plan: FilterMemoryPlan, label: string) => plan.items.find((entry) => entry.label === label)!.bytes;
+  const total = (bytes: readonly number[]) => bytes.reduce((a, b) => a + b, 0);
+
+  it.each([1, 2] as const)('of the whole raster: exactly the mask items (version %i)', (version) => {
+    const { coverage, planes, plan } = run(version, triangle);
+    expect(coverage).toEqual([item(plan, 'selection rasterized coverage')]);
+    expect(planes).toEqual([4 * N, 4 * N]);
+    expect(total(planes)).toBe(item(plan, 'selection feather distance planes'));
+    expect(total(coverage) + total(planes)).toBe(sum(plan, (entry) => entry.scope === 'mask'));
+  });
+
+  it('of a region: the same three arrays over fewer pixels, within the mask items', () => {
+    const { coverage, planes, plan } = run(2, rectangle);
+    // The rectangle and its 2 px halo.
+    const region = (6 + 4) * (4 + 4);
+    expect(coverage).toEqual([region]);
+    expect(planes).toEqual([4 * region, 4 * region]);
+    expect(total(coverage) + total(planes)).toBeLessThan(sum(plan, (entry) => entry.scope === 'mask'));
   });
 });
