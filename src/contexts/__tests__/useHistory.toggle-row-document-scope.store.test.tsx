@@ -6,8 +6,8 @@
  * when it becomes an ordinary test. The other tests are controls that must hold before and after the fix. A stale click
  * is the eye button's own handler, kept from an earlier render, so a fix may bind the intent in any shape it likes.
  *
- * The two photos share their row ids on purpose. Ordinary producers mint a fresh id per row, so this is a controlled
- * collision and not a reported live bug.
+ * The two photos share their row ids on purpose. `createHistoryItem` gives every row a new uuid, so this is a
+ * controlled collision and not a reported live bug.
  *
  * Replaced: the raster draw, and `useLayers`, whose only use in `useHistory` is committing a live Text draft.
  */
@@ -234,18 +234,15 @@ describe('History eye button: controls', () => {
   it('a draft committed into the same photo does not stop the clicked row being switched', async () => {
     const panel = mount();
     panel.open('A');
+    const revision = panel.api().store.getCurrentState().documentRevision;
     armDraft(panel, () => {
       const s = panel.api().store.getCurrentState();
+      // An append, as a Text commit makes it: the photo and its revision stay the ones the click was for.
       panel.api().dispatch({
-        type: 'REPLACE_DOCUMENT',
+        type: 'COMMIT_DOCUMENT_EDIT',
         payload: {
-          documentId: s.documentId,
-          history: [
-            ...s.history,
-            { id: 'r3', layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.7 } },
-          ],
-          historyIndex: 3,
-          updates: { layers: s.layers, totalSize: size, documentFrame: frame, activeLayerId: 'L' },
+          updates: { layers: s.layers },
+          historyItem: { id: 'r3', layerId: 'L', actionName: SET_LAYER_OPACITY_ACTION, args: { opacity: 0.7 } },
         },
       });
     });
@@ -254,6 +251,7 @@ describe('History eye button: controls', () => {
 
     expect(text.calls).toBe(1);
     expect(state(panel)).toMatchObject({ photo: 'A', off: ['r1'], rows: ['open', 'r1', 'r2', 'r3'] });
+    expect(panel.api().store.getCurrentState().documentRevision).toBe(revision);
   });
 });
 
