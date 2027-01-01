@@ -120,7 +120,7 @@ const MagicWand: React.FC<{}> = () => {
         ) : (
           <div role="status">Selects matching colors across the image, including disconnected regions.</div>
         )}
-        <div className="mt-1 text-[9px] opacity-75">
+        <div className="mt-1 text-[9px] dark:opacity-75">
           {matchingPixelCount
             ? `${matchingPixelCount.toLocaleString()} matching pixels`
             : 'Increase tolerance for broader regions.'}
