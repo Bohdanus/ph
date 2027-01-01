@@ -158,6 +158,9 @@ async function switchTo(page: Page, index: number): Promise<void> {
 }
 
 test.describe('the multi-photo preview', () => {
+  // One test at a time, in one worker: each holds two 12 MP photos on 8000x6000 canvases, and two such browsers at
+  // once exceed the 8 GiB cap on CI (PEWORK-2100). 'default', not 'serial': a failure does not skip the others.
+  test.describe.configure({ mode: 'default' });
   // Retina: the canvases on screen are four times the photo's pixels, the case the budget has to cover.
   test.use({ deviceScaleFactor: 2 });
   test.setTimeout(MULTI_PHOTO_PREVIEW_TEST_TIMEOUT_MS);
