@@ -116,6 +116,7 @@ const integerReference = (src: Uint8ClampedArray, width: number, height: number,
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('gaussianWeights', () => {
@@ -464,5 +465,155 @@ describe('gaussianBlurRgba8 intermediate sum overflow boundary', () => {
       return 255; // max intensity
     });
     expect(() => gaussianBlurRgba8(src, width, height, 64)).not.toThrow();
+  });
+});
+
+/*
+ * PEWORK-2097. The reference as it stood with 32-bit pass-1 buffers (revision 6fe0eada4), frozen here for
+ * radius > 0, with the module's own weights.
+ */
+const wideScratchBlur = (src: Uint8ClampedArray, width: number, height: number, radius: number): Uint8ClampedArray => {
+  const weights = gaussianWeights(radius);
+  const hw = (weights.length - 1) >> 1;
+  const tc = new Uint32Array(width * height * 3);
+  const ta = new Uint32Array(width * height);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      let r = 0,
+        g = 0,
+        b = 0,
+        a = 0;
+      for (let i = -hw; i <= hw; i++) {
+        const s = (y * width + Math.min(width - 1, Math.max(0, x + i))) * 4;
+        const alpha = src[s + 3];
+        r += weights[i + hw] * src[s] * alpha;
+        g += weights[i + hw] * src[s + 1] * alpha;
+        b += weights[i + hw] * src[s + 2] * alpha;
+        a += weights[i + hw] * alpha;
+      }
+      const at = y * width + x;
+      tc[at * 3] = (r + 8192) >> 14;
+      tc[at * 3 + 1] = (g + 8192) >> 14;
+      tc[at * 3 + 2] = (b + 8192) >> 14;
+      ta[at] = (a + 32) >> 6;
+    }
+  const out = new Uint8ClampedArray(width * height * 4);
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      let r = 0,
+        g = 0,
+        b = 0,
+        a = 0;
+      for (let i = -hw; i <= hw; i++) {
+        const at = Math.min(height - 1, Math.max(0, y + i)) * width + x;
+        r += weights[i + hw] * tc[at * 3];
+        g += weights[i + hw] * tc[at * 3 + 1];
+        b += weights[i + hw] * tc[at * 3 + 2];
+        a += weights[i + hw] * ta[at];
+      }
+      const d = (a + 128) >> 8;
+      const o = (y * width + x) * 4;
+      if (d > 0) {
+        out[o] = Math.min(255, Math.floor((r + (d >> 1)) / d));
+        out[o + 1] = Math.min(255, Math.floor((g + (d >> 1)) / d));
+        out[o + 2] = Math.min(255, Math.floor((b + (d >> 1)) / d));
+      } else {
+        out.set(src.subarray(o, o + 3), o);
+      }
+      out[o + 3] = (a + 2097152) >> 22;
+    }
+  return out;
+};
+
+describe('gaussianBlurRgba8 with 16-bit pass-1 buffers', () => {
+  it('has no negative weight at any radius in (0, 64], which with the sum of 16384 bounds pass 1 to 16 bits', () => {
+    // Only the centre can go negative: every other weight is a rounded positive number, and the centre is what
+    // is left of 16384. Bounding the others from above over a whole interval of radii, and halving the interval
+    // until the bound is tight enough, covers every radius and not only a grid of them. Every g_i rises with r.
+    const gauss = (i: number, r: number) => (r === 0 ? 0 : Math.exp(-(i * i) / (2 * r * r)));
+    const sum = (taps: number, r: number) => {
+      let total = 1;
+      for (let i = 1; i <= taps; i++) total += 2 * gauss(i, r);
+      return total;
+    };
+    const centreAtLeast = (taps: number, low: number, high: number) => {
+      const smallest = sum(taps, low);
+      let others = 0;
+      for (let i = 1; i <= taps; i++) others += Math.floor((16384 * gauss(i, high)) / smallest + 0.5 + 1e-6);
+      return 16384 - 2 * others;
+    };
+
+    const unproven: number[] = [];
+    let proven = 0;
+    for (let taps = 1; taps <= 3 * GAUSSIAN_MAX_RADIUS; taps++) {
+      // The radii with this half-width are ((taps - 1) / 3, taps / 3].
+      const pending: Array<[number, number]> = [[(taps - 1) / 3, taps / 3]];
+      while (pending.length > 0) {
+        const [low, high] = pending.pop()!;
+        if (centreAtLeast(taps, low, high) >= 0) proven += high - low;
+        else if (high - low < 1e-6) unproven.push(low);
+        else pending.push([low, (low + high) / 2], [(low + high) / 2, high]);
+      }
+    }
+    expect(unproven).toEqual([]);
+    expect(proven).toBeCloseTo(GAUSSIAN_MAX_RADIUS, 6);
+  });
+
+  const radii = [Number.MIN_VALUE, 0.1, 0.4, 0.5, 1, 3.3, 6, 17.77, 64];
+
+  it.each(radii)('r = %s keeps the largest pass-1 values, 65025 colour and 65280 alpha', (r) => {
+    // Opaque white reaches both maxima at every pixel; a signed 16-bit or an 8-bit buffer would wrap them.
+    const white = new Uint8ClampedArray(7 * 5 * 4).fill(255);
+    expect(Array.from(gaussianBlurRgba8(white, 7, 5, r))).toEqual(Array.from(white));
+  });
+
+  it('equals the 32-bit reference byte for byte on random images, edges and hidden colour included', () => {
+    const random = mulberry32(2097);
+    const byte = () => Math.floor(random() * 256);
+    // Per image: random alpha, all opaque, all transparent, mixed extremes; colours favour 0 and 255.
+    const alphas = [byte, () => 255, () => 0, () => [0, 1, 254, 255][Math.floor(random() * 4)]];
+    const sizes: Array<[number, number]> = [
+      [1, 1],
+      [1, 9],
+      [9, 1],
+      [2, 2],
+      [13, 11],
+    ];
+    const mismatches: string[] = [];
+    for (const [width, height] of sizes)
+      for (const alpha of alphas)
+        for (const radius of [...radii, random() * 64, random() * 6, random()]) {
+          const src = Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) =>
+            i % 4 === 3 ? alpha() : [0, 255, byte()][Math.floor(random() * 3)]
+          );
+          const got = gaussianBlurRgba8(src, width, height, radius);
+          const want = wideScratchBlur(src, width, height, radius);
+          if (got.some((value, i) => value !== want[i])) mismatches.push(`${width}x${height} r = ${radius}`);
+        }
+    expect(mismatches).toEqual([]);
+  });
+
+  it('allocates 8 bytes of pass-1 buffer per pixel', () => {
+    const allocated: number[] = [];
+    class Counted16 extends Uint16Array {
+      constructor(length: number) {
+        super(length);
+        allocated.push(this.byteLength);
+      }
+    }
+    class Counted32 extends Uint32Array {
+      constructor(length: number) {
+        super(length);
+        allocated.push(this.byteLength);
+      }
+    }
+    vi.stubGlobal('Uint16Array', Counted16);
+    vi.stubGlobal('Uint32Array', Counted32);
+
+    const width = 640;
+    const height = 480;
+    gaussianBlurRgba8(new Uint8ClampedArray(width * height * 4), width, height, 0.5);
+
+    expect(allocated).toEqual([width * height * 6, width * height * 2]);
   });
 });
