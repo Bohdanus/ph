@@ -118,6 +118,13 @@ export const ACCEPTED_CONSOLE_ERRORS: readonly AcceptedConsoleError[] = [
     urlPattern: /(?:\/src\/components\/Main\/ColorSamplerToolArea\.tsx|\/@vite\/client)$/,
   },
   {
+    match: 'pe2095-test-owned-composite-fault',
+    reason:
+      'e2e/text-small-caps-operation-ownership.spec.ts makes one drawImage on the document canvas throw, so that the app ' +
+      'schedules its own Small Caps retry, and tags the reports of that failed paint with this token. They are ' +
+      'the real failure path the retry comes from. Nothing else says this token.',
+  },
+  {
     match: 'Error boundary caught a throw from',
     reason:
       "The boundary's own console.error at src/components/Common/ErrorBoundary.tsx:90, " +

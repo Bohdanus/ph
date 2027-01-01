@@ -1357,6 +1357,65 @@ describe('TextToolArea', () => {
       expect(ctx.fillText).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ['a new draft', {}],
+      ['an edit of a layer', { editingLayerId: 'text-1' }],
+    ] as const)(
+      'reads the answer of a held page as nothing to do for %s: no fallback layout, no retry, no cleanup and no chrome',
+      (_name, extra) => {
+        const ctx = makeMockCtx();
+        const rect = { x1: 5, y1: 6, x2: 50, y2: 30 };
+        toolArgs = makeTextArgs({ text: 'Wave', rect, smallCaps: true, ...extra });
+        h.publishSmallCapsTextDraftPreview.mockReturnValue('deferred');
+        vi.useFakeTimers();
+
+        const rendered = renderArea({ current: ctx });
+        try {
+          act(() => h.useRectProps.current!.onRepaint!(rect));
+          act(() => vi.advanceTimersByTime(60_000));
+
+          expect(h.publishSmallCapsTextDraftPreview).toHaveBeenCalledTimes(1);
+          expect(renderText).not.toHaveBeenCalled();
+          expect(ctx.fillText).not.toHaveBeenCalled();
+          expect(drawOverflowIndicator).not.toHaveBeenCalled();
+          expect(h.clearSmallCapsTextDraftPreview).not.toHaveBeenCalled();
+
+          h.publishSmallCapsTextDraftPreview.mockReturnValue('rendered');
+          act(() => h.useRectProps.current!.onRepaint!(rect));
+          expect(h.publishSmallCapsTextDraftPreview, 'the next ordinary repaint asks again').toHaveBeenCalledTimes(2);
+        } finally {
+          rendered.unmount();
+          vi.clearAllTimers();
+          vi.useRealTimers();
+        }
+      }
+    );
+
+    it('drops a retry that fires while a command holds the page, and does not arm another', () => {
+      const ctx = makeMockCtx();
+      const rect = { x1: 5, y1: 6, x2: 50, y2: 30 };
+      toolArgs = makeTextArgs({ text: 'Wave', rect, smallCaps: true });
+      h.publishSmallCapsTextDraftPreview.mockReturnValueOnce('overlay-deferred').mockReturnValue('deferred');
+      vi.useFakeTimers();
+
+      const rendered = renderArea({ current: ctx });
+      try {
+        act(() => h.useRectProps.current!.onRepaint!(rect));
+        act(() => vi.advanceTimersByTime(250));
+        expect(h.publishSmallCapsTextDraftPreview, 'the armed retry fired once').toHaveBeenCalledTimes(2);
+
+        act(() => vi.advanceTimersByTime(60_000));
+
+        expect(h.publishSmallCapsTextDraftPreview, 'and nothing re-armed it').toHaveBeenCalledTimes(2);
+        expect(renderText).not.toHaveBeenCalled();
+        expect(h.clearSmallCapsTextDraftPreview).not.toHaveBeenCalled();
+      } finally {
+        rendered.unmount();
+        vi.clearAllTimers();
+        vi.useRealTimers();
+      }
+    });
+
     it('repaints the overlay fallback after a deferred cleanup clears stale compositor ink', () => {
       const ctx = makeMockCtx();
       const rect = { x1: 5, y1: 6, x2: 50, y2: 30 };
