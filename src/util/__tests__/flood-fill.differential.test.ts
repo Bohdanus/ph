@@ -124,13 +124,16 @@ function pixelAt(imageData: ImageData, x: number, y: number): RgbaColor {
 
 function makeRandom(seed: number) {
   let state = seed >>> 0;
-  return (limit: number) => {
+  const next = (limit: number) => {
     state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
     return Math.floor((state / 0x1_0000_0000) * limit);
   };
+  // Neighbouring seeds give nearly the same first draw.
+  next(1);
+  return next;
 }
 
-/** A small palette, so that regions, boundaries and enclosed holes are common. Black to white is 510 apart. */
+/** A small palette, so that regions, boundaries and enclosed holes are common. Transparent black to opaque white is 510 apart. */
 const PALETTE = [
   [0, 0, 0, 255],
   [10, 0, 0, 255],
@@ -175,18 +178,21 @@ function expectSameFill(imageData: ImageData, seedX: number, seedY: number, samp
 
 describe('createContiguousMask against the previous implementation', () => {
   it('matches on seeded random images and tolerances', () => {
+    const widths = new Set<number>();
     for (let run = 0; run < 150; run++) {
       const random = makeRandom(run + 1);
       const width = 1 + random(13);
       const height = 1 + random(13);
       const colors = 2 + random(PALETTE.length - 1);
       const image = makeImage(width, height, () => PALETTE[random(colors)]!);
+      widths.add(width);
       const seedX = random(width);
       const seedY = random(height);
       for (const tolerance of TOLERANCES) {
         expectSameFill(image, seedX, seedY, pixelAt(image, seedX, seedY), tolerance);
       }
     }
+    expect(widths.size).toBe(13);
   });
 
   it('matches when the sample is not the seed pixel colour', () => {
