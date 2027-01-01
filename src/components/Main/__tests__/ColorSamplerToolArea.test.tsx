@@ -105,6 +105,10 @@ const storeState = {
   containerRef: { current: document.createElement('div') },
   totalSize: { width: 800, height: 600 },
   documentId: 'doc-A',
+  documentRevision: 0,
+  // The accepted state of this stand-in is always the rendered one.
+  getCurrentState: (): unknown => storeState,
+  isStoreMounted: () => true,
   documentFrame: { x: 0, y: 0, width: 800, height: 600 } as { x: number; y: number; width: number; height: number },
   renderSelector: { source: 'legacy' as 'legacy' | 'pending' | 'durable' },
   viewState: { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true },

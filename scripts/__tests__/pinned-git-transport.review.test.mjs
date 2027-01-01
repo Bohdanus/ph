@@ -87,6 +87,12 @@ describe('pinnedGit refuses before it runs any git', () => {
     );
   });
 
+  it('limits strict transport to remote reads', () => {
+    expect(() => pinnedGit(['fetch', 'x'], { ...none, strictRead: true })).toThrow(
+      'strict pinned transport only supports ls-remote'
+    );
+  });
+
   it.each([
     ['a name that is not origin or mirror', ['push', 'x'], 'upstream'],
     ['an operation that is not a push', ['ls-remote', 'x'], 'origin'],
@@ -99,6 +105,32 @@ describe('pinnedGit refuses before it runs any git', () => {
 // POSIX only: the caller-environment, rewrite-config and TMPDIR cases rely on how git and Node read TMPDIR, quoting and
 // hook scripts on POSIX, and nothing here can prove them on a Windows runner.
 describe.skipIf(process.platform === 'win32')('pinnedGit isolation', () => {
+  it.skipIf(process.platform === 'win32')('turns redirects off for a strict read, whatever the source says', () => {
+    const { root, cwd, env, git } = fixture();
+    const seen = path.join(root, 'ssh-env');
+    const ssh = path.join(root, 'record-ssh');
+    writeFileSync(ssh, `#!/bin/sh\nenv > '${seen}'\nexit 1\n`, { mode: 0o700 });
+    git(['config', 'core.sshCommand', `'${ssh}'`]);
+    git(['config', 'http.followRedirects', 'true']);
+    git(['config', 'http.https://example.invalid/.followRedirects', 'true']);
+    const childEnv = (strictRead) => {
+      const args = ['ls-remote', 'ssh://example.invalid/repo.git', 'refs/heads/main'];
+      expect(() => pinnedGit(args, { cwd, env, strictRead })).toThrow();
+      const vars = new Map(
+        readFileSync(seen, 'utf8')
+          .split('\n')
+          .map((line) => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)])
+      );
+      const redirects = [...vars]
+        .filter(([name, value]) => name.startsWith('GIT_CONFIG_KEY_') && /followredirects$/i.test(value))
+        .map(([name]) => vars.get(name.replace('KEY', 'VALUE')));
+      return { redirects, protocols: vars.get('GIT_ALLOW_PROTOCOL') };
+    };
+    expect(childEnv(false).redirects).toEqual(['true', 'true']);
+    expect(childEnv(false).protocols).toBeUndefined();
+    expect(childEnv(true)).toEqual({ redirects: ['false'], protocols: 'https:ssh:file' });
+  });
+
   it('ignores config injected through the caller environment (GIT_CONFIG_PARAMETERS), which would otherwise rewrite the URL', () => {
     const { cwd, target, other, env, git, sha } = fixture();
     git(['push', target, `${sha}:refs/heads/main`]);
@@ -118,6 +150,9 @@ describe.skipIf(process.platform === 'win32')('pinnedGit isolation', () => {
     git(['config', `url.${other}.pushInsteadOf`, target]);
     expect(spawnSync('git', ['ls-remote', target, 'refs/heads/main'], { cwd, env, encoding: 'utf8' }).stdout).toBe('');
     expect(pinnedGit(['ls-remote', '--exit-code', target, 'refs/heads/main'], { cwd, env })).toContain(sha);
+    expect(
+      pinnedGit(['ls-remote', '--exit-code', '--', target, 'refs/heads/main'], { cwd, env, strictRead: true })
+    ).toBe(sha + '\trefs/heads/main');
 
     git(['commit', '-q', '--allow-empty', '-m', 'next']);
     const next = git(['rev-parse', 'HEAD']);
@@ -147,6 +182,7 @@ describe.skipIf(process.platform === 'win32')('pinnedGit isolation', () => {
       const out = pinnedGit(['ls-remote', '--exit-code', `ssh://fixture${target}`, 'refs/heads/main'], {
         cwd,
         env: { ...env, PATH: `${bin}${path.delimiter}${env.PATH}`, GIT_SSH_COMMAND: wanted, GIT_SSH_VARIANT: 'ssh' },
+        strictRead: true,
       });
       expect(out).toContain(sha);
       expect(readFileSync(receipt, 'utf8').trim().split('\n')).toEqual(['wanted']);
