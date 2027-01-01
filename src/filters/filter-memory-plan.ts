@@ -58,13 +58,19 @@ import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
  *   its ImageData (`getImageData`) 4N                                                analytic
  *   browser staging of `getImageData` / `putImageData` 4N                            analytic
  *   selection coverage mask (`createSelectionAlphaMask`) N, with a selection         analytic
+ *   a raster selection's decoded mask, ceil(mask pixels / 8)                         analytic
+ * The last is sized by the MASK, which may be far larger than the layer, so a request carries its dimensions
+ * (`rasterMask`, PEWORK-2114). `selection-mask.ts` keeps those bytes cached, so they are held for the whole call.
  * Building that mask happens after the canvas and ImageData exist and before any run, and is its own candidate peak.
- * A request only says THAT there is a selection, so the worst phase any selection can reach is planned (PEWORK-1527):
- * a feathered one holds its rasterized coverage N, two seed planes 2N and two Float32 distance planes 8N, and the plan
- * adds a result N. `createSelectionAlphaMask` writes that result into the coverage (PEWORK-2093), so the plan stands N
- * above what is held. Rasterizing a polygon (canvas 4N, its ImageData 4N, coverage N) holds no more than that.
- * NOT counted: the decoded bytes of a raster selection's own mask, whose size the request does not carry
- * (packed bits, at most `MAX_RASTER_SELECTION_PIXELS` / 8 = 2 MiB a decode).
+ * A request says no more of the outline than that, so the worst phase any selection can reach is planned (PEWORK-1527):
+ * a feathered one holds its rasterized coverage N and two Float32 distance planes 8N (PEWORK-2111 fills them straight
+ * from the coverage), and the plan adds a result N. `createSelectionAlphaMask` writes that result into the coverage
+ * (PEWORK-2093), so the plan stands N above what is held. Rasterizing a polygon (canvas 4N, its ImageData 4N, coverage
+ * N) holds no more than those 9N; the browser staging of that `getImageData` falls in the processor's staging term,
+ * which is idle then. The regional mask (PEWORK-2070) allocates the same over its rectangle, at most N pixels.
+ * NOT counted: where the engine has no `Uint8Array.fromBase64`, the decode's `atob` string, as long as the decoded mask.
+ * It is gone before the coverage and the planes exist, so it passes the plan only when the decoded mask (at most
+ * `MAX_RASTER_SELECTION_PIXELS` / 8 = 2 MiB) is over ten bytes a layer pixel, a run of a few MiB.
  * The staging term follows ADR 0005 "Peak memory" (analytic ~275 MiB = 12N at 24 MP for "canvas,
  * ImageData and its staging"; +183 MiB measured in the renderer): the readback and the write-back each
  * go through a browser-side copy of the whole raster that JS never sees, and the larger of the two is
@@ -107,6 +113,8 @@ export type FilterPlanItem = Readonly<{
   scope: FilterPlanScope;
 }>;
 
+export type RasterMaskSize = Readonly<{ width: number; height: number }>;
+
 export type FilterPlanPath =
   'gpu-fragment' | 'gpu-gaussian' | 'gpu-gaussian-combine' | 'gpu-defringe' | 'gpu-v1-stack' | 'cpu-sliced';
 
@@ -118,6 +126,8 @@ export type FilterPlanRequest = Readonly<{
   width: number;
   height: number;
   hasSelection: boolean;
+  /** The dimensions of the selection's packed raster mask, where it has one; read only with `hasSelection`. */
+  rasterMask?: RasterMaskSize;
   /** How many enabled entries of this filter, with these parameters, the stack holds (1 for a dialog). */
   stackLength: number;
 }>;
@@ -256,8 +266,20 @@ type ReadRequest = Readonly<{
   width: number;
   height: number;
   hasSelection: boolean;
+  rasterMask?: RasterMaskSize;
   stackLength: number;
 }>;
+
+/** The frozen dimensions of a raster mask, or `undefined` where there is none. The mask's data is never read. */
+function readMaskSize(value: unknown): RasterMaskSize | undefined {
+  if (value === undefined) return undefined;
+  if (!isObject(value)) throw new Hostile('rasterMask must be an object');
+  const width = ownData(value, 'width');
+  const height = ownData(value, 'height');
+  if (!isSide(width) || !isSide(height))
+    throw new Hostile('rasterMask width and height must be positive safe integers');
+  return Object.freeze({ width, height });
+}
 
 function readRequest(input: unknown): ReadRequest | FilterPlanRefusal {
   if (!isObject(input)) return refuse('invalid-request', 'the request must be an object');
@@ -269,6 +291,7 @@ function readRequest(input: unknown): ReadRequest | FilterPlanRefusal {
     const height = ownData(input, 'height');
     const hasSelection = ownData(input, 'hasSelection');
     const stackLength = ownData(input, 'stackLength');
+    const rasterMask = readMaskSize(ownData(input, 'rasterMask'));
     if (!isRegisteredFilterType(type))
       return refuse(
         'unknown-filter',
@@ -293,6 +316,7 @@ function readRequest(input: unknown): ReadRequest | FilterPlanRefusal {
       width,
       height,
       hasSelection,
+      ...(rasterMask ? { rasterMask } : {}),
       stackLength,
     };
   } catch (error) {
@@ -382,7 +406,7 @@ function sumOf(items: readonly Item[], predicate: (item: Item) => boolean): numb
   return total;
 }
 
-function processorItems(n: number, hasSelection: boolean): Item[] {
+function processorItems(n: number, hasSelection: boolean, rasterMask: RasterMaskSize | undefined): Item[] {
   const raster = checkedMul(n, 4);
   const items: Item[] = [
     { label: 'processor canvas', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'processor' },
@@ -397,6 +421,16 @@ function processorItems(n: number, hasSelection: boolean): Item[] {
   ];
   if (hasSelection) {
     items.push({ label: 'selection coverage mask', bytes: n, domain: 'cpu', basis: 'analytic', scope: 'processor' });
+    if (rasterMask) {
+      const bytes = Math.ceil(checkedMul(rasterMask.width, rasterMask.height) / 8);
+      items.push({
+        label: 'selection packed mask bytes',
+        bytes,
+        domain: 'cpu',
+        basis: 'analytic',
+        scope: 'processor',
+      });
+    }
   }
   return items;
 }
@@ -410,11 +444,7 @@ function selectionMaskItems(n: number): Item[] {
     basis: 'analytic',
     scope: 'mask',
   });
-  return [
-    item('selection rasterized coverage', n),
-    item('selection feather seed planes', checkedMul(n, 2)),
-    item('selection feather distance planes', checkedMul(n, 8)),
-  ];
+  return [item('selection rasterized coverage', n), item('selection feather distance planes', checkedMul(n, 8))];
 }
 
 function studioItems(
@@ -458,7 +488,7 @@ function planEntries(
   v1Count: number,
   stack: StoredFilterStack
 ): FilterPlanOutcome {
-  const { width, height, hasSelection } = request;
+  const { width, height, hasSelection, rasterMask } = request;
   try {
     const n = checkedMul(width, height);
     const raster = checkedMul(n, 4);
@@ -473,7 +503,7 @@ function planEntries(
         // The processor returns its canvas without reading pixels when nothing is enabled.
         items.push({ label: 'processor canvas', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'processor' });
       } else {
-        items.push(...processorItems(n, hasSelection));
+        items.push(...processorItems(n, hasSelection, rasterMask));
         const gpu = (label: string, bytes: number): Item => ({
           label,
           bytes,
@@ -505,7 +535,7 @@ function planEntries(
     } else if (entries.length === 0) {
       items.push({ label: 'processor canvas', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'processor' });
     } else {
-      items.push(...processorItems(n, hasSelection));
+      items.push(...processorItems(n, hasSelection, rasterMask));
       for (const [index, entry] of entries.entries()) {
         if (entry.algo !== getFilterDefinition(entry.type).algo) {
           return refuse(
@@ -554,7 +584,7 @@ function planEntries(
             sumOf(mask, () => true)
           )
         );
-        // The last result and the coverage output, together. Below the mask phase (11N) today, and planned on its own so
+        // The last result and the coverage output, together. Below the mask phase (9N) today, and planned on its own so
         // that a cheaper mask builder cannot drop it.
         cpuPeaks.push(checkedMul(raster, 2));
         // The processor blends into its own readback now and allocates this only if the arrays share memory; it stays
@@ -653,11 +683,13 @@ export function planFilterStackPeak(input: unknown): FilterPlanOutcome {
   let width: unknown;
   let height: unknown;
   let hasSelection: unknown;
+  let rasterMask: RasterMaskSize | undefined;
   try {
     stackInput = ownData(input, 'stack');
     width = ownData(input, 'width');
     height = ownData(input, 'height');
     hasSelection = ownData(input, 'hasSelection');
+    rasterMask = readMaskSize(ownData(input, 'rasterMask'));
   } catch (error) {
     if (error instanceof Hostile) return refuse('invalid-request', error.message);
     throw error;
@@ -680,6 +712,7 @@ export function planFilterStackPeak(input: unknown): FilterPlanOutcome {
       width,
       height,
       hasSelection,
+      ...(rasterMask ? { rasterMask } : {}),
       stackLength: Math.max(1, count),
     });
     return planEntries(request, [], count, stack);
@@ -693,6 +726,7 @@ export function planFilterStackPeak(input: unknown): FilterPlanOutcome {
     width,
     height,
     hasSelection,
+    ...(rasterMask ? { rasterMask } : {}),
     stackLength: Math.max(1, enabled.length),
   });
   return planEntries(

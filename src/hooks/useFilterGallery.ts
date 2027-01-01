@@ -29,6 +29,7 @@ import {
   type FilterGalleryDraft,
 } from './filter-gallery-draft.ts';
 import type { Layer, LayerId, LayerPreviewRecord } from '../contexts/layer-types.ts';
+import type { Selection } from '../contexts/general-types.ts';
 import { filterDialogGpuRefusal, filterGpuRefusal, filterMenuGpuRefusal } from './filter-gpu-refusal.ts';
 import {
   filterGalleryAdmissionRefusal,
@@ -246,7 +247,7 @@ export const useFilterGallery = ({
     (
       stack: FilterStack,
       target: Layer,
-      hasSelection: boolean,
+      selected: Selection | null,
       purpose: LiveFilterRunPurpose
     ): RasterCommandRefusal | null => {
       const size = rasterCommandSize(target);
@@ -265,7 +266,8 @@ export const useFilterGallery = ({
         {
           stack,
           ...size,
-          hasSelection,
+          hasSelection: Boolean(selected),
+          rasterMask: selected?.rasterMask,
           purpose,
           gpuState: filterLiveGpuState(available, live.gpuState()),
           maxTextureSize: maxSide,
@@ -299,7 +301,7 @@ export const useFilterGallery = ({
       if (activeFilters(stack).length === 0) return { kind: 'empty' };
 
       const activeSelection = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
-      const refusedToRun = purpose === null ? null : runRefusal(stack, target, Boolean(activeSelection), purpose);
+      const refusedToRun = purpose === null ? null : runRefusal(stack, target, activeSelection, purpose);
       if (refusedToRun) return { kind: 'refused', refusal: refusedToRun };
       let selection: FilterToolArgs['selection'];
       if (activeSelection) {
@@ -467,7 +469,7 @@ export const useFilterGallery = ({
             : runRefusal(
                 normalizeFilterStack(stack),
                 target,
-                Boolean(getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null)),
+                getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null),
                 'commit'
               );
         if (refusedToRun) {
