@@ -50,7 +50,7 @@ export const invertPixels = (data: Uint8ClampedArray, selectionMask: Uint8Array 
  * packed mask does: a polygon is rasterized by the canvas, which is not re-run here at another origin.
  *
  * Not `regionalSelectionMask`: it builds the whole mask for any raster over the selection pixel limit, the large photo
- * this path is for, and under a feather of 1,000,000 or more it drops the coverage of a mask outside the raster.
+ * this path is for, and under a huge feather (about 2,000,000) it drops the coverage of a mask outside the raster.
  */
 const hasBoundedCoverage = ({ rasterMask, featherRadius }: NonNullable<InvertToolArgs['selection']>, size: Size) => {
   if (!rasterMask || !Number.isInteger(size.width) || !Number.isInteger(size.height)) return false;
