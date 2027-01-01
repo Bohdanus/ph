@@ -3,7 +3,7 @@ import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, use
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
-import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
+import { getLiveLayer, getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { isLayerBlendMode, LAYER_BLEND_MODES, type Layer, type LayerId } from '../../contexts/layer-types.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
@@ -484,20 +484,24 @@ export default function LayersTab() {
   const [isShrinking, setIsShrinking] = useState(false);
   const [isExpanding, setIsExpanding] = useState(false);
 
+  /** The layer a row stands for, while it is still there in the document the row was rendered from (PEWORK-2154). */
+  const liveRowLayer = (id: LayerId) => getLiveLayer(getCurrentState(), documentId, id);
+
   const selectLayer = (id: LayerId, allowTextEdit = true) => {
-    let layersAfterCommit = layers;
+    // A stale row is refused before anything is committed for it.
+    if (!liveRowLayer(id)) return;
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id) return;
       // An accepted edit still running, or a file being opened, refuses the choice before the draft is committed or the editor
       // retargeted (PEWORK-1633, PEWORK-1656).
       if (refuseWhileOperationHeld() || refuseWhileForegroundHeld()) return;
-      const committedLayers = commitDirtyTool();
-      if (committedLayers === null) return;
-      layersAfterCommit = committedLayers;
+      if (commitDirtyTool() === null) return;
     }
     if (setActiveLayer(id) === false) return;
-    const selectedLayer = layersAfterCommit[id];
-    const source = selectedLayer?.source;
+    // Read after the commit and the choice, so the options are those the layer has now, not those it was rendered with.
+    const selectedLayer = liveRowLayer(id);
+    if (!selectedLayer) return;
+    const source = selectedLayer.source;
     if (source?.kind === 'tool' && source.args.toolName === toolArgs.toolName) {
       if (source.args.toolName === 'text') {
         if (!allowTextEdit) return;
@@ -514,9 +518,11 @@ export default function LayersTab() {
   };
 
   const enterTextLayer = (id: LayerId) => {
-    const layer = layers[id];
-    if (!layer) return;
-    let target = textLayerEditTarget(layer, documentFrame ?? documentFrameFromSize(totalSize));
+    const editTarget = () => {
+      const layer = liveRowLayer(id);
+      return layer ? textLayerEditTarget(layer, documentFrame ?? documentFrameFromSize(totalSize)) : null;
+    };
+    let target = editTarget();
     if (!target) return;
     if (textEditActive && toolArgs.toolName === 'text') {
       if (toolArgs.editingLayerId === id) {
@@ -524,13 +530,13 @@ export default function LayersTab() {
         return;
       }
       if (refuseWhileOperationHeld() || refuseWhileForegroundHeld()) return;
-      const committedLayers = commitDirtyTool();
-      if (committedLayers === null) return;
-      target = textLayerEditTarget(committedLayers[id], documentFrame ?? documentFrameFromSize(totalSize));
-      if (!target) return;
+      if (commitDirtyTool() === null) return;
     } else if (toolArgs.toolName !== 'text' && goToTool('text') === false) {
       return;
     }
+    // The commit, or the one a tool switch makes, may have rewritten the layer.
+    target = editTarget();
+    if (!target) return;
     if (setActiveLayer(id) === false) return;
     beginTextLayerEdit(target.layerId);
     setToolArgs(target.args);

@@ -184,14 +184,15 @@ function openBusyMessage(
   if (heavy) return 'The document is still being prepared. Try again once it has finished.';
   if (topology) return 'A photo is being switched or closed. Try again once it has finished.';
   if (unconfirmed) {
-    return 'The memory of an earlier image could not be confirmed freed. Save your work and reload the page before opening another file.';
+    return 'The memory of an earlier image could not be confirmed freed, so saving and opening may be blocked. If you have to reload the page, unsaved changes may be lost.';
   }
   if (!holder) {
     return stuck
-      ? 'Another open is still waiting for a file or an answer. If nothing is showing, save your work and reload the page.'
+      ? 'Another open is still waiting for a file or an answer. If nothing is showing and you have to reload the page, unsaved changes may be lost.'
       : 'An image is still being opened. Try again once it has finished.';
   }
-  if (stuck) return `"${holder}" is still opening. Save your work and reload the page to open another file.`;
+  if (stuck)
+    return `"${holder}" is still opening, so saving and opening may be blocked. If you have to reload the page, unsaved changes may be lost.`;
   return `"${holder}" is still being opened. Try again once it has finished.`;
 }
 

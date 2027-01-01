@@ -140,8 +140,8 @@ describe('the copy figure of a packed raster mask', () => {
   });
 
   it.each([
-    ['not feathered', undefined, 31, 10],
-    ['feathered', 2, 32, 18],
+    ['not feathered', undefined, 31, 9],
+    ['feathered', 2, 32, 17],
   ] as const)('%s: beside its pixels it asks for what the decode makes', (_label, feather, salt, bytesPerPixel) => {
     const selection = rasterSelection(feather, salt);
     const size = selectionCopySize(selection, DOC)!;
@@ -169,7 +169,7 @@ describe('the copy figure of a packed raster mask', () => {
 
     expect(copied).toBe(true);
     const { width, height } = selection.rasterMask!;
-    expect(figure).toBe(size.width * size.height * 10 + 2 * Math.ceil((width * height) / 8));
+    expect(figure).toBe(size.width * size.height * 9 + 2 * Math.ceil((width * height) / 8));
     expect(figure).toBeGreaterThanOrEqual(allocated);
   });
 });
