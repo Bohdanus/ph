@@ -36,11 +36,10 @@ export const SpotHealingToolArea = ({ className }: SpotHealingToolAreaProps) => 
         });
       },
       onCommit: async (points) => {
-        await updateLayerByTool({
-          id: activeLayerId!,
-          toolArgs: { ...args, points: documentPointsToLayerLocal(points, rasterBounds) },
-        });
+        const commitArgs = { ...args, points: documentPointsToLayerLocal(points, rasterBounds) };
+        // Clear before the await: a later stroke owns the ref from here on.
         previewLayerIdRef.current = null;
+        await updateLayerByTool({ id: activeLayerId!, toolArgs: commitArgs });
       },
       onCancel: () => {
         const layerId = previewLayerIdRef.current;

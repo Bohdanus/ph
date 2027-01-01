@@ -718,10 +718,13 @@ describe('a report that cannot be made changes neither the paint nor the way bac
     expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
 
     expect(failed).toBe(true);
+    // The write had begun: the host holds the receipt, and the old pixels come back through it when the Store has answered.
+    expect(host.held()).toBe(true);
+    expect(host.settle(false)).toEqual({ state: 'restored' });
     expect([target.width, target.height]).toEqual([4, 3]);
     expect(isAll(target, BLUE)).toBe(true);
     expect(paintedDocument(target)).toBe(before);
-    expect(host.held(), 'it was put back by the renderer, nothing is left to settle').toBe(false);
+    expect(host.held()).toBe(false);
   });
 
   it('refuses a composition that cannot be made, untouched, when the logger throws', () => {
