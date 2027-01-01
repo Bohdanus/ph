@@ -433,6 +433,7 @@ const SAMPLES: Record<ActionType, (h: Shell) => Record<string, unknown>> = {
   PUBLISH_RUNTIME_PRESENTATION: () => ({ payload: { layers: {} } }),
   ADOPT_LAYER_BITMAPS: () => ({ payload: { bitmaps: [bitmap()] } }),
   SET_DURABLE_PRESENTATION: () => ({ payload: { record: { status: 'unpublished', cursor: null, reason: null } } }),
+  COMMIT_HISTORY_PLAN: () => ({ payload: { replay: {}, presentation: null } }),
 };
 
 const ALLOWED: ActionType[] = [
