@@ -1,7 +1,7 @@
 /**
- * PEWORK-2103: a composite-mode Clone Stamp keeps the destination's original pixels only under its dabs; a Current
- * Layer stroke still copies the whole raster. When the composite holds exactly the layer's own pixels at its own
- * origin, the two sample the same texels and must paint the same bytes.
+ * PEWORK-2103, PEWORK-2120: a composite-mode Clone Stamp keeps the destination's original pixels only under its dabs,
+ * and a Current Layer stroke keeps one rectangle holding what it writes and what it samples. When the composite holds
+ * exactly the layer's own pixels at its own origin, the two sample the same texels and must paint the same bytes.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -233,10 +233,56 @@ describe('the destination a composite-mode clone stroke keeps', () => {
     );
   });
 
-  it('still copies the whole raster for a Current Layer stroke, whose dabs read what others wrote', () => {
+  it.each([
+    // Written 90..110 by 65..85, sampled 30 right and 10 down of that.
+    ['a near source', { x: 30, y: 10 }, 51 * 31 * 4],
+    // Every sample clamps to the top right corner: columns 90..199 and rows 0..85.
+    ['a source beyond a corner', { x: 1000, y: -1000 }, 110 * 86 * 4],
+    ['a source under the dab', { x: 0, y: 0 }, square],
+  ])('copies one rectangle, not the raster, for a Current Layer stroke with %s', (_, samplingOffset, area) => {
     const source = pixels(seeded(7), large);
-    const { copies } = allocations(prepare(large, source, dab, 'layer'));
+    for (const args of [
+      { ...dab, samplingOffset },
+      { ...dab, samplingOffset, flow: undefined },
+    ]) {
+      const { copies, sized } = allocations(prepare(large, source, args, 'layer'));
 
-    expect(copies.filter((length) => length === whole)).toHaveLength(1);
+      expect(sized.filter((length) => length === area)).toHaveLength(1);
+      expect(copies.filter((length) => length === whole)).toHaveLength(0);
+    }
+  });
+
+  it('keeps nothing for a Current Layer stroke whose dabs all miss the raster', () => {
+    const source = pixels(seeded(7), large);
+    const away = { ...dab, points: [{ x: -100, y: -100 }] };
+    const { copies } = allocations(prepare(large, source, away, 'layer'));
+
+    expect(copies.filter((length) => length === whole)).toHaveLength(0);
+    // The read and the write of the whole raster are kept, so compare with the path that makes the same two.
+    expect(firstDifference(stamp(large, source, away, 'layer'), stamp(large, source, away, 'composite'))).toBe(-1);
+  });
+
+  it.each([
+    ['far past the left and bottom edges', { x: -500, y: 400 }],
+    ['past the right edge', { x: 175, y: 0 }],
+    ['a fraction of a pixel', { x: -2.5, y: 2.5 }],
+    ['too large to be an exact integer', { x: 1e300, y: -1e300 }],
+    ['not stored, as in older history', undefined],
+  ])('paints what a composite of the same pixels paints when the offset is %s', (_, samplingOffset) => {
+    const size = { width: 70, height: 50 };
+    const source = pixels(seeded(2120), size);
+    const points = [
+      { x: 4, y: 4 },
+      { x: 60, y: 30 },
+      { x: 20, y: 44 },
+      { x: 24, y: 40 },
+    ];
+    for (const flow of [40, undefined]) {
+      const args = { ...dab, size: 13, source: { x: 9, y: 31 }, points, samplingOffset, flow };
+      const painted = stamp(size, source, args, 'layer');
+
+      expect(firstDifference(painted, source)).not.toBe(-1);
+      expect(firstDifference(stamp(size, source, args, 'composite'), painted)).toBe(-1);
+    }
   });
 });
