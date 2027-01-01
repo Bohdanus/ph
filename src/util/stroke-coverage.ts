@@ -44,28 +44,90 @@ export const buildStrokeCoverage = (size: Size, points: Point[], settings: Brush
   const centers = brushDabCenters(points, settings.size, settings.spacing);
   if (centers.length === 0 || size.width === 0 || size.height === 0) return null;
 
-  const radius = settings.size / 2;
   const coverage = new Float32Array(size.width * size.height);
+  return unionDabs(size, centers, settings, { x: 0, y: 0, ...size }, coverage) ? coverage : null;
+};
+
+/** The square of pixels one dab can touch. */
+const dabRect = (center: Point, radius: number): Parameters<typeof forEachPixelInRect>[1] => ({
+  left: center.x - radius,
+  top: center.y - radius,
+  right: center.x + radius,
+  bottom: center.y + radius,
+});
+
+/**
+ * Union every dab's tip falloff into `coverage`, which holds the rectangle `window` of the raster row by row and must
+ * contain every pixel the dabs can touch. Answers whether any pixel was covered.
+ */
+const unionDabs = (
+  size: Size,
+  centers: readonly Point[],
+  settings: BrushTipSettings,
+  window: Pos,
+  coverage: Float32Array
+): boolean => {
+  const radius = settings.size / 2;
   let touched = false;
 
   for (const center of centers) {
-    forEachPixelInRect(
-      size,
-      { left: center.x - radius, top: center.y - radius, right: center.x + radius, bottom: center.y + radius },
-      (x, y) => {
-        const distanceY = y - center.y;
-        const distance = Math.sqrt((x - center.x) * (x - center.x) + distanceY * distanceY);
-        const weight = tipAlphaAt(distance, radius, settings.hardness);
-        if (!(weight > 0)) return;
+    forEachPixelInRect(size, dabRect(center, radius), (x, y) => {
+      const distanceY = y - center.y;
+      const distance = Math.sqrt((x - center.x) * (x - center.x) + distanceY * distanceY);
+      const weight = tipAlphaAt(distance, radius, settings.hardness);
+      if (!(weight > 0)) return;
 
-        const index = y * size.width + x;
-        if (weight > coverage[index]) coverage[index] = weight;
-        touched = true;
-      }
-    );
+      const index = (y - window.y) * window.width + (x - window.x);
+      if (weight > coverage[index]) coverage[index] = weight;
+      touched = true;
+    });
   }
 
-  return touched ? coverage : null;
+  return touched;
+};
+
+/** A stroke's coverage over the rectangle `bounds` of the raster, row by row. It covers nothing outside them. */
+export type RegionalStrokeCoverage = { coverage: Float32Array; bounds: Pos };
+
+/** The rectangle of the pixels the dabs can touch, clipped as `forEachPixelInRect` clips each, or `null` when empty. */
+const dabBounds = (size: Size, centers: readonly Point[], radius: number): Pos | null => {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+
+  for (const center of centers) {
+    const rect = dabRect(center, radius);
+    const x0 = Math.max(0, Math.ceil(Math.min(rect.left, rect.right)));
+    const x1 = Math.min(Math.floor(size.width) - 1, Math.floor(Math.max(rect.left, rect.right)));
+    const y0 = Math.max(0, Math.ceil(Math.min(rect.top, rect.bottom)));
+    const y1 = Math.min(Math.floor(size.height) - 1, Math.floor(Math.max(rect.top, rect.bottom)));
+    // A dab off the raster, or one with a coordinate that is not a number, visits no pixel.
+    if (!(x0 <= x1 && y0 <= y1)) continue;
+    left = Math.min(left, x0);
+    top = Math.min(top, y0);
+    right = Math.max(right, x1);
+    bottom = Math.max(bottom, y1);
+  }
+
+  return right < left ? null : { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
+};
+
+/**
+ * `buildStrokeCoverage` without the rest of the raster: the same weights, held for the dabs' own rectangle only, so a
+ * short stroke on a large layer allocates what it covers. The Dodge, Burn and Sponge use it (PEWORK-2102).
+ */
+export const buildRegionalStrokeCoverage = (
+  size: Size,
+  points: Point[],
+  settings: BrushTipSettings
+): RegionalStrokeCoverage | null => {
+  const centers = brushDabCenters(points, settings.size, settings.spacing);
+  const bounds = dabBounds(size, centers, settings.size / 2);
+  if (!bounds) return null;
+
+  const coverage = new Float32Array(bounds.width * bounds.height);
+  return unionDabs(size, centers, settings, bounds, coverage) ? { coverage, bounds } : null;
 };
 
 /** The selection's 0-255 coverage over `bounds`; it selects nothing outside them. */
@@ -113,17 +175,59 @@ export const clipCoverageToSelection = (
 ): Float32Array | null => {
   if (!coverage || !selection) return coverage;
 
+  return multiplyBySelection(coverage, { x: 0, y: 0, ...size }, size, selection) ? coverage : null;
+};
+
+/** `clipCoverageToSelection` for a regional field, in place. */
+export const clipRegionalCoverageToSelection = (
+  stroke: RegionalStrokeCoverage | null,
+  size: Size,
+  selection: SelectionProcessorSnapshot | undefined
+): RegionalStrokeCoverage | null => {
+  if (!stroke || !selection) return stroke;
+
+  return multiplyBySelection(stroke.coverage, stroke.bounds, size, selection) ? stroke : null;
+};
+
+/** Scale the field holding the rectangle `held` by the selection's coverage. Answers whether anything is left. */
+const multiplyBySelection = (
+  coverage: Float32Array,
+  held: Pos,
+  size: Size,
+  selection: SelectionProcessorSnapshot
+): boolean => {
   const { alpha, bounds } = selectionWindow(size, selection);
   let touched = false;
   for (let index = 0; index < coverage.length; index++) {
     if (!(coverage[index] > 0)) continue;
-    const column = (index % size.width) - bounds.x;
-    const row = Math.floor(index / size.width) - bounds.y;
+    const column = held.x + (index % held.width) - bounds.x;
+    const row = held.y + Math.floor(index / held.width) - bounds.y;
     const inside = column >= 0 && row >= 0 && column < bounds.width && row < bounds.height;
     const clipped = coverage[index] * (inside ? alpha[row * bounds.width + column] / 255 : 0);
     coverage[index] = clipped;
     if (clipped > 0) touched = true;
   }
 
-  return touched ? coverage : null;
+  return touched;
+};
+
+/**
+ * Hand over a regional stroke one row at a time: that row's pixels of `data` and its weights, both views, with the size
+ * of the one-row raster they make. The per-pixel tonal routines run on them as they would on the whole raster.
+ */
+export const forEachStrokeRow = (
+  data: Uint8ClampedArray,
+  size: Size,
+  { coverage, bounds }: RegionalStrokeCoverage,
+  visit: (pixels: Uint8ClampedArray, weights: Float32Array, row: Size) => void
+): void => {
+  const row = { width: bounds.width, height: 1 };
+  for (let y = 0; y < bounds.height; y++) {
+    const start = ((bounds.y + y) * size.width + bounds.x) * 4;
+    visit(
+      data.subarray(start, start + bounds.width * 4),
+      coverage.subarray(y * bounds.width, (y + 1) * bounds.width),
+      row
+    );
+  }
 };
