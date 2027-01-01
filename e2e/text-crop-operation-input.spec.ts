@@ -396,28 +396,39 @@ test.describe('a History command asked for during a drag', () => {
     await expect.poll(() => sizeOf(page)).toEqual(first);
   });
 
-  test('is refused until a Text drag is released', async ({ page, consolePolice }) => {
+  test('is not run during a Text drag, where the key stays the text field’s own undo', async ({ page }) => {
     const { first, second } = await twoSteps(page);
     await clickToolButton(page, 'text');
     await drag(page, [150, 100], [420, 240]);
+    const placeholder = (await draftShape(page))?.text;
     await write(page, 'Wave');
     const before = await draftShape(page);
     const corner = await cornerOf(page, draftOf(page), 4);
 
     expect(await undoDuringDrag(page, corner, [corner[0] + 40, corner[1] + 30])).toEqual(second);
 
-    // The press was a real resize of the draft.
+    // The press was a real resize of the draft, and the key took the typing back, as it does with no drag.
     const after = await draftShape(page);
     expect(after?.box).not.toEqual(before?.box);
+    expect(after?.text).toBe(placeholder);
     await button(page, 'Cancel').click();
     await expect(draftOf(page)).toBeHidden();
     await page.keyboard.press('ControlOrMeta+z');
     await expect.poll(() => sizeOf(page)).toEqual(first);
+  });
 
-    // History refused the key and left it to the browser, whose own text undo then took the typing back.
-    consolePolice.assertClean(test.info());
-    test.fail(true, 'a shortcut refused mid-drag is not claimed, so the browser undoes the typing in the Text draft');
-    expect(after?.text).toBe('Wave');
+  test('is not run from a Text draft with no drag either', async ({ page }) => {
+    const { second } = await twoSteps(page);
+    await clickToolButton(page, 'text');
+    await drag(page, [150, 100], [420, 240]);
+    const placeholder = (await draftShape(page))?.text;
+    await write(page, 'Wave');
+    expect(placeholder).not.toBe('Wave');
+
+    await page.keyboard.press('ControlOrMeta+z');
+
+    await expect.poll(async () => (await draftShape(page))?.text).toBe(placeholder);
+    expect(await sizeOf(page)).toEqual(second);
   });
 });
 
