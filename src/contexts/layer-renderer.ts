@@ -697,10 +697,21 @@ export type PaintPreparation = Readonly<{
 
 /**
  * 'restored': the previous pixels, geometry, ratio and paint mark are back. 'kept': putting back failed and the private copy is
- * still held, so it can be asked again. 'gone': nothing was written, because the target is no longer the owner's or the copy
- * was already given back.
+ * still held, so it can be asked again. Every other answer wrote nothing, and none of them is a restoration:
+ * 'given-back': the copy was already accepted, put back or retired; 'not-current': the owner says the target is no longer
+ * its own (the copy is retired); 'superseded-complete' | 'superseded-partial' | 'superseded-unknown': the target shows a
+ * different paint than this receipt's, a later one that drew every visible layer, a later one that left a layer out, or one
+ * whose state nobody can vouch for (a paint that failed and could not put its predecessor back, or a target the renderer has
+ * never painted). Whether a later paint was also ACCEPTED is the owner's to know, not the renderer's.
  */
-export type PaintRestore = 'restored' | 'kept' | 'gone';
+export type PaintRestore =
+  | 'restored'
+  | 'kept'
+  | 'given-back'
+  | 'not-current'
+  | 'superseded-complete'
+  | 'superseded-partial'
+  | 'superseded-unknown';
 
 /**
  * A paint the target shows but its owner has not yet accepted. It holds the ONE private copy the renderer made of the previous
@@ -741,9 +752,12 @@ const holdsTarget = (stillCurrent: (() => boolean) | undefined): boolean => !sti
  * order, is never overwritten by an older presentation. What a paint that failed and put the old pixels back, or a receipt that
  * put them back, leaves is the paint that was shown before it, so receipts unwind in order.
  */
-const paintShown = new WeakMap<HTMLCanvasElement, object>();
+const paintShown = new WeakMap<HTMLCanvasElement, ShownPaint>();
 
-function showPaint(canvas: HTMLCanvasElement, id: object | undefined): void {
+/** `complete`: every visible layer was drawn; null until the paint has reached the target, and for ever if it failed there. */
+type ShownPaint = { complete: boolean | null };
+
+function showPaint(canvas: HTMLCanvasElement, id: ShownPaint | undefined): void {
   if (id === undefined) paintShown.delete(canvas);
   else paintShown.set(canvas, id);
 }
@@ -756,8 +770,8 @@ function holdPaint(
   previousPaint: ReturnType<typeof paintedDocument>,
   stillCurrent: (() => boolean) | undefined,
   complete: boolean,
-  mine: object,
-  shownBefore: object | undefined
+  mine: ShownPaint,
+  shownBefore: ShownPaint | undefined
 ): PreparedPaint {
   let held: SnapshotSurface | null = snapshot;
   let given: boolean | null = null;
@@ -777,11 +791,21 @@ function holdPaint(
     },
     restore() {
       const surface = held;
-      if (!surface) return 'gone';
-      if (!holdsTarget(stillCurrent) || paintShown.get(canvas) !== mine) {
+      if (!surface) return 'given-back';
+      if (!holdsTarget(stillCurrent)) {
         held = null;
         retireRenderSurface(surface);
-        return 'gone';
+        return 'not-current';
+      }
+      const shown = paintShown.get(canvas);
+      if (shown !== mine) {
+        held = null;
+        retireRenderSurface(surface);
+        return shown?.complete == null
+          ? 'superseded-unknown'
+          : shown.complete
+            ? 'superseded-complete'
+            : 'superseded-partial';
       }
       if (!restoreVisibleCanvas(canvas, previousSize, previousBackingScale, surface)) return 'kept';
       restorePaintedDocument(canvas, previousPaint);
@@ -920,8 +944,8 @@ function prepareLayersPaintAttempt(
     // The canvas publication sequence is covered by the publish and restore expectations in
     // useHistory.test.tsx; changing it belongs with that owning contract.
     let needsRestore = false;
-    let shownBefore: object | undefined;
-    const mine = {};
+    let shownBefore: ShownPaint | undefined;
+    const mine: ShownPaint = { complete: null };
     let targetPhase: 'validate' | 'snapshot' = 'validate';
     try {
       // Validate the target before any work so a missing context fails without resizing it.
@@ -965,6 +989,7 @@ function prepareLayersPaintAttempt(
       if (telemetry) {
         telemetry.outcome = telemetry.skippedLayerCount > 0 ? 'published-with-skips' : 'published';
       }
+      mine.complete = skippedLayers === 0;
       // The private copy now belongs to the receipt; the staging surface is still given back below, on its own.
       const receipt = holdPaint(
         canvas,

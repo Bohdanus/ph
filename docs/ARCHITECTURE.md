@@ -317,7 +317,10 @@ returns a `PreparedPaint` instead of giving back the one private copy of the pre
 presentation. `accept()` gives the copy back; `restore()` puts the previous pixels, backing
 size, ratio and paint mark back from that same copy, so undoing a paint draws nothing and
 allocates nothing, a failed restore keeps the copy for another ask, and a receipt writes nothing once
-another paint has replaced its own. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
+another paint has replaced its own. Every answer other than `'restored'` and `'kept'` wrote nothing and
+says why (`'given-back'`, `'not-current'`, or `'superseded-complete'`/`-partial`/`-unknown` for what the
+target shows instead), so an owner can tell a later paint that drew every layer from a target nobody can
+vouch for; whether that later paint was also accepted is the owner's to know. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
 layer left out for a filter the browser cannot apply refuses it before the target is touched, and a best-effort
 paint's receipt says it is not `complete`. A copy that will not
 empty stays owed to the page as an exact receipt. The caller may state what the paint and its

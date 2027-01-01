@@ -156,7 +156,7 @@ describe('a prepared paint', () => {
     ]);
     expect([target.width, target.height]).toEqual([2, 2]);
     expect(isAll(target, RED)).toBe(true);
-    expect(receipt.restore(), 'an accepted paint cannot be put back').toBe('gone');
+    expect(receipt.restore(), 'an accepted paint cannot be put back').toBe('given-back');
     expect(isAll(target, RED)).toBe(true);
   });
 
@@ -222,7 +222,7 @@ describe('a prepared paint', () => {
     })!;
     current = false;
 
-    expect(receipt.restore()).toBe('gone');
+    expect(receipt.restore()).toBe('not-current');
 
     // The fresh target keeps what it has: the crop is still there, untouched by the old owner.
     expect([target.width, target.height]).toEqual([2, 2]);
@@ -395,7 +395,7 @@ describe('a receipt asked twice, or after another paint', () => {
     const target = targetOf(4, 3, BLUE);
     const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     expect(receipt.restore()).toBe('restored');
-    expect(receipt.restore()).toBe('gone');
+    expect(receipt.restore()).toBe('given-back');
     expect(isAll(target, BLUE)).toBe(true);
     expect([target.width, target.height]).toEqual([4, 3]);
   });
@@ -418,7 +418,7 @@ describe('a receipt asked twice, or after another paint', () => {
     const later = prepareLayersPaint(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)!;
     expect(isAll(target, GREEN)).toBe(true);
 
-    expect(first.restore(), 'the target shows a paint this receipt was not made with').toBe('gone');
+    expect(first.restore(), 'the target shows a later paint that drew every layer').toBe('superseded-complete');
     expect(isAll(target, GREEN)).toBe(true);
     expect(first.held).toBe(false);
 
@@ -460,7 +460,7 @@ describe('a receipt asked twice, or after another paint', () => {
     };
     // The publish fails and so does putting the first paint back: nobody knows what the target shows.
     expect(drawLayersToCanvas(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)).toBe(false);
-    expect(first.restore()).toBe('gone');
+    expect(first.restore()).toBe('superseded-unknown');
   });
 
   it('unwinds in order: the later receipt first, then the earlier one', () => {
@@ -474,6 +474,33 @@ describe('a receipt asked twice, or after another paint', () => {
     expect([target.width, target.height]).toEqual([4, 3]);
   });
 
+  it('says when the later paint left a layer out, and that a target the renderer never painted is unknown', () => {
+    const corrupt = layerOf(2, 2, GREEN, {
+      id: 'corrupt',
+      operations: [
+        { id: 'blur-1', args: { toolName: 'blur', radius: 'wide' }, enabled: true } as unknown as LayerOperation,
+      ],
+    });
+    const target = targetOf(4, 3, BLUE);
+    const first = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const later = prepareLayersPaint(target, [layerOf(2, 2, RED), corrupt], crop(), undefined, 1, false)!;
+    expect(later.complete).toBe(false);
+    expect(first.restore()).toBe('superseded-partial');
+    expect(later.restore()).toBe('restored');
+  });
+
+  it('answers not-current before superseded: a foreign mount is not a newer paint', () => {
+    const target = targetOf(4, 3, BLUE);
+    let current = true;
+    const first = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+      stillCurrent: () => current,
+    })!;
+    prepareLayersPaint(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)!;
+    current = false;
+    expect(first.restore()).toBe('not-current');
+    expect(isAll(target, GREEN)).toBe(true);
+  });
+
   it('treats a stillCurrent that throws when putting back as not current', () => {
     const target = targetOf(4, 3, BLUE);
     let throws = false;
@@ -484,7 +511,7 @@ describe('a receipt asked twice, or after another paint', () => {
       },
     })!;
     throws = true;
-    expect(receipt.restore()).toBe('gone');
+    expect(receipt.restore()).toBe('not-current');
     expect(isAll(target, RED)).toBe(true);
     expect(receipt.held).toBe(false);
   });
@@ -562,7 +589,7 @@ describe('a surface the paint could not empty', () => {
     expect([target.width, target.height]).toEqual([2, 2]);
     expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
     expect(openPhysicalScope().retirementStarted(copy)).toBe(true);
-    expect(receipt.restore(), 'an accepted paint is never rolled back').toBe('gone');
+    expect(receipt.restore(), 'an accepted paint is never rolled back').toBe('given-back');
     expect(isAll(target, RED)).toBe(true);
     fault.emptying = false;
     expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
