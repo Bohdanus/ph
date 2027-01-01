@@ -398,6 +398,14 @@ describe('who can reach the delegation', () => {
       .filter((path) => /(?<!take)\bpermit\(/.test(readFileSync(path, 'utf8')))
       .sort();
     expect(givers).toEqual([]);
+    // The authority's one giving function is exported for the writers, so it is named by those alone: a module that called it would be a
+    // second route to a permit, with no operation of its own behind it.
+    const callers = productionModules()
+      .filter((path) => /\bsubmitOwnWrite\b/.test(readFileSync(path, 'utf8')))
+      .sort();
+    expect(callers).toEqual(
+      [join('src', 'contexts', 'editor-authority.ts'), join('src', 'contexts', 'useLayer.ts')].sort()
+    );
   });
 
   it('spends a result receipt only in the Store, at the commit that publishes the file', () => {
