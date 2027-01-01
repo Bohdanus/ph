@@ -1045,7 +1045,11 @@ describe('the surfaces a paint is made on are read back before it is reported', 
       const before = paintedDocument(target);
       ignoreAxis(target, axis).next = 1;
 
-      expect(paintAt2(target), 'restored exactly: null, not a paint').toBeNull();
+      // The write had begun: the paint is a failed receipt, and the old presentation comes back only through it.
+      const failed = paintAt2(target);
+      expect(failed?.kind, 'a failed paint, not null').toBe('failed');
+      expect(failed!.held).toBe(true);
+      expect(failed!.restore()).toBe('restored');
 
       expect([target.width, target.height]).toEqual([4, 3]);
       expect(isAll(target, BLUE)).toBe(true);
@@ -1066,7 +1070,9 @@ describe('the surfaces a paint is made on are read back before it is reported', 
       realSet(name, value);
     }) as typeof target.setAttribute;
 
-    expect(paintAt2(target)).toBeNull();
+    const failed = paintAt2(target);
+    expect(failed?.kind, 'the write had begun: a failed paint').toBe('failed');
+    expect(failed!.restore()).toBe('restored');
 
     expect(isAll(target, BLUE)).toBe(true);
     expect(target.getAttribute('data-hidpi-ratio')).toBeNull();
@@ -1193,5 +1199,139 @@ describe('a surface the paint could not empty', () => {
     fault.emptying = false;
     expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
     expect([copy.width, copy.height]).toEqual([0, 0]);
+  });
+});
+
+describe('a paint that fails after it began to write is put back only by the one guarded way back', () => {
+  /** A target whose write that shows the paint fails once; the write that puts the old pixels back does not. */
+  function failingBlit(target: HTMLCanvasElement) {
+    const context = target.getContext('2d')!;
+    const blit = context.drawImage.bind(context);
+    const state = { failed: false };
+    context.drawImage = ((...args: Parameters<typeof blit>) => {
+      if (!state.failed) {
+        state.failed = true;
+        throw new Error('the write failed');
+      }
+      blit(...args);
+    }) as typeof context.drawImage;
+    return state;
+  }
+
+  it('hands out the failed paint with the copy held and the old pixels NOT yet back, and restore() puts BLUE, the geometry and the mark back', () => {
+    const target = targetOf(4, 3, BLUE);
+    markPaintedDocument(target, 'doc');
+    const before = paintedDocument(target);
+    const blit = failingBlit(target);
+
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true);
+
+    expect(blit.failed).toBe(true);
+    expect(failed.held, 'the only copy is held').toBe(true);
+    expect(paintedDocument(target), 'the old mark is forgotten until the old pixels are back').toBeNull();
+    expect([target.width, target.height], 'the target is where the failed write left it').toEqual([2, 2]);
+    const allocated = made.length;
+
+    expect(failed.restore()).toBe('restored');
+
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(paintedDocument(target)).toBe(before);
+    expect(made, 'nothing was allocated to put it back').toHaveLength(allocated);
+    expect(failed.held).toBe(false);
+    expect(made.every((surface) => surface.width === 0 && surface.height === 0)).toBe(true);
+  });
+
+  it('writes nothing over a target whose owner has gone, and retires the copy', () => {
+    const target = targetOf(4, 3, BLUE);
+    failingBlit(target);
+    let current = true;
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+      stillCurrent: () => current,
+    });
+    current = false;
+
+    expect(failed.restore()).toBe('not-current');
+
+    expect([target.width, target.height], 'the old rollback did not run').toEqual([2, 2]);
+    expect(failed.held).toBe(false);
+    expect(made.every((surface) => surface.width === 0 && surface.height === 0)).toBe(true);
+  });
+
+  it('never restores over a newer complete paint of the same canvas, and leaves its mark alone', () => {
+    const target = targetOf(4, 3, BLUE);
+    markPaintedDocument(target, 'doc');
+    const blit = failingBlit(target);
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true);
+    expect(blit.failed).toBe(true);
+    // A later paint of the same canvas, complete, is what the target shows now.
+    const later = prepare(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)!;
+    expect(later.complete).toBe(true);
+    markPaintedDocument(target, 'later-doc');
+    const mark = paintedDocument(target);
+
+    expect(failed.restore()).toBe('superseded-complete');
+
+    expect(isAll(target, GREEN), 'the later paint is untouched').toBe(true);
+    expect(paintedDocument(target)).toBe(mark);
+    expect(failed.held).toBe(false);
+    expect(later.accept()).toBe(true);
+  });
+
+  it('keeps the right to put back apart from the right to start: rollbackCurrent restores while stillCurrent has ended, and starts nothing', () => {
+    const target = targetOf(4, 3, BLUE);
+    failingBlit(target);
+    let forward = true;
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+      stillCurrent: () => forward,
+      rollbackCurrent: () => true,
+    });
+    forward = false;
+
+    expect(failed.restore(), 'the logical owner ended; the way back is still its own').toBe('restored');
+    expect(isAll(target, BLUE)).toBe(true);
+
+    made.length = 0;
+    const admit = vi.fn((_needed: PaintAdmission) => true);
+    expect(
+      prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+        stillCurrent: () => false,
+        rollbackCurrent: () => true,
+        admit,
+      }),
+      'and it permits no start'
+    ).toBeNull();
+    expect(admit).not.toHaveBeenCalled();
+    expect(made).toHaveLength(0);
+    expect(isAll(target, BLUE)).toBe(true);
+  });
+
+  it('defaults the way back to stillCurrent: without a rollback authority of its own, an ended owner cannot put back', () => {
+    const target = targetOf(4, 3, BLUE);
+    failingBlit(target);
+    let current = true;
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+      stillCurrent: () => current,
+    });
+    current = false;
+    expect(failed.restore()).toBe('not-current');
+  });
+
+  it('keeps the only copy and hands the failed paint out when the write fails, the old pixels cannot come back at once, and the logger throws', () => {
+    const target = targetOf(4, 3, BLUE);
+    failingBlit(target);
+    const width = ignoreAxis(target, 'width');
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('the logger is gone');
+    });
+
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true);
+    width.on = true;
+    expect(failed.restore()).toBe('kept');
+    width.on = false;
+
+    expect(failed.held).toBe(true);
+    expect(failed.restore()).toBe('restored');
+    expect(isAll(target, BLUE)).toBe(true);
   });
 });
