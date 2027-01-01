@@ -3112,7 +3112,7 @@ files; do not touch any other file. Do not commit.
 ## HARD RULES (read `<ABSOLUTE WORKTREE PATH>/AGENTS.md` first and follow it)
 
 - **NEVER open a browser window** — no `--headed`, `--ui`, `--debug`, `show-report`, `show-trace`,
-  `codegen`, or the headed opt-in variable. `npm run test:e2e` only, which is headless.
+  `codegen`, or the headed opt-in variable. `npm run test:e2e -- e2e/<your-spec>.spec.ts` only, which is headless.
 - You do NOT need to pick a port to avoid a collision: `npm run test:e2e` finds a free one per run
   and it is impossible to attach to another checkout's server. Pin one only to run two suites on
   this machine at once — `PLAYWRIGHT_PORT=<PORT> npx playwright test e2e/<file>.spec.ts` — and run

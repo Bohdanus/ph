@@ -17,8 +17,8 @@ publisher, and both use only focused tests locally.
 
 - Reuse an open PR of the same scope. A draft may be pushed early to keep work safe; do not push
   unfinished iterations only to churn CI.
-- Implementation is Done under [Completion](../AGENTS.md#completion). Do not wait or poll for the
-  pipeline: record the exact PR and take the next eligible task.
+- Implementation is Done under [Completion](../AGENTS.md#completion). Do not wait or poll for review
+  or the pipeline: record the exact PR and take the next eligible task.
 - Before publishing a PR, verify the run's head, base and tested merge tree, its job inventory and
   results, and the tree that will actually land. A red or incomplete required check is not safe.
 - A merge made on GitHub changes only the mirror and is not delivery. The publisher's candidate

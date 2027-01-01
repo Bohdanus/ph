@@ -234,8 +234,8 @@ definitions before prioritizing fixes.
 ### 1A. Test Runner Output Normalizer
 
 ```
-The coordinator runs `npm test -- --reporter=json` in the task worktree and supplies the complete
-report. Return a normalized summary JSON (not the reporter's raw schema). Mark these observed tool
+The coordinator runs `npm test -- <test files in scope> --reporter=json` in the task worktree and
+supplies the complete report. Return a normalized summary JSON (not the reporter's raw schema). Mark these observed tool
 results with `status: "observed"`; they are not root-cause diagnoses and do not belong in severity
 findings until the coordinator traces the cause:
 {
@@ -628,8 +628,8 @@ Constraints:
 ### 6.1 Automated Verification
 
 ```bash
-# After ALL fixes applied
-npm test -- --reporter=json > /tmp/test-final.json
+# After ALL fixes applied, the same files as the baseline; the full run belongs to hosted CI
+npm test -- <test files in scope> --reporter=json > /tmp/test-final.json
 npm run lint:check > /tmp/lint-final.txt
 npm run tsc > /tmp/tsc-final.txt
 npm run build > /tmp/build-final.txt
