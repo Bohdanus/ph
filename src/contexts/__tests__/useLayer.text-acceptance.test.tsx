@@ -22,10 +22,39 @@ import { CurrentToolProvider, useCurrentTool } from '../useCurrentTool.tsx';
 import { useLayers, type OwnedSubmit } from '../useLayer.ts';
 
 const created = vi.hoisted(() => ({ authorities: [] as unknown[] }));
+const building = vi.hoisted(() => ({
+  planning: null as null | (() => void),
+  item: null as null | (() => void),
+  permit: null as null | (() => void),
+}));
+vi.mock('../history-append.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../history-append.ts')>();
+  return {
+    ...actual,
+    planHistoryAppend: (...args: Parameters<typeof actual.planHistoryAppend>) => {
+      building.planning?.();
+      return actual.planHistoryAppend(...args);
+    },
+  };
+});
+vi.mock('../history-utils.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../history-utils.ts')>();
+  return {
+    ...actual,
+    createHistoryItem: (...args: Parameters<typeof actual.createHistoryItem>) => {
+      building.item?.();
+      return actual.createHistoryItem(...args);
+    },
+  };
+});
 vi.mock('../editor-authority.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../editor-authority.ts')>();
   return {
     ...actual,
+    submitOwnWrite: (...args: Parameters<typeof actual.submitOwnWrite>) => {
+      building.permit?.();
+      return actual.submitOwnWrite(...args);
+    },
     createEditorAuthority: (...args: Parameters<typeof actual.createEditorAuthority>) => {
       const authority = actual.createEditorAuthority(...args);
       created.authorities.push(authority);
@@ -191,6 +220,7 @@ function editingAnAcceptedLayer(test: Setup): { layer: Layer; draft: ReturnType<
 afterEach(() => {
   retired.canvases.length = 0;
   faults.beforeDispatch = faults.afterDispatch = faults.presentation = null;
+  building.planning = building.item = building.permit = null;
   resetOpenPhysicalScopeForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -329,6 +359,31 @@ describe('a new Text layer', () => {
     expect(test.live().history).toBe(afterSwitch.history);
     expect(afterSwitch.history).toBe(before.history);
     expect(afterSwitch.toolName).toBe('draw');
+    command.release();
+  });
+
+  it('is never flushed as the owned write of one layer: the command\u2019s flush owns no single layer, and the preview is left as it was', () => {
+    const test = setup();
+    const { layer } = editingAnAcceptedLayer(test);
+    const preview = { layer } as never;
+    test.result.current.store.previewLayers.current[layer.id] = preview;
+    const before = test.live();
+    const draft = test.result.current.tool.getToolArgs('text');
+    const command = takeOwn(test.authority);
+    const taken = vi.spyOn(test.authority, 'takePermit');
+    test.processor.mockClear();
+
+    let committed: unknown = 'not asked';
+    act(() => {
+      committed = test.result.current.layers.commitDirtyTool(false, layer.id, { owned: command });
+    });
+
+    expect(committed).toBeNull();
+    expect(test.processor, 'nothing was built').not.toHaveBeenCalled();
+    expect(test.result.current.store.previewLayers.current[layer.id], 'the preview is still there').toBe(preview);
+    expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
+    expect(test.live().history).toBe(before.history);
+    expect(taken).not.toHaveBeenCalled();
     command.release();
   });
 });
@@ -609,10 +664,12 @@ describe('a write that claims to be the command\u2019s own', () => {
  * consumes the draft once, so the next flush cannot write it a second time. A fault before the Store accepted it is the flush's error, the
  * draft stays, and the raster built for it is given back.
  */
+const failing = (message: string) => () => {
+  throw new Error(message);
+};
+
 describe('a Text flush that meets a fault', () => {
-  const fail = (message: string) => () => {
-    throw new Error(message);
-  };
+  const fail = failing;
   const afterAccept: Array<[string, (test: Setup) => void]> = [
     [
       'the dispatch throws after the Store accepted the layer',
@@ -712,6 +769,9 @@ describe('a Text flush that meets a fault', () => {
     expect(test.live().history.at(-1)?.actionName).toBe(REPLACE_LAYER_SOURCE_ACTION);
     expect(test.live().layers[layer.id]?.source).not.toBe(before.layers[layer.id]?.source);
     expect(test.result.current.tool.getToolArgs('text')?.rect, 'the draft was consumed').toBeNull();
+    expect(retired.canvases, 'the accepted replacement raster is the layer\u2019s and is kept').not.toContain(
+      test.build.rasters.at(-1)
+    );
 
     // The same layer is opened again with other text.
     test.publishDraft({
@@ -729,6 +789,28 @@ describe('a Text flush that meets a fault', () => {
     expect(retired.canvases, 'the replacement raster that was not accepted was given back').toContain(
       test.build.rasters.at(-1)
     );
+  });
+
+  it.each([
+    ['the history entry cannot be built', () => void (building.item = failing('entry failed'))],
+    ['the permit of the command cannot be given', () => void (building.permit = failing('permit failed'))],
+  ])('gives back the replacement raster and keeps the draft when %s before the dispatch', (_name, arm) => {
+    const test = setup();
+    const { layer } = editingAnAcceptedLayer(test);
+    const command = takeOwn(test.authority);
+    const before = test.live();
+    const draft = test.result.current.tool.getToolArgs('text');
+    building.planning = failing('planning failed');
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    arm();
+
+    expect(() => flush(test, command)).toThrow(/failed/);
+
+    expect(test.live().history, 'nothing was written').toBe(before.history);
+    expect(test.live().layers[layer.id]).toBe(before.layers[layer.id]);
+    expect(test.result.current.tool.getToolArgs('text')).toBe(draft);
+    expect(retired.canvases, 'the replacement raster was given back').toContain(test.build.rasters.at(-1));
+    command.release();
   });
 
   it('spends a replaced source once when only the overlay cleanup fails after the Store accepted it', () => {
