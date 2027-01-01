@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ImageSaveResponse } from '../../contexts/useFile.tsx';
 import { PRIMARY_BUTTON, DIALOG_SECONDARY_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
 import { DEFAULT_JPEG_QUALITY, IMAGE_FORMATS, PSD_FORMAT } from '../../constants/imageFormats.ts';
@@ -16,8 +16,17 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
   const [jpegQuality, setJpegQuality] = useState(DEFAULT_JPEG_QUALITY);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Answers a second press or a dismissal that arrives before `saving` has been drawn, and Escape, which no disabled
+  // control can stop.
+  const submittingRef = useRef(false);
+
+  const requestClose = () => {
+    if (!submittingRef.current) onClose();
+  };
 
   const handleSave = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSaving(true);
     setSaveError(null);
     try {
@@ -32,6 +41,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
       const detail = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
       setSaveError(detail ? `Unable to save the file: ${detail}` : 'Unable to save the file. Please try again.');
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -39,7 +49,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
   // Focus ownership — mount focus, the three containment arms, the Tab wrap and the
   // restore on unmount — lives in one shared hook; see its module comment for why the
   // dialog has to own its keyboard at all.
-  const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: onClose });
+  const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: requestClose });
 
   return (
     <div
@@ -53,7 +63,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
     >
       <div
         className="fixed inset-0 bg-black bg-opacity-25 transition-opacity"
-        onClick={saving ? undefined : onClose}
+        onClick={requestClose}
         data-testid="save-dialog-backdrop"
       />
       <div className="relative mx-auto my-6 w-full max-w-lg px-4">
@@ -64,7 +74,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
             </h2>
             <button
               className="ml-auto border-0 bg-transparent p-1 text-3xl font-semibold leading-none text-black opacity-50 outline-none hover:opacity-100 focus:outline-none dark:text-white"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={saving}
               data-testid="save-dialog-close-button"
             >
@@ -161,7 +171,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
             <button
               className={DIALOG_SECONDARY_BUTTON}
               type="button"
-              onClick={onClose}
+              onClick={requestClose}
               disabled={saving}
               data-testid="save-dialog-cancel-button"
             >

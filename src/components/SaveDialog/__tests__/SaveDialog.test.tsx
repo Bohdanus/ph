@@ -923,3 +923,85 @@ describe('SaveDialog focus ownership', () => {
     expect(dialog).toHaveAccessibleName('Save File As...');
   });
 });
+
+describe('SaveDialog while a save is in flight', () => {
+  const heldSave = () => {
+    let settle!: (value: ImageSaveResponse | null) => void;
+    const onSave = vi.fn(
+      () =>
+        new Promise<ImageSaveResponse | null>((resolve) => {
+          settle = resolve;
+        })
+    );
+    return { onSave, settle: (value: ImageSaveResponse | null) => settle(value) };
+  };
+
+  it('keeps the dialog through Escape from inside it and from the page until the save settles', async () => {
+    const onClose = vi.fn();
+    const { onSave, settle } = heldSave();
+    render(<SaveDialog proposedName="design" onSave={onSave} onClose={onClose} />);
+    const documentListener = vi.fn();
+    fireEvent.click(saveButton());
+
+    document.addEventListener('keydown', documentListener);
+    try {
+      fireEvent.keyDown(filenameInput(), { key: 'Escape' });
+      fireEvent.keyDown(formatSelect(), { key: 'Escape' });
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+    } finally {
+      document.removeEventListener('keydown', documentListener);
+    }
+
+    expect(onClose).not.toHaveBeenCalled();
+    expect(documentListener).not.toHaveBeenCalled();
+    await act(async () => settle(null));
+    expect(screen.getByTestId('save-dialog-error')).toBeInTheDocument();
+    expect(filenameInput().value).toBe('design');
+    expect(onClose).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(filenameInput(), { key: 'Escape' });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts one save when the submit control is pressed again before the dialog has redrawn', async () => {
+    const onClose = vi.fn();
+    const onSave = vi.fn((): Promise<ImageSaveResponse | null> => {
+      if (onSave.mock.calls.length === 1) {
+        fireEvent.click(saveButton());
+        fireEvent.click(screen.getByTestId('save-dialog-close-button'));
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+        fireEvent.click(screen.getByTestId('save-dialog-backdrop'));
+      }
+      return Promise.resolve({ fileName: 'design.png', format: 'image/png' });
+    });
+    render(<SaveDialog proposedName="design" onSave={onSave} onClose={onClose} />);
+
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('closes and saves again after a save that threw at once', async () => {
+    const onClose = vi.fn();
+    const onSave = vi.fn((): Promise<ImageSaveResponse | null> => {
+      throw new Error('no encoder');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<SaveDialog proposedName="design" onSave={onSave} onClose={onClose} />);
+
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+    fireEvent.keyDown(filenameInput(), { key: 'Escape' });
+
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+  });
+});
