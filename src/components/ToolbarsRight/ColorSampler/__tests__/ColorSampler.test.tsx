@@ -8,6 +8,7 @@ import {
   resetColorSamplersForTest,
   useColorSamplers,
 } from '../../../../tools/color-sampler-store.ts';
+import { StoreProvider } from '../../../../contexts/StoreContext.tsx';
 import ColorSampler from '../ColorSampler.tsx';
 
 const toolArgs = vi.hoisted(() => ({ sampleSize: 1, toolName: 'color-sampler' as string }));
@@ -47,14 +48,15 @@ const Probe = () => {
   );
 };
 
-const renderBar = () => render(<ColorSampler />);
+const renderBar = () => render(<ColorSampler />, { wrapper: StoreProvider });
 
 const renderBarOverProbe = () =>
   render(
     <>
       <ColorSampler />
       <Probe />
-    </>
+    </>,
+    { wrapper: StoreProvider }
   );
 
 /** Places a sampler the way the canvas gesture does: outside the component, inside `act`. */
