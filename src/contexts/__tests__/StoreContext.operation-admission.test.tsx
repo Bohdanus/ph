@@ -11,11 +11,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { installPixelCanvasElement, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
-import type { EditorAuthority } from '../editor-authority.ts';
+import { isAdmittedOperation, type EditorAuthority } from '../editor-authority.ts';
 import { deriveSetDocumentFrameEntry } from '../history-adapter.ts';
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
-import { pageView, resetOpenPhysicalScopeForTests, openPhysicalScope } from '../open-physical-scope.ts';
+import {
+  beginHeavyResource,
+  pageView,
+  resetOpenPhysicalScopeForTests,
+  openPhysicalScope,
+} from '../open-physical-scope.ts';
 import {
   FOREGROUND_ACTION_POLICY,
   OPERATION_ACTION_POLICY,
@@ -217,6 +222,34 @@ describe('the writes that are not the command’s own, while it holds the page',
     expect(editor.live().fileName).toBe('renamed.png');
   });
 
+  it('keeps refusing the writes that are not its own while a cancelled command still drains a child, and admits them after', () => {
+    const editor = mountEditor('admission-draining');
+    const operation = held(editor);
+    const child = beginHeavyResource(operation.owner);
+    expect(child).not.toBeNull();
+    child?.start();
+    operation.release();
+    expect(operation.permit({ type: 'SET_FILE_NAME', payload: 'late.png' }), 'the old command issues nothing').toBe(
+      false
+    );
+    expect(pageView().operationHeld()).toBe(true);
+
+    for (const { name, action, changed } of writes(editor)) {
+      const before = changed();
+      const stateBefore = editor.live();
+      editor.dispatch(action);
+      expect(changed(), `${name} did not land while the child drains`).toEqual(before);
+      expect(editor.live(), `${name} left the state object as it was`).toBe(stateBefore);
+    }
+    editor.dispatch({ type: 'SET_COLOR', payload: '#654321' });
+    expect(editor.live().color, 'a colour belongs to no document').toBe('#654321');
+
+    child?.finish();
+    expect(pageView().operationHeld()).toBe(false);
+    editor.dispatch({ type: 'SET_FILE_NAME', payload: 'after-drain.png' });
+    expect(editor.live().fileName).toBe('after-drain.png');
+  });
+
   it('refuses the writes of another Store of the same page: the page is one', () => {
     const first = mountEditor('admission-first');
     const second = mountEditor('admission-second');
@@ -397,6 +430,65 @@ describe('the one write that the command permits for itself', () => {
     editor.dispatch(own);
     expect(editor.live().fileName).toBe('b-remount.png');
     b.release();
+  });
+});
+
+describe('the operation, asked whether it is the current, ready one (PEMSG-11349)', () => {
+  it('admits while it holds the page and was judged ready, and only then: not after it ended, not under its successor, not after an unmount', () => {
+    const editor = mountEditor('admits-lifetime');
+    const a = held(editor);
+    expect(a.ready()).toBe(true);
+    expect(a.admits()).toBe(true);
+    expect(isAdmittedOperation(a)).toBe(true);
+
+    a.release();
+    expect(a.admits(), 'ended').toBe(false);
+    expect(isAdmittedOperation(a)).toBe(false);
+
+    const b = held(editor);
+    expect(b.admits()).toBe(true);
+    expect(a.admits(), 'its successor holds the page').toBe(false);
+    editor.authority.unmount();
+    expect(b.admits(), 'the unmount ended it').toBe(false);
+    editor.authority.mount();
+    const c = held(editor);
+    expect(c.admits()).toBe(true);
+    expect(b.admits(), 'a command of the earlier lifetime').toBe(false);
+    c.release();
+  });
+
+  it('is not admitted while it waits for an earlier holder, nor while the promotion is being judged', async () => {
+    const editor = mountEditor('admits-waiting');
+    const earlier = openPhysicalScope().holdHeavy('background presentation', { optional: true });
+    const operation = held(editor);
+    expect(operation.pending()).toBe(true);
+    expect(operation.admits(), 'waiting').toBe(false);
+    expect(isAdmittedOperation(operation)).toBe(false);
+
+    earlier?.();
+    expect(operation.pending(), 'promoted').toBe(false);
+    expect(operation.admits(), 'promoted and not yet judged').toBe(false);
+    await act(async () => {
+      for (let turn = 0; turn < 8; turn++) await Promise.resolve();
+    });
+    expect(operation.admits()).toBe(true);
+    operation.release();
+  });
+
+  it('is told apart from a look-alike: a copy, an object with the same methods and a callback are no operation', () => {
+    const editor = mountEditor('admits-lookalike');
+    const operation = held(editor);
+    expect(operation.admits()).toBe(true);
+
+    expect(isAdmittedOperation({ ...operation }), 'a copy of it').toBe(false);
+    expect(isAdmittedOperation({ admits: () => true, permit: () => true }), 'the same methods').toBe(false);
+    expect(
+      isAdmittedOperation(() => true),
+      'a callback'
+    ).toBe(false);
+    expect(isAdmittedOperation(null)).toBe(false);
+    expect(isAdmittedOperation(undefined)).toBe(false);
+    operation.release();
   });
 });
 

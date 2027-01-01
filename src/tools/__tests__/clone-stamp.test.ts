@@ -4,7 +4,14 @@ import { cloneStamp, CLONE_STAMP_SPACING_PERCENT, type CloneStampToolArgs } from
 import { toolProcessors } from '../toolProcessors.ts';
 import { BRUSH_HARDNESS_MAX, BRUSH_HARDNESS_MIN, BRUSH_SIZE_MAX, BRUSH_SIZE_MIN } from '../../util/brush-engine.ts';
 import { createPixelCanvasContext } from '../../test/setup.ts';
+import * as selectionModule from '../../util/selection.ts';
+import { encodeRasterSelectionMask } from '../../util/selection-mask.ts';
 import type { Rgba } from '../../util/pixels.ts';
+
+vi.mock('../../util/selection.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/selection.ts')>();
+  return { ...actual, createSelectionAlphaMask: vi.fn(actual.createSelectionAlphaMask) };
+});
 
 const DOCUMENT = { width: 9, height: 5 };
 
@@ -394,5 +401,36 @@ describe('cloneStamp empty points', () => {
     const [canvas] = cloneStamp({ size: DOCUMENT, bitmap: sourceBitmap(data) })(args({ points: [] }));
     expect(canvas.width).toBe(DOCUMENT.width);
     expect(canvas.height).toBe(DOCUMENT.height);
+  });
+});
+
+describe('cloneStamp with a packed selection (PEWORK-2078)', () => {
+  const bits = new Uint8Array(DOCUMENT.width * DOCUMENT.height);
+  bits[2 * DOCUMENT.width + 5] = 1;
+  const rasterMask = {
+    ...encodeRasterSelectionMask(bits, DOCUMENT.width, DOCUMENT.height, { x: 0, y: 0, ...DOCUMENT })!,
+    x: 0,
+    y: 0,
+  };
+  const selection = { points: [], rasterMask, featherRadius: 0, antiAlias: false };
+
+  it.each([
+    ['without Flow', undefined],
+    ['with Flow', 100],
+  ])('%s, writes only the selected pixel and builds no whole-raster mask', (_name, flow) => {
+    const stroke = args({ hardness: 100, points: [{ x: 5, y: 2 }], flow });
+    const free = run(makeFixture(), stroke);
+    vi.mocked(selectionModule.createSelectionAlphaMask).mockClear();
+    const limited = run(makeFixture(), { ...stroke, selection });
+
+    expect(selectionModule.createSelectionAlphaMask).not.toHaveBeenCalled();
+    const source = makeFixture();
+    for (let index = 0; index < bits.length; index++)
+      expect(Array.from(limited.buffer.subarray(index * 4, index * 4 + 4)), `pixel ${index}`).toEqual(
+        Array.from((bits[index] ? free.buffer : source).subarray(index * 4, index * 4 + 4))
+      );
+    // The dab changed the selected pixel and others, so the case is not satisfied by painting nothing.
+    expect(at(free, 5, 2)).not.toEqual(at({ buffer: source } as RecordingOffscreenCanvas, 5, 2));
+    expect(Array.from(free.buffer)).not.toEqual(Array.from(limited.buffer));
   });
 });

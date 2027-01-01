@@ -16,6 +16,8 @@ export const BAR_FINE_POINTER_QUERY = '(pointer: fine) and (hover: hover)';
 const MORE_BUTTON_RESERVE = 72;
 
 const PINNED_BUTTON = /^(Commit|Cancel|Apply|Done|Copy|Paste|Deselect|Clear)$/i;
+/** Marked pinned, or a live readout such as a notice saying why a tool is unavailable. */
+const PINNED_MARK = '[data-bar-pin],[role="status"],[aria-live]';
 
 const rowOf = (wrapper: HTMLElement): HTMLElement | null => {
   let element: Element | null = wrapper.firstElementChild;
@@ -71,8 +73,8 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     // (Commit, Cancel, Copy, Paste...), live readouts, and anything a panel marks `data-bar-pin`. A bar that
     // cannot show them is a bar a user cannot finish a task in, and every flow test drives them.
     const isPinned = (child: HTMLElement) =>
-      child.hasAttribute('data-bar-pin') ||
-      !!child.querySelector('[data-bar-pin],[role="status"],[aria-live]') ||
+      child.matches(PINNED_MARK) ||
+      !!child.querySelector(PINNED_MARK) ||
       Array.from(child.matches('button') ? [child] : child.querySelectorAll('button')).some((button) =>
         PINNED_BUTTON.test(button.textContent?.trim() ?? '')
       );
