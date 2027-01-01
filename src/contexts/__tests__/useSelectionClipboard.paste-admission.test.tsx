@@ -685,3 +685,69 @@ describe('a paste that cannot be published (PEWORK-1923)', () => {
     expect(answered).toBe(true);
   });
 });
+
+describe.each([true, false])('retirement debt that arrives during a system Paste (qualified=%s)', (gated) => {
+  it.each(['clipboard read', 'element decode', 'bitmap decode'])(
+    'says memory is owed when it arrives during the %s, and pastes once it settles',
+    async (stage) => {
+      const harness = setup();
+      const clipboard = systemClipboard(
+        gated ? undefined : { 'image/png': new Blob(['unmeasured'], { type: 'image/png' }) }
+      );
+      const ledger = gated ? installLedger(PEAK) : null;
+      decodesTo(2, 2, CLIP);
+      const before = snapshot(harness);
+      let resume: (() => void) | undefined;
+      const held = () =>
+        new Promise<void>((resolve) => {
+          resume = resolve;
+        });
+      if (stage === 'clipboard read') {
+        const read = clipboard.read.getMockImplementation()!;
+        clipboard.read.mockImplementationOnce(async () => {
+          await held();
+          return read();
+        });
+      } else if (stage === 'element decode') {
+        const element = { width: 2, height: 2, naturalWidth: 2, naturalHeight: 2, pixels: new Uint8ClampedArray(CLIP) };
+        vi.mocked(loadDocumentFile).mockImplementationOnce(async () => {
+          await held();
+          return { fileName: 'clipboard-image', image: element } as never;
+        });
+      } else {
+        decode.mockImplementationOnce(async (source) => {
+          await held();
+          return copyPixels(source);
+        });
+      }
+      let request!: Promise<boolean>;
+      await act(async () => {
+        request = harness.result.current.clipboard.pasteSystemClipboardImage();
+        await vi.waitFor(() => expect(resume).toBeDefined());
+      });
+
+      let releasable = false;
+      expect(openPhysicalScope().retire({}, () => releasable)).toBe(false);
+      try {
+        await act(async () => {
+          resume!();
+          expect(await request).toBe(false);
+        });
+        expect(decode).toHaveBeenCalledTimes(stage === 'bitmap decode' ? 1 : 0);
+        for (const bitmap of bitmaps) expect(bitmap.close).toHaveBeenCalledTimes(1);
+        expect(snapshot(harness)).toEqual(before);
+        if (ledger) expect(used(ledger)).toEqual({ live: 0, pending: 0 });
+        expect(harness.result.current.status?.refusal?.code).toBe('over-memory-budget');
+        expect(harness.result.current.status?.refusal?.message).toMatch(/unreleased memory holds the editor/);
+      } finally {
+        releasable = true;
+        expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
+      }
+
+      expect(await pasteSystem(harness)).toBe(true);
+      expect(decode).toHaveBeenCalledTimes(stage === 'bitmap decode' ? 2 : 1);
+      expect(pasted(harness).pixels).toEqual(CLIP);
+      expect(harness.result.current.status?.refusal ?? null).toBeNull();
+    }
+  );
+});

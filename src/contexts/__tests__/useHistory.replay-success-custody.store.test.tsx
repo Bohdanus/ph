@@ -5,13 +5,11 @@
  *
  * Real store, History and processors over the software canvas of the pixel harness. The canvases counted are those made
  * while `replayHistory` was running; what the asset registry materialises for itself is its own cache. Each
- * schedule has an ordinary test of the accepted state and an `it.fails` for the custody that does not hold yet. Both
- * run the same scenario, so a scenario that stops working fails the ordinary one and cannot hide behind the pin. When a
- * pin starts passing, make it `it`.
+ * schedule has one test of the accepted state and one of the custody, both over the same scenario.
  *
- * No pinned scenario wraps a processor. Whether an output belongs to the step is told today by the processor's
- * identity (the built-in Eraser), and a wrapped one reads as borrowed, so faults and comparison runs are watched at
- * allocation. The last test is the other side of that rule: a canvas a wrapped processor keeps is not to be released.
+ * No scenario wraps a processor. Whether an output belongs to the step is told by the processor's identity (a built-in
+ * one), and a wrapped one reads as borrowed, so faults and comparison runs are watched at allocation. The last test is
+ * the other side of that rule: a canvas a wrapped processor keeps is not to be released.
  */
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -303,11 +301,32 @@ describe.each(schedules)('PEWORK-1911 custody: %s', (name, scenario) => {
     outcome.accepted();
   });
 
-  it.fails('gives back every canvas that the document does not keep', async () => {
+  it('gives back every canvas that the document does not keep', async () => {
     const outcome = await scenario(`custody-left-${name}`);
 
     expect(outcome.leftBehind).toBe(0);
   });
+});
+
+it('PEWORK-1911: a preview staged while the replay was painting keeps its canvas through the rollback', async () => {
+  const hook = mount('custody-preview');
+  await invert(hook);
+  await invert(hook);
+  await undo(hook);
+  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  let preview: { bitmap: { width: number } } | undefined;
+  drawLayersToCanvas.mockImplementationOnce(() => {
+    const { previewLayers, getCurrentState } = hook.result.current.store;
+    // What a tool stages over a layer: no temporary raster, so the preview draws from the replayed bitmap.
+    const layer = { ...getCurrentState().layers.raster!, tmpCanvas: null };
+    previewLayers.current.raster = { layer };
+    preview = layer as unknown as { bitmap: { width: number } };
+    return false;
+  });
+  await redo(hook);
+
+  expect(preview).toBeDefined();
+  expect(preview!.bitmap.width).toBeGreaterThan(0);
 });
 
 it('PEWORK-1911 control: a replay of one step leaves no canvas behind', async () => {

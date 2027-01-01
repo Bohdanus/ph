@@ -879,7 +879,7 @@ describe('system PNG: the header is measured and the ledger answers before the d
       }
       expect(bitmaps[0]!.close).toHaveBeenCalledOnce();
       expect(used(ledger)).toEqual({ live: rgba8(2, 2), unmaterialized: 0, headroom: 0 });
-      expect(harness.result.current.status?.refusal.message).toMatch(/could not be released/);
+      expect(harness.result.current.status?.refusal.message).toMatch(/unreleased memory holds the editor/);
       const decodes = vi.mocked(loadDocumentFile).mock.calls.length;
 
       // The next paste retries that exact bitmap, is refused while it still throws, and decodes nothing.
