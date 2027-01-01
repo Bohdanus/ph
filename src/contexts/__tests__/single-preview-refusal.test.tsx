@@ -10,6 +10,7 @@ import type { Layer } from '../layer-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { resetDocumentGestures } from '../../hooks/document-gesture.ts';
+import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
 const loadDocumentFile = vi.hoisted(() => vi.fn());
 const duringPlanning = vi.hoisted(() => ({ current: null as (() => void) | null }));
 vi.mock('../history-append.ts', async (importOriginal) => {
@@ -19,6 +20,28 @@ vi.mock('../history-append.ts', async (importOriginal) => {
     planHistoryAppend: (...args: Parameters<typeof actual.planHistoryAppend>) => {
       duringPlanning.current?.();
       return actual.planHistoryAppend(...args);
+    },
+  };
+});
+// The Store takes the write and something after it throws: an observer, or the retirement of a replaced raster.
+const lateFailure = vi.hoisted(() => ({ armed: false }));
+vi.mock('../StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../StoreContext.tsx')>();
+  const { useCallback } = await import('react');
+  return {
+    ...actual,
+    useStore: () => {
+      const [state, dispatch] = actual.useStore();
+      const failing = useCallback(
+        (action: Parameters<typeof dispatch>[0]) => {
+          dispatch(action);
+          if (!lateFailure.armed) return;
+          lateFailure.armed = false;
+          throw new Error('controlled failure after the write');
+        },
+        [dispatch]
+      );
+      return [state, failing] as const;
     },
   };
 });
@@ -152,6 +175,80 @@ describe('one pending preview while Open owns the page', () => {
   });
 
   // The pending decode is controlled. Whether a supported user path reaches the direct flush is not established.
+  function holdOpen(result: ReturnType<typeof setup>['result']) {
+    let rejectDecode!: (error: Error) => void;
+    loadDocumentFile.mockImplementationOnce(
+      () =>
+        new Promise((_resolve, reject) => {
+          rejectDecode = reject;
+        })
+    );
+    let reservation: ReturnType<typeof result.current.files.reserveOpen> = null;
+    let opening: Promise<unknown> | undefined;
+    act(() => {
+      reservation = result.current.files.reserveOpen();
+      if (!reservation) throw new Error('Open did not acquire its reservation');
+      opening = result.current.files.decodeForOpen(new File(['x'], 'held.png'), () => true, reservation);
+    });
+    expect(openPhysicalScope().observe().decoding.length).toBe(1);
+    return () =>
+      act(async () => {
+        rejectDecode(new Error('controlled decode failure'));
+        await opening?.catch(() => undefined);
+        reservation?.release();
+      });
+  }
+
+  it('publishes an accepted explicit stroke once and promotes it once', async () => {
+    const { result } = setup();
+    const before = result.current.store.getCurrentState();
+    const materialize = vi.spyOn(globalThis, 'createImageBitmap');
+    let committed = false;
+    await act(async () => {
+      committed = await result.current.layers.updateLayerByTool({ id: 'a', toolArgs: brush });
+    });
+    expect(committed).toBe(true);
+    expect(result.current.store.previewLayers.current.a).toBeUndefined();
+    expect(result.current.store.getCurrentState().history).toHaveLength(before.history.length + 1);
+    expect(materialize).toHaveBeenCalledTimes(1);
+  });
+
+  it('rolls back its own stroke and promotes nothing when the Store refuses an explicit commit', async () => {
+    const { result } = setup();
+    const before = result.current.store.getCurrentState();
+    const release = holdOpen(result);
+    const materialize = vi.spyOn(globalThis, 'createImageBitmap');
+    let committed = true;
+    await act(async () => {
+      committed = await result.current.layers.updateLayerByTool({ id: 'a', toolArgs: brush });
+    });
+    await release();
+    const after = result.current.store.getCurrentState();
+    expect(committed).toBe(false);
+    expect(after.history).toHaveLength(before.history.length);
+    expect(after.layers.a).toBe(before.layers.a);
+    // The explicit stroke's rollback: its own preview is cancelled, not left to be flushed later.
+    expect(result.current.store.previewLayers.current.a).toBeUndefined();
+    expect(materialize).not.toHaveBeenCalled();
+  });
+
+  it('adds no layer over a flush the Store refuses, and keeps the draft', async () => {
+    const { result } = setup();
+    const before = result.current.store.getCurrentState();
+    const preview = result.current.store.previewLayers.current.a;
+    const release = holdOpen(result);
+    const materialize = vi.spyOn(globalThis, 'createImageBitmap');
+    act(() => {
+      result.current.layers.createBlankLayer({ color: '#ffffff', opacity: 1, pos: { x: 0, y: 0, ...size } });
+    });
+    await release();
+    const after = result.current.store.getCurrentState();
+    expect(Object.keys(after.layers)).toEqual(Object.keys(before.layers));
+    expect(after.history).toHaveLength(before.history.length);
+    expect(result.current.store.previewLayers.current.a).toBe(preview);
+    expect(materialize).not.toHaveBeenCalled();
+  });
+
   async function heldFlush() {
     const { result } = setup();
     const before = result.current.store.getCurrentState();
@@ -261,5 +358,72 @@ describe('one pending preview while Open owns the page', () => {
     await act(async () => {
       await Promise.resolve();
     });
+  });
+
+  it.each(['flush', 'explicit stroke'])('reports an accepted %s that then throws as committed, once', async (route) => {
+    const { result } = setup();
+    const before = result.current.store.getCurrentState();
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const materialize = vi.spyOn(globalThis, 'createImageBitmap');
+    let committed = false;
+    await act(async () => {
+      lateFailure.armed = true;
+      committed =
+        route === 'flush'
+          ? result.current.layers.commitDirtyTool() !== null
+          : await result.current.layers.updateLayerByTool({ id: 'a', toolArgs: brush });
+    });
+    expect(lateFailure.armed).toBe(false);
+    expect(committed).toBe(true);
+    expect(result.current.store.getCurrentState().history).toHaveLength(before.history.length + 1);
+    expect(result.current.store.previewLayers.current.a).toBeUndefined();
+    expect(materialize).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveBeenCalledWith('A tool commit failed after the Store accepted the write', expect.any(Error));
+  });
+
+  it('writes no History row for a stroke its flush leaves out', async () => {
+    const { result } = setup();
+    // The staged draft keeps the layer it was drawn on; the layer has since moved.
+    const moved = { ...layer, pos: { ...layer.pos, x: 5 } };
+    act(() => result.current.dispatch({ type: 'BATCH_UPDATES', payload: { layers: { a: moved } } }));
+    const before = result.current.store.getCurrentState();
+    let committed = true;
+    await act(async () => {
+      committed = await result.current.layers.updateLayerByTool({ id: 'a', toolArgs: brush });
+    });
+    expect(committed).toBe(false);
+    expect(result.current.store.getCurrentState().history).toHaveLength(before.history.length);
+    expect(result.current.store.getCurrentState().layers.a).toBe(before.layers.a);
+  });
+
+  it('keeps a Filter Gallery draft when New Layer is refused, and ends it when the layer is added', async () => {
+    const { result } = setup();
+    const before = result.current.store.getCurrentState();
+    // The staged preview stands for the Gallery's draft: a flush leaves it out, and only its owner may remove it.
+    const draft = result.current.store.previewLayers.current.a!;
+    const discard = vi.fn(() => {
+      delete result.current.store.previewLayers.current.a;
+    });
+    const unregister = registerFilterGalleryDraftOwner({ preview: () => draft, discard });
+    const addLayer = () =>
+      act(() => {
+        result.current.layers.createBlankLayer({ color: '#ffffff', opacity: 1, pos: { x: 0, y: 0, ...size } });
+      });
+    try {
+      const release = holdOpen(result);
+      addLayer();
+      await release();
+      expect(discard).not.toHaveBeenCalled();
+      expect(result.current.store.previewLayers.current.a).toBe(draft);
+      expect(result.current.store.getCurrentState().history).toHaveLength(before.history.length);
+      addLayer();
+      expect(discard).toHaveBeenCalledExactlyOnceWith(true);
+      const after = result.current.store.getCurrentState();
+      expect(Object.keys(after.layers)).toHaveLength(Object.keys(before.layers).length + 1);
+      expect(after.history).toHaveLength(before.history.length + 1);
+      expect(after.layers.a).toBe(before.layers.a);
+    } finally {
+      unregister();
+    }
   });
 });

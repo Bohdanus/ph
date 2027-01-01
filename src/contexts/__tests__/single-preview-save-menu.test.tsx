@@ -117,8 +117,8 @@ describe('File > Save with a staged preview', () => {
     expect(probe.store.getCurrentState().history).toHaveLength(before.history.length + 1);
   });
 
-  // Characterization of current main with controlled preview and decode. The user accepted Discard.
-  it('records Save behavior after Discard while the new image is decoding', async () => {
+  // Controlled preview and decode. The user accepted Discard.
+  it('keeps the preview and opens no Save while the new image is decoding, then saves it once', async () => {
     const { id, preview } = await mountEditor();
     let rejectDecode!: (error: Error) => void;
     loadDocumentFile.mockImplementationOnce(
@@ -148,8 +148,8 @@ describe('File > Save with a staged preview', () => {
       expect(afterSave.historyIndex).toBe(beforeCursor);
       expect(afterSave.hasUnsavedChanges).toBe(beforeDirty);
       expect(afterSave.layers[id]).toBe(beforeSave.layers[id]);
-      expect(probe.store.previewLayers.current[id]).toBeUndefined();
-      expect(screen.getByTestId('save-dialog')).toBeTruthy();
+      expect(probe.store.previewLayers.current[id]).toBe(preview);
+      expect(screen.queryByTestId('save-dialog')).toBeNull();
     } finally {
       if (rejectDecode) {
         await act(async () => {
@@ -159,5 +159,16 @@ describe('File > Save with a staged preview', () => {
         await flush();
       }
     }
+    // The Open failed, so the same staged preview is still there to be saved, without staging it again.
+    expect(probe.store.previewLayers.current[id]).toBe(preview);
+    const before = probe.store.getCurrentState();
+    if (!screen.queryByTestId('header-file-save-button')) {
+      fireEvent.click(screen.getByTestId('header-file-menu-button'));
+    }
+    fireEvent.click(screen.getByTestId('header-file-save-button'));
+    await flush();
+    expect(screen.getByTestId('save-dialog')).toBeTruthy();
+    expect(probe.store.previewLayers.current[id]).toBeUndefined();
+    expect(probe.store.getCurrentState().history).toHaveLength(before.history.length + 1);
   });
 });

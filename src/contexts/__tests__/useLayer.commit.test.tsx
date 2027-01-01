@@ -652,7 +652,8 @@ describe('useLayers commitDirtyTool history boundary', () => {
     // A deferred commit returns the merged record for the caller's own dispatch.
     expect(Object.keys(returned ?? {})).toEqual(['edited']);
     expect(result.current.store.history).toEqual([]);
-    expect(result.current.store.previewLayers.current).toEqual({});
+    // Nothing has accepted the record yet, so the draft stays until the caller's write is (PEWORK-2176).
+    expect(Object.keys(result.current.store.previewLayers.current)).toEqual(['edited']);
     processor.mockRestore();
   });
 });
