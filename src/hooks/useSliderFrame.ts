@@ -15,25 +15,35 @@ export function useSliderFrame<T>(apply: (value: T) => void) {
   const rafIdRef = useRef<number | null>(null);
   const waitingRef = useRef<{ value: T; target: string } | null>(null);
 
+  // What this render's controls were showing. A callback kept from an earlier render speaks for that, not for what is
+  // open now.
+  const renderTarget = JSON.stringify([documentId, documentRevision, activeLayerId]);
+
   // The live state, not this render's.
   const liveTarget = () => {
     const live = getCurrentState();
     return JSON.stringify([live.documentId, live.documentRevision, live.activeLayerId]);
   };
+  const isStale = () => renderTarget !== liveTarget();
 
-  const cancel = useCallback(() => {
+  const drop = useCallback(() => {
     if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
     rafIdRef.current = null;
     waitingRef.current = null;
   }, []);
 
   // Dropped at the switch too, so leaving and coming back before the frame drops it. So does unmounting.
-  useLayoutEffect(() => cancel, [documentId, documentRevision, activeLayerId, cancel]);
+  useLayoutEffect(() => drop, [documentId, documentRevision, activeLayerId, drop]);
+
+  /** Drops the waiting value, unless the caller's target has been left: then what waits is not its own. */
+  const cancel = () => {
+    if (!isStale()) drop();
+  };
 
   /** The value waiting for this target: the base for a second change inside the same frame. */
   const waiting = (): T | null => {
     const queued = waitingRef.current;
-    return queued !== null && queued.target === liveTarget() ? queued.value : null;
+    return !isStale() && queued !== null && queued.target === renderTarget ? queued.value : null;
   };
 
   /** Takes the waiting value and drops its frame. */
@@ -44,10 +54,13 @@ export function useSliderFrame<T>(apply: (value: T) => void) {
   };
 
   const queue = (value: T) => {
-    waitingRef.current = { value, target: liveTarget() };
+    if (isStale()) return;
+    waitingRef.current = { value, target: renderTarget };
     rafIdRef.current ??= requestAnimationFrame(() => {
-      const due = take();
-      if (due !== null) applyRef.current(due);
+      // Not `take`: this frame outlives the render that scheduled it, so it judges the value's own target.
+      const due = waitingRef.current;
+      drop();
+      if (due !== null && due.target === liveTarget()) applyRef.current(due.value);
     });
   };
 
