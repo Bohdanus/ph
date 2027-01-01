@@ -205,7 +205,7 @@ const notice = () => screen.queryByTestId('file-open-notice')?.textContent ?? ''
 /** What a refused command is told while a named file is being opened; `An image` while a command is still asking. */
 const busyAbout = (holder: string) => `${holder === '' ? 'An image' : `"${holder}"`} is still being opened`;
 const stillOpening = (name: string) =>
-  `"${name}" is still opening. Save your work and reload the page to open another file.`;
+  `"${name}" is still opening, so saving and opening may be blocked. If you have to reload the page, unsaved changes may be lost.`;
 const overtaken = (name: string) => `"${name}" was not opened because the open document changed first`;
 const started = () => decodes.map((decode) => decode.name);
 
@@ -435,7 +435,7 @@ describe('a hold that nobody ends', () => {
     await wait(OPEN_STUCK_AFTER_MS);
     await drop('a.png');
     expect(notice()).toContain(
-      'Another open is still waiting for a file or an answer. If nothing is showing, save your work and reload the page.'
+      'Another open is still waiting for a file or an answer. If nothing is showing and you have to reload the page, unsaved changes may be lost.'
     );
     expect(started()).toEqual([]);
   });
