@@ -214,6 +214,9 @@ describe.each(['preset', 'custom'] as const)('late lower refusal of %s New', (ro
     };
     await create();
     expect(fired).toBe(1);
+    // The Store refused without a word: nothing was raised into the chooser.
+    expect(result.current.chooser.error).toBeNull();
+    expect(console.error).not.toHaveBeenCalled();
     const live = result.current.store.getCurrentState();
     expect(live.documentId).toBe(before.documentId);
     expect(live.hasImage).toBe(false);
