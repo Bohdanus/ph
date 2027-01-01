@@ -255,6 +255,43 @@ const cloneDab = (
   });
 };
 
+/** The destination's own pixels over one rectangle of the raster, as they were before the first dab. */
+type CloneBase = Readonly<{ data: Uint8ClampedArray; left: number; top: number; width: number }>;
+
+/**
+ * Copy out of the read-back the rectangle the dabs can write. Only a composite-mode stroke may do with this much: it
+ * wants the original pixels under a dab and nowhere else, while a Current Layer dab also reads them where it samples.
+ */
+const destinationUnderDabs = (
+  data: Uint8ClampedArray,
+  raster: Size,
+  centers: readonly Point[],
+  radius: number
+): CloneBase => {
+  let left = raster.width;
+  let top = raster.height;
+  let right = -1;
+  let bottom = -1;
+  for (const center of centers) {
+    const span = dabSpan(center, radius, raster.width, raster.height);
+    // A coordinate that is not a number gives a span that holds no pixel.
+    if (!span || !(span.left <= span.right && span.top <= span.bottom)) continue;
+    left = Math.min(left, span.left);
+    top = Math.min(top, span.top);
+    right = Math.max(right, span.right);
+    bottom = Math.max(bottom, span.bottom);
+  }
+  if (right < left) return { data: new Uint8ClampedArray(0), left: 0, top: 0, width: 0 };
+
+  const width = right - left + 1;
+  const copy = new Uint8ClampedArray(width * (bottom - top + 1) * 4);
+  for (let y = top; y <= bottom; y++) {
+    const start = pixelIndex(left, y, raster.width);
+    copy.set(data.subarray(start, start + width * 4), (y - top) * width * 4);
+  }
+  return { data: copy, left, top, width };
+};
+
 const FLOW_TILE_SIZE = 64;
 const FLOW_TILE_AREA = FLOW_TILE_SIZE * FLOW_TILE_SIZE;
 
@@ -268,7 +305,7 @@ type CloneCoverageTile = { coverage: Uint16Array };
  */
 const cloneDabWithFlow = (
   from: CloneSource,
-  baseData: Uint8ClampedArray,
+  base: CloneBase,
   outputData: Uint8ClampedArray,
   raster: Size,
   center: Point,
@@ -317,10 +354,11 @@ const cloneDabWithFlow = (
       const at = clampPointToSize({ x: x + deltaX, y: y + deltaY }, from);
       const source = readRgba(from.data, at.x, at.y, from.width);
       const destinationIndex = pixelIndex(x, y, raster.width);
-      outputData[destinationIndex] = baseData[destinationIndex]!;
-      outputData[destinationIndex + 1] = baseData[destinationIndex + 1]!;
-      outputData[destinationIndex + 2] = baseData[destinationIndex + 2]!;
-      outputData[destinationIndex + 3] = baseData[destinationIndex + 3]!;
+      const baseIndex = pixelIndex(x - base.left, y - base.top, base.width);
+      outputData[destinationIndex] = base.data[baseIndex]!;
+      outputData[destinationIndex + 1] = base.data[baseIndex + 1]!;
+      outputData[destinationIndex + 2] = base.data[baseIndex + 2]!;
+      outputData[destinationIndex + 3] = base.data[baseIndex + 3]!;
       blendPixel(outputData, destinationIndex, source, (nextUnits / FLOW_COVERAGE_SCALE) * selected);
     }
   }
@@ -329,15 +367,16 @@ const cloneDabWithFlow = (
 /**
  * Clone a whole stroke onto a copy of the source raster.
  *
- * WHY TWO WHOLE RASTERS, NOT A ROW BUFFER. The resampler's row-at-a-time shape
+ * WHY A CURRENT LAYER STROKE KEEPS TWO WHOLE RASTERS, NOT A ROW BUFFER. The resampler's row-at-a-time shape
  * (`src/util/homography-resample.ts`) streams because its output row `n` is a function of
  * source row `n` alone. A clone dab has no such locality: dab `k` writes the disc around
  * `centers[k]` and reads the disc around `centers[k] + offset`, and with a constant offset
  * the two discs OVERLAP — dab `k+1`'s reads sit inside dab `k`'s writes. There is no order
- * over rows that keeps a one-row buffer correct. So the buffers are whole: `baseData` is
- * a fresh copy of the read-back because it is the immutable destination Flow recomposites from
- * (and, for Current Layer, what every dab reads), and `outputData` is the one the dabs accumulate
- * into. The composite modes read the composite instead.
+ * over rows that keeps a one-row buffer correct. So the buffers are whole: one is a fresh copy
+ * of the read-back, which every dab reads and Flow recomposites from, and `outputData` is the
+ * one the dabs accumulate into. The composite modes read the composite instead, which no dab
+ * writes; there only Flow wants the original destination, and only under the dabs, so that much
+ * is all that is copied (PEWORK-2103).
  *
  * The copy is what makes the self-reference guarantee structural rather than a promise: the
  * buffer the reads are indexed into is a different object from the buffer the writes are
@@ -372,9 +411,6 @@ const cloneStroke = (
   if (centers.length === 0) return;
 
   const image = ctx.getImageData(0, 0, raster.width, raster.height);
-  // A COPY, because the destination as it was is immutable to every dab and the buffer that
-  // comes back from `getImageData` is the one the dabs write into. See `cloneDab`.
-  const baseData = new Uint8ClampedArray(image.data);
   const outputData = image.data;
 
   // New commits carry their exact stroke offset so durable replay does not depend on
@@ -387,9 +423,11 @@ const cloneStroke = (
         : null;
   if (!offset) return;
 
+  // For Current Layer the source is a COPY, because the destination as it was is immutable to every dab and
+  // `outputData` is the buffer the dabs write into. See `cloneDab`.
   const from = composite
     ? compositeSource(composite)
-    : { data: baseData, width: raster.width, height: raster.height, left: 0, top: 0 };
+    : { data: new Uint8ClampedArray(outputData), width: raster.width, height: raster.height, left: 0, top: 0 };
 
   if (flow === undefined) {
     // Older saved actions, including actions created after Aligned was added but before Flow,
@@ -401,20 +439,21 @@ const cloneStroke = (
     const flowRate = normalizeCloneStampFlow(flow) / CLONE_STAMP_FLOW_MAX;
     if (!(flowRate > 0)) return;
 
+    // Flow recomposites from the original destination. A Current Layer source is a copy of all of it already. The
+    // composite modes copy what lies under the dabs, or all of it if the read-back is not the raster's size.
+    const base: CloneBase =
+      composite && outputData.length === raster.width * raster.height * 4
+        ? destinationUnderDabs(outputData, raster, centers, settings.size / 2)
+        : {
+            data: composite ? new Uint8ClampedArray(outputData) : from.data,
+            left: 0,
+            top: 0,
+            width: raster.width,
+          };
+
     const coverageTiles = new Map<number, CloneCoverageTile>();
     for (const center of centers) {
-      cloneDabWithFlow(
-        from,
-        baseData,
-        outputData,
-        raster,
-        center,
-        offset,
-        settings,
-        flowRate,
-        coverageAt,
-        coverageTiles
-      );
+      cloneDabWithFlow(from, base, outputData, raster, center, offset, settings, flowRate, coverageAt, coverageTiles);
     }
   }
 
