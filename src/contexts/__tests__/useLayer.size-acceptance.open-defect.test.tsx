@@ -56,8 +56,10 @@ vi.mock('../StoreContext.tsx', async (importOriginal) => {
         if (!sizeEdit) return dispatch(action);
         seam.sizeDispatches += 1;
         seam.beforeDispatch?.();
-        dispatch(action);
+        // Whatever the Store's dispatch answers is passed on, so a repair that reads it still sees the real answer.
+        const answered = dispatch(action);
         seam.afterDispatch?.();
+        return answered;
       };
       return [seen, faulted] as ReturnType<typeof actual.useStore>;
     },
