@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { clipCoverageToSelection } from '../stroke-coverage.ts';
 import { createSelectionAlphaMask, type SelectionProcessorSnapshot } from '../selection.ts';
+import { MAX_RASTER_SELECTION_PIXELS } from '../selection-mask.ts';
 import type { Size } from '../../contexts/general-types.ts';
 
 type PackedSelection = SelectionProcessorSnapshot & {
@@ -224,17 +225,100 @@ describe('clipCoverageToSelection with a packed selection', () => {
     expect(Math.max(...lengths)).toBeLessThan(700 * 700);
   });
 
-  it('answers over the whole raster when the raster is over the selection pixel limit', () => {
-    const size = { width: 4097, height: 4097 };
-    const field = new Float32Array(size.width * size.height);
-    field[0] = 1;
-    field[5 * size.width + 5] = 1;
-    const selection = packedSelection(4, 4, () => true, 4, 4);
+  // PEWORK-2109: over the selection pixel limit the reach decides, not the raster.
+  describe('on a raster over the selection pixel limit', () => {
+    const size = { width: 4100, height: 4100 };
 
-    const lengths = allocatedDuring(() => clipCoverageToSelection(field, size, selection));
+    /** Weights where a stroke would have them: rows through the selection, its halo and the corners. */
+    const strokeOver = (x: number, y: number, reach: number) => {
+      const field = new Float32Array(size.width * size.height);
+      const clamp = (value: number, extent: number) => Math.min(extent - 1, Math.max(0, Math.floor(value)));
+      for (let row = clamp(y - reach, size.height); row <= clamp(y + 128 + reach, size.height); row += 17) {
+        for (let column = clamp(x - reach, size.width); column <= clamp(x + 128 + reach, size.width); column += 1) {
+          field[row * size.width + column] = 0.75;
+        }
+      }
+      field[0] = field[field.length - 1] = 1;
+      return field;
+    };
 
-    expect(Math.max(...lengths)).toBe(size.width * size.height);
-    expect([field[0], field[5 * size.width + 5]]).toEqual([0, 1]);
+    it.each([
+      ['inside, hard', 1200, 900, 0, true],
+      ['inside, aliased', 1200, 900, 0, false],
+      ['inside, feathered by 250', 1200, 900, 250, true],
+      ['at a negative fractional origin', -6.4, -4.6, 250, true],
+      ['over the far edge, fractional', 4040.5, 4061.25, 7, false],
+      ['reaching no pixel', 4600, 200, 7, true],
+    ])('%s: allocates by the reach and clips as the whole-raster mask does', (label, x, y, feather, antiAlias) => {
+      const selection = packedSelection(128, 128, (cx, cy) => (cx * 7 + cy) % 9 !== 0, x, y, feather, antiAlias);
+      const field = strokeOver(x, y, feather + 20);
+      const expectedField = field.slice();
+      const expected = clipOverWholeRaster(expectedField, size, selection);
+      let actual: Float32Array | null = null;
+
+      const lengths = allocatedDuring(() => {
+        actual = clipCoverageToSelection(field, size, selection);
+      });
+
+      expect(actual === null, label).toBe(expected === null);
+      expect(firstDifferingByte(field, expectedField), label).toBe(-1);
+      expect(Math.max(0, ...lengths), label).toBeLessThanOrEqual((128 + 2 * feather + 2) ** 2);
+    });
+
+    it.each([
+      ['exactly the limit', 1, MAX_RASTER_SELECTION_PIXELS],
+      ['one column over it', 1.5, 4100 * 4100],
+    ])('a reach of %s', (_reach, x, largest) => {
+      // The region helper throws when asked for more than the limit.
+      const selection = packedSelection(4096, 4096, () => true, x, 1, 0, false);
+      const field = new Float32Array(size.width * size.height);
+      field[0] = 1;
+      field[5 * size.width + 5] = 1;
+
+      const lengths = allocatedDuring(() => clipCoverageToSelection(field, size, selection));
+
+      expect(Math.max(...lengths)).toBe(largest);
+      expect([field[0], field[5 * size.width + 5]]).toEqual([0, 1]);
+    });
+
+    // Wide and flat, so that even such a feather reaches less than the limit: only the feather rules the region out.
+    it.each([
+      ['a feather the distance transform reads as unbounded', 1_000_000],
+      ['a negative feather', -3],
+    ])('%s keeps the whole-raster mask', (_case, feather) => {
+      const flat = { width: 2_000_000, height: 10 };
+      const selection = packedSelection(4, 4, () => true, 4, 4, feather);
+      const field = new Float32Array(flat.width * flat.height);
+      field[5 * flat.width + 5] = 1;
+
+      const lengths = allocatedDuring(() => clipCoverageToSelection(field, flat, selection));
+
+      expect(Math.max(...lengths)).toBe(flat.width * flat.height);
+    });
+
+    // A fractional origin, where a mask that reads a missing `antiAlias` as off differs from one that reads it as on.
+    it.each(['antiAlias', 'points'] as const)('a snapshot without `%s` clips as it did', (missing) => {
+      const selection = packedSelection(16, 16, () => true, 1200.4, 900);
+      delete (selection as unknown as Record<string, unknown>)[missing];
+      const field = strokeOver(1200, 900, 20);
+      const expectedField = field.slice();
+      clipOverWholeRaster(expectedField, size, selection);
+
+      clipCoverageToSelection(field, size, selection);
+
+      expect(firstDifferingByte(field, expectedField)).toBe(-1);
+    });
+
+    it('a size that is not a whole number of pixels keeps the whole-raster mask', () => {
+      const fractional = { width: 4100.5, height: 4100 };
+      const field = new Float32Array(64);
+      field[0] = 1;
+      const selection = packedSelection(4, 4, () => true, 0, 0);
+
+      const lengths = allocatedDuring(() => clipCoverageToSelection(field, fractional, selection));
+
+      expect(Math.max(...lengths)).toBeGreaterThanOrEqual(4100 * 4100);
+    });
   });
 
   it('would see a whole-raster allocation if one were made', () => {
