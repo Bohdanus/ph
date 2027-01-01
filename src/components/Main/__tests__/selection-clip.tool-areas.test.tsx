@@ -31,6 +31,7 @@ const storeState = vi.hoisted(
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
+      previewLayers: { current: {} },
       containerRef: storeState.containerRef,
       totalSize: { width: 200, height: 120 },
       documentFrame: null,

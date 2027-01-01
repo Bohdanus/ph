@@ -100,7 +100,15 @@ const incomingName = (incoming: Incoming) => (incoming.kind === 'file' ? incomin
 const STATUS_LIFETIME_MS = 8_000;
 const OUTDATED_REASON = 'Adding a photo became unavailable while it was loading. Try again.';
 const MEMORY_UNCONFIRMED_REASON =
-  'Memory used for this photo could not be confirmed freed. Save your work and reload before opening or adding another photo.';
+  'Memory used for this photo could not be confirmed freed. Saving and opening may be refused until you reload the page, and reloading can lose unsaved changes.';
+/**
+ * An accepted photo's screen is not charged, or a canvas staged for it is not freed, so its decoder scratch and custody are still
+ * held.
+ */
+const DISPLAY_OWED_REASON =
+  'The photo was added, but the memory used to show it is not settled yet. Editing, saving and opening or switching photos wait until it is.';
+const STILL_OWED_REASON =
+  'It is still not settled. If it keeps failing, reloading the page is the way out, and reloading can lose unsaved changes.';
 
 /** Frees `backing`, throwing only while it is not known to be freed: a reset can report an error after it took effect. */
 function releaseBacking(backing: FreshBacking | undefined): void {
@@ -110,6 +118,62 @@ function releaseBacking(backing: FreshBacking | undefined): void {
     if (!backing?.settled) throw error;
     console.error('A canvas was freed, but its reset reported an error', error);
   }
+}
+
+/**
+ * `grant.scratch.drained()` refused for want of a display charge, so it returned nothing (`DisplayNotChargedError`). Read by name:
+ * the class need not be the one this module would import.
+ */
+const isDisplayRefusal = (error: unknown) => error instanceof Error && error.name === 'DisplayNotChargedError';
+
+/** A log sink that throws must not change what a retirement receipt answers. */
+function logFault(...message: unknown[]): void {
+  try {
+    console.error(...message);
+  } catch {
+    // There is nowhere left to report it.
+  }
+}
+
+/**
+ * Hands an accepted photo's decoder scratch back under a page receipt registered before the first attempt (PEWORK-2026). Call it
+ * only once every producer of the photo has ended. A refused display charge credits nothing and leaves the scratch charged, so the
+ * receipt stays and the page can retry that exact release, which allocates and reads nothing; `onRetried` is told when a retry ends
+ * it. A release that fails any other way has an unknown effect and is never tried again. On the first attempt there is then
+ * nothing for a receipt to do; on a later one the receipt stays unsettled.
+ */
+function handBackScratch(
+  scratch: ScratchHold,
+  onRetried: (outcome: 'returned' | 'unknown') => void
+): 'returned' | 'owed' | 'unknown' {
+  let unknown = false;
+  let registering = true;
+  /** The receipt's answer never depends on who is told: a throw there would leave a returned scratch unsettled. */
+  const tell = (outcome: 'returned' | 'unknown') => {
+    try {
+      onRetried(outcome);
+    } catch (error) {
+      logFault('Add Photo could not report a retried scratch release', error);
+    }
+  };
+  const attempt = (): boolean => {
+    if (unknown) return false;
+    try {
+      scratch.drained();
+    } catch (error) {
+      unknown = !isDisplayRefusal(error);
+      // A refusal that is only repeated says nothing new in the log.
+      if (registering || unknown) logFault('Decoder scratch stays charged: its release failed', error);
+      if (!registering && unknown) tell('unknown');
+      return registering && unknown;
+    }
+    if (!registering) tell('returned');
+    return true;
+  };
+  const dropped = pageView().retire(attempt, attempt);
+  registering = false;
+  if (unknown) return 'unknown';
+  return dropped ? 'returned' : 'owed';
 }
 
 /** Whether an add got as far as asking for a producer's memory: from then on a failure can never be taken for "nothing started". */
@@ -160,16 +224,48 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
   const enabled = isSecondPhotoOpenFeatureEnabled();
   const available = hasSecondPhotoOpenAdmission();
 
-  /** Said after whatever the add already said (its own refusal stays readable): the user must not start another large image yet. */
-  const reportMemoryUnconfirmed = useCallback(() => {
-    setStatus((current) =>
-      current.includes(MEMORY_UNCONFIRMED_REASON)
-        ? current
-        : current
-          ? `${current} ${MEMORY_UNCONFIRMED_REASON}`
-          : MEMORY_UNCONFIRMED_REASON
-    );
+  /** Said after whatever the add already said (its own refusal stays readable). */
+  const appendStatus = useCallback((reason: string) => {
+    setStatus((current) => (current.includes(reason) ? current : current ? `${current} ${reason}` : reason));
   }, []);
+  /** The user must not start another large image yet. */
+  const reportMemoryUnconfirmed = useCallback(() => appendStatus(MEMORY_UNCONFIRMED_REASON), [appendStatus]);
+  /** Set while an accepted photo's custody waits for its memory to settle. It outlives the status: it carries the retry. */
+  const [displayOwed, setDisplayOwed] = useState(false);
+  const displayOwedRef = useRef(false);
+  const markDisplayOwed = useCallback((owed: boolean) => {
+    displayOwedRef.current = owed;
+    setDisplayOwed(owed);
+    if (!owed) setStatus((current) => current.replace(STILL_OWED_REASON, '').trim());
+  }, []);
+  /** The scratch of an accepted photo came back after its add had ended, so the custody kept beside it ends. */
+  const endOwedCustody = useCallback(
+    (custody: OpenCustody | null) => {
+      // Scheduled before anything that can throw, and run after the retirement that is executing is struck off: whatever the
+      // custody's end wakes must find no debt.
+      queueMicrotask(() => {
+        // Each on its own: a custody that cannot end must not keep the display backing from its retry, and neither reports through
+        // a sink that can throw.
+        try {
+          custody?.();
+        } catch (error) {
+          logFault('The custody of the added photo did not end', error);
+        }
+        try {
+          retryDisplayBacking();
+        } catch (error) {
+          logFault('Display backing retry failed', error);
+        }
+      });
+      markDisplayOwed(false);
+    },
+    [markDisplayOwed]
+  );
+  /** The retry the notice offers: it runs only the releases the page already holds receipts for. */
+  const retryOwed = () => {
+    pageView().retryUnsettledMemory();
+    if (displayOwedRef.current) appendStatus(STILL_OWED_REASON);
+  };
 
   /** Takes `picker` out of service if it is still the waiting one: its element stops listening and leaves the page. A stale one is not. */
   const takePicker = useCallback((picker: PendingPicker) => {
@@ -271,7 +367,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             console.error('The photo opened, but outgoing memory accounting could not be committed', error);
           }
           outgoingCommitUncertain = true;
-          return 'The photo opened, but its memory accounting could not be committed. Save your work and reload.';
+          return 'The photo opened, but its memory accounting could not be committed.';
         }
         return null;
       };
@@ -576,10 +672,28 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         // The custody is what keeps another producer from starting beside memory that is not known to be gone, so once work has begun it ends here and
         // only here, once the scratch is handed back and the staged canvases (and any they replaced) are known to be freed. If
         // something stays charged it is NOT given back: a photo that was accepted stays, and the user is told what to do.
+        // Set while `drain` waits for a staged canvas that could not be freed, with the custody kept for it.
+        let waitingOnStaged = false;
         const drain = () => {
           // Memory a cleanup step could not confirm gone is not credited: the scratch stays charged with it.
           let drained = !cleanupUncertain && !outgoingCommitUncertain;
-          if (drained) {
+          if (drained && published && scratch) {
+            const outcome = handBackScratch(scratch, (retried) => {
+              if (retried === 'returned') return endOwedCustody(custody);
+              // The message first: it is what the user must read, and a failing setter after it changes nothing they need.
+              reportMemoryUnconfirmed();
+              markDisplayOwed(false);
+            });
+            if (outcome === 'owed') {
+              // Every producer of this photo has ended. The custody stays beside the scratch, so nothing starts while the
+              // screen is not counted, until the registered retry returns it.
+              markDisplayOwed(true);
+              return;
+            }
+            // Run by the stuck canvas's own retry, this is inside a retirement, so the custody ends after it.
+            if (outcome === 'returned' && waitingOnStaged) return endOwedCustody(custody);
+            drained = outcome === 'returned';
+          } else if (drained) {
             try {
               scratch?.drained();
             } catch (error) {
@@ -609,14 +723,26 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
             }
           }
           if (drained) custody?.();
-          else reportMemoryUnconfirmed();
+          else {
+            markDisplayOwed(false);
+            reportMemoryUnconfirmed();
+          }
         };
         // The scratch also covers the staged canvases, which a layout effect puts on screen after the photo is published.
         // It stays charged while any of them, or a canvas they replaced, is not known to be freed.
-        // The shared receipt retains the exact unsettled surfaces. Let a later producer retry that receipt
-        // while the numerical scratch remains held. Other unresolved steps still retain the original custody.
+        // The shared receipt retains the exact unsettled surfaces. An add that was not published, or has no scratch to hand back, lets
+        // its custody end below, so that a later producer retries that receipt; a published photo's scratch is still to be handed
+        // back, so its custody stays (the first branch). Other unresolved steps still retain the original custody.
         const reportStagedDebt = () => {
-          if (!cleanupUncertain && !outgoingCommitUncertain && pageView().hasUnsettledMemory()) custody?.();
+          const retriable = !cleanupUncertain && !outgoingCommitUncertain && pageView().hasUnsettledMemory();
+          // A published photo's scratch is still to be handed back, and a refused charge then needs the custody: it stays, and
+          // the notice carries the retry, since the held custody keeps every other command from making it.
+          if (retriable && published && scratch) {
+            waitingOnStaged = true;
+            markDisplayOwed(true);
+            return;
+          }
+          if (retriable) custody?.();
           reportMemoryUnconfirmed();
         };
         if (returnOnReset) {
@@ -640,7 +766,7 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         } else drain();
       }
     },
-    [finish, owner, reportMemoryUnconfirmed, store]
+    [endOwedCustody, finish, markDisplayOwed, owner, reportMemoryUnconfirmed, store]
   );
 
   const openIncoming = useCallback(
@@ -820,15 +946,24 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
       {children}
       {/* After the app, so the app stays its container's first element. */}
       <span ref={hostRef} hidden />
-      {status && (
+      {(status || displayOwed) && (
         // At the top, clear of the footer's photo carousel.
         <div className="fixed top-14 left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg">
           <span role="status" aria-live="polite">
-            {status}
+            {displayOwed ? `${DISPLAY_OWED_REASON} ${status}`.trim() : status}
           </span>
-          <button type="button" aria-label="Dismiss message" className="font-semibold" onClick={() => setStatus('')}>
-            ×
-          </button>
+          {displayOwed ? (
+            // No dismiss: the held custody keeps ordinary commands out, and this is the way to the retry. (An Add or a Switch step also
+            // retries the page's receipts before it asks for the custody; a retry that succeeds there leaves the custody to end in the
+            // next microtask, so that one click is refused.)
+            <button type="button" className="font-semibold whitespace-nowrap underline" onClick={retryOwed}>
+              Try again
+            </button>
+          ) : (
+            <button type="button" aria-label="Dismiss message" className="font-semibold" onClick={() => setStatus('')}>
+              ×
+            </button>
+          )}
         </div>
       )}
     </SecondPhotoOpenContext.Provider>
