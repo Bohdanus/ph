@@ -51,6 +51,7 @@ import {
   type WorkspaceMemoryLedger,
 } from '../engine/memory/architecture-workspace-memory-ledger.ts';
 import { reserveForHolderWithScratch, type ScratchHold } from '../engine/memory/workspace-holder-lease.ts';
+import { isAutosaveRunning } from './autosave-activity.ts';
 import { DISPLAY_CANVAS_COUNT } from './display-canvases.ts';
 import {
   PREVIEW_MAX_ENCODED_BYTES,
@@ -235,7 +236,14 @@ function unqualified(message: string): SecondPhotoAdmissionRefusal {
   return { ok: false, reason: 'unqualified', message };
 }
 
+/** An autosave's buffers cannot be counted while it runs. It ends by itself, so the remedy is only to ask again. */
+export const savingRecoveryMessage = (attempted: string) =>
+  `Cannot ${attempted} yet: a recovery copy is being saved. Try again in a moment.`;
+
 function outgoingRefusal({ reason, detail }: OutgoingRefusal, attempted: string): SecondPhotoAdmissionRefusal {
+  if (reason === 'outgoing-unknown' && detail === 'pending-work: autosave') {
+    return { ok: false, reason, message: savingRecoveryMessage(attempted) };
+  }
   const cause = {
     'outgoing-unknown': `the memory used by the current photo cannot be counted (${detail})`,
     'outgoing-changed': 'the current photo changed while the new one was being checked; try again',
@@ -245,6 +253,11 @@ function outgoingRefusal({ reason, detail }: OutgoingRefusal, attempted: string)
   const remedy = reason === 'outgoing-unknown' ? uncountedRemedy(detail) : '';
   return { ok: false, reason, message: `Cannot ${attempted}: ${cause}.${remedy}` };
 }
+
+const NEW_IMAGE = 'create a new image';
+
+/** What File > New beside a photo would be refused for before its dialog's answer is taken, or null. */
+export const newPhotoSubmitRefusal = () => (isAutosaveRunning() ? savingRecoveryMessage(NEW_IMAGE) : null);
 
 /** What the person can do about a state of the current photo that the count does not take, for those they can leave. */
 function uncountedRemedy(detail: string): string {
@@ -568,8 +581,6 @@ export async function reserveSecondPhotoOpen(file: File, outgoing?: OutgoingPhot
   giveBack();
   return { ...result, message: openRefusalMessage(result, file.name) };
 }
-
-const NEW_IMAGE = 'create a new image';
 
 /**
  * File > New beside the open photo (PEWORK-1774). Nothing is read or decoded, so no decode profile has a say: the raster

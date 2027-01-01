@@ -34,6 +34,7 @@ import {
 } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
 import { NEW_LAYER_ACTION } from '../../util/constants.ts';
 import { getAssetRegistry } from '../asset-registry.ts';
+import { beginAutosaveActivity } from '../autosave-activity.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { disposeDisplayBacking } from '../display-backing.ts';
 import { noteDocumentRequest } from '../../hooks/document-requests.ts';
@@ -46,6 +47,7 @@ import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { FileProvider, useFile } from '../useFile.tsx';
 import { releaseWorkspaceCharge } from '../workspace-memory-charge.ts';
 import { useEditorWorkspace, WorkspaceProvider } from '../WorkspaceContext.tsx';
+import { stubChooser } from './second-photo-chooser.ts';
 
 const FIRST = { width: 4, height: 3 };
 const BUDGET = 1024 * 1024;
@@ -90,6 +92,7 @@ function Harness() {
         Seed A
       </button>
       <button onClick={secondPhoto.newPhoto}>New</button>
+      <button onClick={secondPhoto.openPicker}>Add</button>
       <button
         onClick={() => {
           const hold = reserveOpen();
@@ -127,6 +130,9 @@ async function answerNewDialog(width: number, height: number) {
     fireEvent.submit(screen.getByTestId('new-image-dialog-form'));
   });
 }
+
+/** Ends the autosave a test left running, so that it cannot refuse the next one's New. */
+let endAutosave: (() => void) | undefined;
 
 /** jsdom has no ImageBitmap, and the memory count reads one by its prototype: a plain object would be refused. */
 class Bitmap {
@@ -183,6 +189,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  endAutosave?.();
+  endAutosave = undefined;
   cleanup();
   for (const id of documents) getAssetRegistry().disposeDocument(id);
   documents.clear();
@@ -512,5 +520,98 @@ describe('File > New beside the open photo', () => {
 
     expect(await screen.findByText(/Cannot create a new image/)).toBeInTheDocument();
     expect(live()).toEqual(before);
+  });
+
+  const fieldValue = (testId: string) => screen.getByTestId<HTMLInputElement>(testId).value;
+
+  async function submitNewDialog() {
+    await act(async () => {
+      fireEvent.submit(screen.getByTestId('new-image-dialog-form'));
+    });
+  }
+
+  it('keeps the dialog and what was typed while a recovery copy is being saved, and creates that on the next press', async () => {
+    await renderEditor();
+    const before = live();
+    const charged = nothingCharged();
+    endAutosave = beginAutosaveActivity();
+
+    click('New');
+    await screen.findByTestId('new-image-dialog');
+    fireEvent.change(screen.getByTestId('new-image-background-color-input'), { target: { value: '#00ff00' } });
+    fireEvent.change(screen.getByTestId('new-image-opacity-input'), { target: { value: '0.5' } });
+    await answerNewDialog(7, 5);
+    await submitNewDialog();
+
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Cannot create a new image yet: a recovery copy is being saved. Try again in a moment.'
+    );
+    expect(document.body.textContent).not.toContain('pending-work');
+    expect(fieldValue('new-image-width-input')).toBe('7');
+    expect(fieldValue('new-image-height-input')).toBe('5');
+    expect(fieldValue('new-image-background-color-input')).toBe('#00ff00');
+    expect(fieldValue('new-image-opacity-input')).toBe('0.5');
+    expect(OffscreenCanvas.prototype.transferToImageBitmap).not.toHaveBeenCalled();
+    expect(live()).toEqual(before);
+    expect(nothingCharged()).toEqual(charged);
+
+    // The save ending creates nothing by itself: only the next press does.
+    await act(async () => {
+      endAutosave!();
+    });
+    expect(screen.getByTestId('new-image-dialog')).toBeInTheDocument();
+    expect(live()).toEqual(before);
+
+    await submitNewDialog();
+
+    await waitFor(() => expect(live().sessions).toBe(2));
+    expect(live()).toMatchObject({ size: { width: 7, height: 5 } });
+    expect(screen.queryByTestId('new-image-dialog')).not.toBeInTheDocument();
+    expect(OffscreenCanvas.prototype.transferToImageBitmap).toHaveBeenCalledTimes(1);
+  });
+
+  it('creates nothing when the dialog is closed after that refusal', async () => {
+    await renderEditor();
+    const before = live();
+    const charged = nothingCharged();
+    endAutosave = beginAutosaveActivity();
+
+    click('New');
+    await answerNewDialog(7, 5);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId('new-image-dialog-close-button'));
+    });
+    await act(async () => {
+      endAutosave!();
+    });
+
+    expect(screen.queryByTestId('new-image-dialog')).not.toBeInTheDocument();
+    expect(live()).toEqual(before);
+    expect(nothingCharged()).toEqual(charged);
+    click('Probe custody');
+    expect(screen.getByTestId('custody').textContent).toBe('free');
+  });
+
+  it('says the same in plain words when a photo is added while a recovery copy is being saved', async () => {
+    stubChooser();
+    await renderEditor();
+    const before = live();
+    const charged = nothingCharged();
+    endAutosave = beginAutosaveActivity();
+
+    click('Add');
+    const input = screen.getByTestId('second-photo-file-input');
+    Object.defineProperty(input, 'files', { value: [new File(['x'], 'b.png', { type: 'image/png' })] });
+    await act(async () => {
+      fireEvent.change(input);
+    });
+
+    expect(
+      await screen.findByText('Cannot open "b.png" yet: a recovery copy is being saved. Try again in a moment.')
+    ).toBeInTheDocument();
+    expect(live()).toEqual(before);
+    await waitFor(() => expect(nothingCharged()).toEqual(charged));
+    click('Probe custody');
+    expect(screen.getByTestId('custody').textContent).toBe('free');
   });
 });

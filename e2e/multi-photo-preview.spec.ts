@@ -171,6 +171,38 @@ const autosavedHistoryIndex = (page: Page) =>
     }
   });
 
+/**
+ * Keeps a write transaction open on the recovery store until released, so the app's own autosave stays queued behind it,
+ * still running.
+ */
+const holdRecoveryWrites = (page: Page) =>
+  page.evaluate(async () => {
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const request = indexedDB.open('lightshop-autosave', 1);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const transaction = db.transaction('documents', 'readwrite');
+    let held = true;
+    const keep = () => {
+      if (held) transaction.objectStore('documents').count().onsuccess = keep;
+    };
+    keep();
+    transaction.oncomplete = () => db.close();
+    (window as unknown as { releaseRecoveryWrites: () => void }).releaseRecoveryWrites = () => {
+      held = false;
+    };
+  });
+
+const releaseRecoveryWrites = (page: Page) =>
+  page.evaluate(() => (window as unknown as { releaseRecoveryWrites: () => void }).releaseRecoveryWrites());
+
+const autosaveRunning = (page: Page) =>
+  page.evaluate(async () => {
+    const url = '/src/contexts/autosave-activity.ts';
+    return ((await import(/* @vite-ignore */ url)) as { isAutosaveRunning: () => boolean }).isAutosaveRunning();
+  });
+
 async function switchTo(page: Page, index: number): Promise<void> {
   const tab = page.getByRole('tab').nth(index);
   await tab.click();
@@ -298,5 +330,46 @@ test.describe('the multi-photo preview', () => {
     await switchTo(page, 0);
     await expectInk(page, []);
     await expect(getUndoButton(page)).toBeDisabled();
+  });
+
+  test('New pressed while a recovery copy is being saved keeps the dialog, and works once it is saved', async ({
+    page,
+  }) => {
+    await openPreview(page);
+    const tabs = page.getByRole('tab');
+    const first = { width: 640, height: 480 };
+    await holdRecoveryWrites(page);
+    // With nothing open this is the ordinary New, and its unsaved image is what the autosave then writes.
+    await newImage(page, first);
+    await page.keyboard.press('v');
+    await expect.poll(() => autosaveRunning(page), { timeout: 30_000 }).toBe(true);
+
+    await page.getByTestId('header-file-menu-button').click();
+    await page.getByTestId('header-file-new-button').click();
+    await page.getByTestId('new-image-width-input').fill('320');
+    await page.getByTestId('new-image-height-input').fill('200');
+    await page.getByTestId('new-image-background-color-input').fill('#00ff00');
+    await page.getByTestId('new-image-dialog-submit-button').click();
+
+    const dialog = page.getByTestId('new-image-dialog');
+    await expect(dialog.getByRole('alert')).toHaveText(
+      'Cannot create a new image yet: a recovery copy is being saved. Try again in a moment.'
+    );
+    await expect(page.getByTestId('new-image-width-input')).toHaveValue('320');
+    await expect(page.getByTestId('new-image-height-input')).toHaveValue('200');
+    await expect(page.getByTestId('new-image-background-color-input')).toHaveValue('#00ff00');
+    await expect(tabs).toHaveCount(0);
+    expect(await shownWidth(page)).toBe(first.width);
+
+    await releaseRecoveryWrites(page);
+    await expect.poll(() => autosaveRunning(page), { timeout: 30_000 }).toBe(false);
+    await expect(dialog).toBeVisible();
+    await expect(tabs).toHaveCount(0);
+
+    await page.getByTestId('new-image-dialog-submit-button').click();
+    await expect(dialog).toHaveCount(0);
+    await expect(tabs).toHaveCount(2, { timeout: 30_000 });
+    await expect(tabs.nth(1)).toHaveAttribute('aria-selected', 'true');
+    await expect.poll(() => shownWidth(page), { timeout: 30_000 }).toBe(320);
   });
 });

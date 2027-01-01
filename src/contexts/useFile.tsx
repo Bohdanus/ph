@@ -91,7 +91,11 @@ export type ImageSaveResponse = {
 };
 
 export interface FileContextType {
-  openNewImageDialog: () => Promise<NewDocumentBlankParams | null>;
+  /**
+   * `refuseSubmit` is asked at each press of Create. While it answers with a message, the dialog stays with what was typed,
+   * shows the message and answers nothing.
+   */
+  openNewImageDialog: (refuseSubmit?: () => string | null) => Promise<NewDocumentBlankParams | null>;
   /**
    * Settles with the data decoded from the file THIS request picked, or null. A decode that outlives a newer document
    * replacement still settles with its own data, so the caller takes `documentImportRevision()` when the request
@@ -592,6 +596,7 @@ export const FileProvider = ({ children }: FileProviderProps) => {
   // Resolver refs allow promise-based API for consumers
   const uploadResolverRef = useRef<WaitingUpload | null>(null);
   const newResolverRef = useRef<((data: NewDocumentBlankParams | null) => void) | null>(null);
+  const newRefusalRef = useRef<(() => string | null) | undefined>(undefined);
   const saveResolverRef = useRef<((res: ImageSaveResponse | null) => void) | null>(null);
   // Identity of the Save request the dialog currently serves: bumped by every open, so an encode that outlives
   // its dialog (closed, reopened or replaced) can tell it is stale (PEWORK-301). A close alone needs no bump: it
@@ -648,17 +653,21 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     [decodeForOpen, isWorkspaceShell, takeWaitingUpload]
   );
 
-  const openNewImageDialog = useCallback(() => {
-    // One New dialog at a time. A second request while one is shown is refused with null instead of overwriting the
-    // first resolver: overwritten, the first caller would never settle and Create could only reach the newer one
-    // (PEWORK-613). The refused caller treats it like a cancel; the shown dialog keeps its own request.
-    // No dialog in the workspace shell either, which can create nothing.
-    if (newResolverRef.current || isWorkspaceShell()) return Promise.resolve<NewDocumentBlankParams | null>(null);
-    setShowNewDialog(true);
-    return new Promise<NewDocumentBlankParams | null>((resolve) => {
-      newResolverRef.current = resolve;
-    });
-  }, [isWorkspaceShell]);
+  const openNewImageDialog = useCallback(
+    (refuseSubmit?: () => string | null) => {
+      // One New dialog at a time. A second request while one is shown is refused with null instead of overwriting the
+      // first resolver: overwritten, the first caller would never settle and Create could only reach the newer one
+      // (PEWORK-613). The refused caller treats it like a cancel; the shown dialog keeps its own request.
+      // No dialog in the workspace shell either, which can create nothing.
+      if (newResolverRef.current || isWorkspaceShell()) return Promise.resolve<NewDocumentBlankParams | null>(null);
+      newRefusalRef.current = refuseSubmit;
+      setShowNewDialog(true);
+      return new Promise<NewDocumentBlankParams | null>((resolve) => {
+        newResolverRef.current = resolve;
+      });
+    },
+    [isWorkspaceShell]
+  );
 
   // A provider that goes away with a New dialog waiting settles that request as cancelled rather than leaving the
   // caller's promise pending for good.
@@ -1109,6 +1118,8 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     setShowNewDialog(false);
   };
 
+  const refuseNewImage = () => newRefusalRef.current?.() ?? null;
+
   const handleNewImageClose = () => {
     newResolverRef.current?.(null);
     newResolverRef.current = null;
@@ -1127,7 +1138,9 @@ export const FileProvider = ({ children }: FileProviderProps) => {
     <FileContext.Provider value={value}>
       <SaveDialogLiveStoreContext.Provider value={connectLiveStore}>{children}</SaveDialogLiveStoreContext.Provider>
       <span ref={setFilePickerHost} hidden />
-      {showNewDialog && <NewImageDialog onClose={handleNewImageClose} onCreate={handleNewImageCreate} />}
+      {showNewDialog && (
+        <NewImageDialog onClose={handleNewImageClose} onCreate={handleNewImageCreate} refuseSubmit={refuseNewImage} />
+      )}
       {showSaveDialog && (
         <SaveDialog
           key={`${stripOutputFileExtension(fileInput?.fileName ?? '')}#${saveDialogGeneration}`}
