@@ -252,7 +252,7 @@ const FeatherMagneticLasso: React.FC<{}> = () => {
         <div className="flex min-w-56 items-start gap-2 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] text-blue-800 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-300">
           <div>
             <div>Click to start → Move along edge → Click anchors → double-click closes</div>
-            <div className="mt-1 text-[9px] opacity-75">
+            <div className="mt-1 text-[9px] dark:opacity-75">
               Alt disables magnet • Backspace removes anchor • Esc cancels
             </div>
           </div>
