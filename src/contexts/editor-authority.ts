@@ -1,4 +1,4 @@
-import type { Action, StoreData } from './StoreContext.tsx';
+import type { Action, HistoryPlanCommit, StoreData } from './StoreContext.tsx';
 import type { DocumentSlice } from './document-slice.ts';
 import { UNINITIALIZED_DOCUMENT_ID } from '../engine/workspace/store-session.ts';
 import {
@@ -17,6 +17,8 @@ type CloseIntent = Readonly<{
   transition: 'parked' | 'last' | 'park' | Readonly<{ incoming: DocumentSlice }>;
 }>;
 type Intent = AddIntent | SwitchIntent | CloseIntent;
+/** The writes a command that holds the page may permit for itself: a public action, or the private commit of a History plan. */
+export type OperationWrite = Action | HistoryPlanCommit;
 /**
  * The page held for one semantic command of this Store. `permit` is bound to this exact operation, not to whichever one holds the
  * page now: it lets the command make one write that it would otherwise be refused (the exact action object, once), only while this
@@ -25,7 +27,7 @@ type Intent = AddIntent | SwitchIntent | CloseIntent;
  */
 export type EditorOperation = HeldOperation &
   Readonly<{
-    permit(action: Action): boolean;
+    permit(action: OperationWrite): boolean;
     /** Whether this exact operation is the Store's current one and was judged ready: asked, and nothing is spent or decided by it. */
     admits(): boolean;
   }>;
@@ -46,7 +48,7 @@ export function isAdmittedOperation(candidate: unknown): candidate is EditorOper
  * operation gives a permit, and only once for this object; false refuses the write. Nothing outside this module gives a permit, so a
  * write that claims to be a command's own goes through here.
  */
-export function submitOwnWrite(owned: EditorOperation, action: Action): boolean {
+export function submitOwnWrite(owned: EditorOperation, action: OperationWrite): boolean {
   return isAdmittedOperation(owned) && owned.permit(action);
 }
 /** The page held for one semantic command of this Store, or why it could not be. */
@@ -140,8 +142,12 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
   const spentActions = new WeakMap<Action, ActiveOwner>();
   // The one operation of this Store lifetime. A hook is instantiated in several places and a closed drawer is not an unmount, so the
   // Store's authority owns it, and `unmount` ends it.
-  // With the writes it has permitted for itself, by the exact action object, each once: they live and die with it.
-  let operation: { readonly held: HeldOperation; readonly permits: WeakSet<Action> } | null = null;
+  // With the writes it has permitted for itself, by the exact action object, each once ever: given, then spent, and never given again.
+  // They live and die with it.
+  let operation: { readonly held: HeldOperation; readonly permits: WeakMap<OperationWrite, 'given' | 'spent'> } | null =
+    null;
+  // What THIS authority issued: a Store believes its own operation and no other (a genuine one of another Store is not its command).
+  const issuedHere = new WeakSet<object>();
 
   function acquire(intent: Intent) {
     if (!live || active || (readState && readState() !== intent.outgoing)) return null;
@@ -197,20 +203,21 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
       result.held.release();
       return { refused: 'unmounted' };
     }
-    const mine = { held: result.held, permits: new WeakSet<Action>() };
+    const mine = { held: result.held, permits: new WeakMap<OperationWrite, 'given' | 'spent'>() };
     operation = mine;
     const admits = () => live && operation === mine && mine.held.ready();
     const bound: EditorOperation = Object.freeze({
       ...result.held,
-      permit(action: Action): boolean {
+      permit(action: OperationWrite): boolean {
         // This exact operation, still the Store's current one, ready: an ended command, or a retained continuation of it, is none.
-        if (!admits()) return false;
-        mine.permits.add(action);
+        if (!admits() || mine.permits.has(action)) return false;
+        mine.permits.set(action, 'given');
         return true;
       },
       admits,
     });
     issued.add(bound);
+    issuedHere.add(bound);
     return { held: bound };
   }
 
@@ -218,17 +225,32 @@ export function createEditorAuthority(readState?: () => StoreData, page: () => O
    * The Store's gate: whether this exact action is the one write that the command which holds the page now permitted for itself.
    * Spent by being asked. (A permit is only ever given to an operation that was ready, and a judgement is never revised.)
    */
-  function takePermit(action: Action): boolean {
+  function takePermit(action: OperationWrite): boolean {
     const mine = operation;
-    if (!live || !mine?.held.ready() || !mine.permits.has(action)) return false;
-    mine.permits.delete(action);
+    if (!live || !mine?.held.ready() || mine.permits.get(action) !== 'given') return false;
+    mine.permits.set(action, 'spent');
     return true;
+  }
+
+  /**
+   * Whether `candidate` is the operation THIS authority issued, and it is still the current, ready one. Only an observation: the Store
+   * offers it to the hooks that must not believe a command that is not this Store's (a flush could otherwise close a draft, an overlay
+   * or a preview on the word of another Store's operation).
+   */
+  function ownsReadyOperation(candidate: unknown): boolean {
+    return (
+      typeof candidate === 'object' &&
+      candidate !== null &&
+      issuedHere.has(candidate) &&
+      (candidate as EditorOperation).admits()
+    );
   }
 
   return {
     acquire,
     holdOperation,
     takePermit,
+    ownsReadyOperation,
     /** The actual Workspace controller is owned by this Store lifetime, not a nested provider mount. */
     workspace<T>(create: () => T): T {
       if (workspaceOwner === undefined) workspaceOwner = create();
