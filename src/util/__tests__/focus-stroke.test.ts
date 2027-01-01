@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   FOCUS_SPACING,
   blendThroughCoverage,
+  blendThroughCoverageInPlace,
   blendThroughCoveragePremultiplied,
+  blendThroughCoveragePremultipliedInPlace,
   focusStrokeCoverage,
   paddedCoverageBounds,
 } from '../focus-stroke.ts';
@@ -311,5 +313,127 @@ describe('paddedCoverageBounds', () => {
       width: 3,
       height: 3,
     });
+  });
+});
+
+/*
+ * PEWORK-2092. The two loops as they stood when they always wrote into a clone of `source` (revision
+ * 6fe0eada4), frozen here. The public functions now delegate to the in-place forms, so comparing those two
+ * with each other would prove nothing.
+ */
+const clampedAmount = (strength0to100: number) =>
+  (Number.isFinite(strength0to100) ? Math.min(100, Math.max(0, strength0to100)) : 0) / 100;
+
+const cloningStraight = (
+  source: Uint8ClampedArray,
+  filtered: Uint8ClampedArray,
+  coverage: Float32Array,
+  strength0to100: number
+) => {
+  const amount = clampedAmount(strength0to100);
+  const out = new Uint8ClampedArray(source);
+  if (amount === 0) return out;
+  for (let pixel = 0; pixel < coverage.length; pixel++) {
+    const weight = coverage[pixel] * amount;
+    if (!(weight > 0)) continue;
+    const base = pixel * 4;
+    for (let channel = 0; channel < 4; channel++) {
+      const from = source[base + channel];
+      out[base + channel] = Math.round(from + (filtered[base + channel] - from) * weight);
+    }
+  }
+  return out;
+};
+
+const cloningPremultiplied = (
+  source: Uint8ClampedArray,
+  filtered: Uint8ClampedArray,
+  coverage: Float32Array,
+  strength0to100: number
+) => {
+  const amount = clampedAmount(strength0to100);
+  const out = new Uint8ClampedArray(source);
+  if (amount === 0) return out;
+  for (let pixel = 0; pixel < coverage.length; pixel++) {
+    const weight = coverage[pixel] * amount;
+    if (!(weight > 0)) continue;
+    const base = pixel * 4;
+    const sourceAlpha = source[base + 3];
+    const filteredAlpha = filtered[base + 3];
+    const alpha = sourceAlpha + (filteredAlpha - sourceAlpha) * weight;
+    const alphaByte = Math.round(alpha);
+    out[base + 3] = alphaByte;
+    if (alphaByte === 0) {
+      out[base] = 0;
+      out[base + 1] = 0;
+      out[base + 2] = 0;
+      continue;
+    }
+    for (let channel = 0; channel < 3; channel++) {
+      const from = source[base + channel] * sourceAlpha;
+      const to = filtered[base + channel] * filteredAlpha;
+      out[base + channel] = Math.round((from + (to - from) * weight) / alpha);
+    }
+  }
+  return out;
+};
+
+describe.each([
+  ['straight', blendThroughCoverage, blendThroughCoverageInPlace, cloningStraight],
+  ['premultiplied', blendThroughCoveragePremultiplied, blendThroughCoveragePremultipliedInPlace, cloningPremultiplied],
+] as const)('%s blend written over an owned source', (_name, cloning, inPlace, frozen) => {
+  /** Mulberry32, so a failing case reproduces. */
+  const random = (() => {
+    let seed = 2092;
+    return () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), seed | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  })();
+  const pick = <T>(values: readonly T[]): T => values[Math.floor(random() * values.length)];
+  const byte = () => Math.floor(random() * 256);
+  const alpha = () => pick([0, 1, 254, 255, byte()]);
+  const bytes = (pixels: number) =>
+    Uint8ClampedArray.from({ length: pixels * 4 }, (_, i) => (i % 4 === 3 ? alpha() : byte()));
+  const strengths = [0, 100, 50, 33.3, 0.001, 99.999, -5, 250, Number.NaN, Number.POSITIVE_INFINITY];
+
+  it('gives the bytes of the cloning loop, leaving the filtered pixels and the coverage alone', () => {
+    let changed = 0;
+    for (let trial = 0; trial < 2000; trial++) {
+      const pixels = 1 + Math.floor(random() * 24);
+      const source = bytes(pixels);
+      const filtered = bytes(pixels);
+      const coverage = Float32Array.from({ length: pixels }, () => pick([0, -1, Number.NaN, 1, 0.5, 1e-9, random()]));
+      const strength = pick([...strengths, random() * 100]);
+      const expected = Array.from(frozen(source, filtered, coverage, strength));
+
+      const target = new Uint8ClampedArray(source);
+      const filteredBefore = Array.from(filtered);
+      const coverageBefore = Array.from(coverage);
+      expect(inPlace(target, filtered, coverage, strength)).toBeUndefined();
+      expect(Array.from(target), `trial ${trial} strength ${strength}`).toEqual(expected);
+      expect(Array.from(filtered)).toEqual(filteredBefore);
+      expect(Array.from(coverage)).toEqual(coverageBefore);
+
+      // The public form keeps its contract: same bytes, in a new array, source untouched.
+      const sourceBefore = Array.from(source);
+      const out = cloning(source, filtered, coverage, strength);
+      expect(out).not.toBe(source);
+      expect(Array.from(out)).toEqual(expected);
+      expect(Array.from(source)).toEqual(sourceBefore);
+      if (expected.some((value, i) => value !== sourceBefore[i])) changed++;
+    }
+    expect(changed).toBeGreaterThan(500);
+  });
+
+  it.each([
+    ['filtered', 4, 8, 1],
+    ['coverage', 8, 8, 1],
+  ])('refuses a %s of another extent without writing', (_what, targetLength, filteredLength, pixels) => {
+    const target = new Uint8ClampedArray(targetLength).fill(9);
+    expect(() => inPlace(target, new Uint8ClampedArray(filteredLength), full(pixels, 1), 100)).toThrow(RangeError);
+    expect(Array.from(target)).toEqual(Array.from({ length: targetLength }, () => 9));
   });
 });

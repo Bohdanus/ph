@@ -5,7 +5,7 @@ import { gaussianBlurRgba8, gaussianWeights } from '../filters/gaussian.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import {
   FOCUS_SPACING,
-  blendThroughCoveragePremultiplied,
+  blendThroughCoveragePremultipliedInPlace,
   focusStrokeCoverage,
   paddedCoverageBounds,
 } from '../util/focus-stroke.ts';
@@ -190,7 +190,8 @@ const blurStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, args: 
   }
 
   const filtered = gaussianBlurRgba8(source, region.width, region.height, radius);
-  source.set(blendThroughCoveragePremultiplied(source, filtered, regionCoverage, args.strength));
+  // `source` is this call's private read-back and the blur has finished with it, so it takes the blend itself.
+  blendThroughCoveragePremultipliedInPlace(source, filtered, regionCoverage, args.strength);
   ctx.putImageData(image, region.left, region.top);
 };
 
