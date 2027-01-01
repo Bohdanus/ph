@@ -2,7 +2,12 @@ import { brushDabCenters, tipAlphaAt, type BrushTipSettings } from './brush-engi
 import { forEachPixelInRect } from './pixels.ts';
 import type { Point, Pos, Size } from '../contexts/general-types.ts';
 import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from './selection-mask.ts';
-import { createSelectionAlphaMask, createSelectionRegionMask, type SelectionProcessorSnapshot } from './selection.ts';
+import {
+  createSelectionAlphaMask,
+  createSelectionRegionMask,
+  rasterSelectionRegionBounds,
+  type SelectionProcessorSnapshot,
+} from './selection.ts';
 
 /**
  * The per-pixel coverage field of a brush STROKE: a `Float32Array` of the size's pixel
@@ -140,17 +145,36 @@ export const buildRegionalStrokeCoverage = (
 type SelectionWindow = { alpha: Uint8Array; bounds: Pos };
 
 /**
+ * Whether the regional mask of a packed selection can stand for the whole one without being refused. A raster within the
+ * selection pixel limit always can. Over it, what the selection reaches must be within the limit, on whole-pixel sides,
+ * under a feather the distance transform reads as a distance, and with the snapshot complete: the two masks do not read
+ * a missing `antiAlias` or `points` alike (PEWORK-2109). Nothing is allocated to answer.
+ */
+const regionWithinLimit = (
+  { points, antiAlias, featherRadius }: SelectionProcessorSnapshot,
+  mask: NonNullable<SelectionProcessorSnapshot['rasterMask']>,
+  size: Size
+): boolean => {
+  if (size.width * size.height <= MAX_RASTER_SELECTION_PIXELS) return true;
+  if (!Number.isInteger(size.width) || !Number.isInteger(size.height)) return false;
+  if (!Array.isArray(points) || typeof antiAlias !== 'boolean') return false;
+  if (featherRadius < 0 || featherRadius >= 1_000_000) return false;
+  const reach = rasterSelectionRegionBounds(mask, featherRadius, size);
+  return !reach || reach.width * reach.height <= MAX_RASTER_SELECTION_PIXELS;
+};
+
+/**
  * The selection's coverage over no more of the raster than it can reach, where that is known to equal the whole-raster
- * mask: a readable packed selection, whose pixels and feather halo have computable bounds. Anything else, and a raster
- * over the selection pixel limit (where the regional mask may refuse), is answered over the whole raster.
+ * mask: a readable packed selection, whose pixels and feather halo have computable bounds. Anything else, and one that
+ * reaches more than the selection pixel limit (which the regional mask refuses), is answered over the whole raster.
  */
 const selectionWindow = (size: Size, selection: SelectionProcessorSnapshot): SelectionWindow => {
   const { rasterMask, featherRadius } = selection;
   if (
     rasterMask &&
     [rasterMask.x, rasterMask.y, featherRadius].every(Number.isFinite) &&
-    size.width * size.height <= MAX_RASTER_SELECTION_PIXELS &&
-    readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+    readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data }) &&
+    regionWithinLimit(selection, rasterMask, size)
   ) {
     return (
       createSelectionRegionMask(selection, size) ?? {
