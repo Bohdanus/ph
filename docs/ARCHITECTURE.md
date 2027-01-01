@@ -378,7 +378,18 @@ back (`settle`) while the page is still held, the page is released, then
 `retryDisplayBacking()` (the display backing grows only once nothing holds the page). A
 refusal, a debt seen at any point or a cancelled wait ends that intent with one truthful
 notice, and nothing is retried or resumed under the old owner: the next command is a fresh
-intent with a fresh owner. A second command while one runs is dropped, not queued. When the
+intent with a fresh owner. The intent is captured by the caller in the tick of the click and
+handed through `run(label, intent)` to `plan(intent)`, never read from anything shared that a
+second click could rewrite; the owner is asked again (`operation.admits()`) right after the wait
+and before the Text flush, which receives that exact operation. What follows a decision already
+made (the refusal notice, the waiting notice, the display-backing retry after the release) reports
+its failure and never replaces a published result, a refusal, or the primary error of a publication
+that threw. The Store enforces the same rule from its side: `publishHistoryPlan` takes one
+offer per operation, whatever it came to (a publication, a refusal, a debt, a throw), asks
+`ownsReadyOperation` first (an operation that is not this Store's, or not ready yet, is refused
+without being marked, so asking too early does not end the intent), and refuses a second offer on
+the same operation before any producer starts; a fresh command has its own operation. A second
+command while one runs is dropped, not queued. When the
 canvas cannot be put back the command keeps the page and the copy (`recovering()`), refuses
 new commands with `recovery-required`, and `recover()` tries once per call; a canvas the
 command no longer held asks for one coalesced redraw of the accepted state. It has no

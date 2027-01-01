@@ -13,7 +13,7 @@ import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
 import { OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION } from '../../util/constants.ts';
 import * as durableCompositor from '../durable-compositor.ts';
 import type { DurableComposite } from '../durable-compositor.ts';
-import type { EditorAuthority } from '../editor-authority.ts';
+import type { EditorAuthority, EditorOperation } from '../editor-authority.ts';
 import { deriveSetDocumentFrameEntry } from '../history-adapter.ts';
 import { createHistoryCommands, type HistoryCommandEnd, type HistoryCommandPorts } from '../history-command.ts';
 import type { HistoryItem } from '../history-types.ts';
@@ -62,6 +62,10 @@ function layer(): Layer {
     source: { kind: 'blank', color: '#ffffff', opacity: 1, isBedrock: false, pos },
   };
 }
+
+/** What a click captures: the row to go to. It reaches `plan` as it was captured, whatever a later click does. */
+type Intent = Readonly<{ historyId: string }>;
+const toBaseline: Intent = { historyId: 'baseline' };
 
 type Mounted = {
   store: () => StoreData;
@@ -194,7 +198,7 @@ function canvasWithWidthFault() {
   return { canvas, fault };
 }
 
-function harness(overrides: Partial<HistoryCommandPorts> = {}, canvas?: HTMLCanvasElement) {
+function harness(overrides: Partial<HistoryCommandPorts<Intent>> = {}, canvas?: HTMLCanvasElement) {
   vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(composed());
   const mounted = mountOpen();
   const visible = canvas ?? document.createElement('canvas');
@@ -203,23 +207,23 @@ function harness(overrides: Partial<HistoryCommandPorts> = {}, canvas?: HTMLCanv
     visible.height = cropped.height;
   }
   const calls = {
-    flush: vi.fn(() => true),
+    flush: vi.fn((_operation: EditorOperation) => true),
     retryDisplayBacking: vi.fn(),
     requestRedraw: vi.fn(),
     notify: vi.fn(),
     afterPublished: vi.fn(),
-    plan: vi.fn((): HistoryPlan => {
+    plan: vi.fn((intent: Readonly<Intent>): HistoryPlan => {
       const state = mounted.store();
       // The five things the plan was made against, copied: the state object itself is live and would follow a later write.
       const { documentId, documentRevision, branchRevision, historyIndex, history } = state;
       return {
         base: { documentId, documentRevision, branchRevision, historyIndex, history },
-        request: { kind: 'jump', historyId: state.history[0].id },
+        request: { kind: 'jump', historyId: intent.historyId },
       };
     }),
     showWaiting: vi.fn(() => vi.fn()),
   };
-  const ports: HistoryCommandPorts = {
+  const ports: HistoryCommandPorts<Intent> = {
     hold: (label) => mounted.authority.holdOperation(label),
     owesMemory: () => pageView().hasUnsettledMemory(),
     flushText: calls.flush,
@@ -242,11 +246,11 @@ function harness(overrides: Partial<HistoryCommandPorts> = {}, canvas?: HTMLCanv
     afterPublished: calls.afterPublished,
     ...overrides,
   };
-  const commands = createHistoryCommands(ports);
-  const press = async (label = 'Undo'): Promise<HistoryCommandEnd> => {
+  const commands = createHistoryCommands<Intent>(ports);
+  const press = async (label = 'Undo', intent: Intent = toBaseline): Promise<HistoryCommandEnd> => {
     let end: HistoryCommandEnd | undefined;
     await act(async () => {
-      end = await commands.run(label).done;
+      end = await commands.run(label, intent).done;
     });
     return end!;
   };
@@ -380,7 +384,7 @@ describe('a command the Store refuses after the paint', () => {
     expect(h.calls.retryDisplayBacking, 'and nothing that needs a free page is done').not.toHaveBeenCalled();
     expect(h.calls.notify).toHaveBeenCalledWith('recovery-required');
 
-    const second = h.commands.run('Undo');
+    const second = h.commands.run('Undo', toBaseline);
     expect(await second.done).toMatchObject({ status: 'refused', reason: 'recovery-required' });
     expect(replayProbe.calls, 'the second command started nothing').toBe(1);
 
@@ -406,7 +410,7 @@ describe('a command the Store refuses after the paint', () => {
     });
     let failure: unknown;
     await act(async () => {
-      await h.commands.run('Undo').done.catch((error: unknown) => (failure = error));
+      await h.commands.run('Undo', toBaseline).done.catch((error: unknown) => (failure = error));
     });
     expect(failure).toEqual(new Error('the publication failed'));
     expect([h.visible.width, h.visible.height], 'the canvas is back').toEqual([cropped.width, cropped.height]);
@@ -533,7 +537,7 @@ describe('the wait for an earlier holder', () => {
 
     let run!: ReturnType<typeof h.commands.run>;
     act(() => {
-      run = h.commands.run('Undo');
+      run = h.commands.run('Undo', toBaseline);
     });
     expect(h.calls.showWaiting).toHaveBeenCalledTimes(1);
     expect(h.calls.flush).not.toHaveBeenCalled();
@@ -561,7 +565,7 @@ describe('the wait for an earlier holder', () => {
     const earlier = pageView().holdHeavy('a background presentation', { optional: true })!;
     let run!: ReturnType<typeof h.commands.run>;
     act(() => {
-      run = h.commands.run('Undo');
+      run = h.commands.run('Undo', toBaseline);
     });
     expect(hide).not.toHaveBeenCalled();
     await act(async () => {
@@ -588,7 +592,7 @@ describe('the wait for an earlier holder', () => {
     const earlier = pageView().holdHeavy('a background presentation', { optional: true })!;
     let run!: ReturnType<typeof h.commands.run>;
     act(() => {
-      run = h.commands.run('Undo');
+      run = h.commands.run('Undo', toBaseline);
     });
     act(() => fire!());
     expect(await run.done).toMatchObject({ status: 'refused', reason: 'deadline' });
@@ -606,7 +610,7 @@ describe('the wait for an earlier holder', () => {
     const earlier = pageView().holdHeavy('a background presentation', { optional: true })!;
     let run!: ReturnType<typeof h.commands.run>;
     act(() => {
-      run = h.commands.run('Undo');
+      run = h.commands.run('Undo', toBaseline);
     });
     act(() => h.mounted.unmount());
     const end = await run.done;
@@ -617,45 +621,227 @@ describe('the wait for an earlier holder', () => {
     earlier();
   });
 
-  it('drops a second command while one runs, with a notice, and never queues it', async () => {
+  it('drops a second command while one runs, with a notice, and the first keeps exactly the intent it was given', async () => {
     const h = harness();
     const earlier = pageView().holdHeavy('a background presentation', { optional: true })!;
+    const intentA: Intent = { historyId: 'baseline' };
+    const intentB: Intent = { historyId: 'command-doc-crop' };
     let first!: ReturnType<typeof h.commands.run>;
     act(() => {
-      first = h.commands.run('Undo');
+      first = h.commands.run('Undo', intentA);
     });
 
-    const second = h.commands.run('Redo');
+    const second = h.commands.run('Redo', intentB);
 
     expect(await second.done).toMatchObject({ status: 'refused', reason: 'busy' });
     expect(h.calls.notify).toHaveBeenCalledWith('busy');
+    expect(h.calls.plan, 'the dropped click planned nothing').not.toHaveBeenCalled();
     await act(async () => {
       earlier();
       await first.done;
     });
     expect(replayProbe.calls, 'only the first ran').toBe(1);
+    expect(h.calls.plan).toHaveBeenCalledTimes(1);
+    expect(h.calls.plan).toHaveBeenCalledWith(intentA);
+    expect(
+      h.mounted.store().historyIndex,
+      'the first click went to its own row, not the one the dropped click asked for'
+    ).toBe(0);
     h.mounted.unmount();
   });
 });
 
 describe('a port that throws does not leave the page or the command stuck', () => {
-  it('lets the next command run when the page cannot do what it retries after the release, and the throw is not swallowed', async () => {
+  it('keeps a published command published when the page cannot do what it retries after the release, reports it once, and lets the next command run', async () => {
     let failing = true;
     const h = harness({
       retryDisplayBacking: () => {
         if (failing) throw new Error('the display backing could not grow');
       },
     });
-    let failure: unknown;
-    await act(async () => {
-      await h.commands.run('Undo').done.catch((error: unknown) => (failure = error));
-    });
-    expect(failure).toEqual(new Error('the display backing could not grow'));
+
+    const end = await h.press();
+
+    expect(end, 'the accepted result is the result').toMatchObject({ status: 'published' });
+    expect(h.mounted.store().historyIndex).toBe(0);
+    expect(console.error).toHaveBeenCalledWith(
+      'A History command could not retry the display backing',
+      expect.any(Error)
+    );
     expect(pageView().operationHeld(), 'the page was released first').toBe(false);
 
     failing = false;
-    const next = await h.press('Redo');
-    expect(next.status, 'not busy: the flag came back').not.toBe('refused');
+    const next = await h.press('Redo', { historyId: 'command-doc-crop' });
+    expect(next, 'not busy: the flag came back').toMatchObject({ status: 'published' });
+    expect(h.mounted.store().historyIndex, 'one navigation').toBe(1);
+    h.mounted.unmount();
+  });
+
+  it("keeps the Store's refusal when the display retry throws after it", async () => {
+    let debt: ReturnType<typeof oweMemory> | undefined;
+    const h = harness({
+      retryDisplayBacking: () => {
+        throw new Error('the display backing could not grow');
+      },
+      publish: (plan, operation, paint) =>
+        h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
+          const drawn = paint(layers, shown);
+          debt = oweMemory();
+          return drawn;
+        }),
+    });
+    const before = h.mounted.store();
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'memory', paint: { state: 'restored' } });
+    expect(h.mounted.store()).toBe(before);
+    expect(pageView().operationHeld()).toBe(false);
+    debt?.settle();
+    h.mounted.unmount();
+  });
+
+  it('keeps the primary error of a publication that threw when the display retry throws too', async () => {
+    const primary = new Error('the publication failed');
+    const h = harness({
+      retryDisplayBacking: () => {
+        throw new Error('the display backing could not grow');
+      },
+      publish: async () => {
+        throw primary;
+      },
+    });
+    let failure: unknown;
+    await act(async () => {
+      await h.commands.run('Undo', toBaseline).done.catch((error: unknown) => (failure = error));
+    });
+    expect(failure, 'the identity of the primary error').toBe(primary);
+    expect(pageView().operationHeld()).toBe(false);
+    h.mounted.unmount();
+  });
+
+  it('keeps the reason of a refusal when the notice that says it cannot be made', async () => {
+    const h = harness({
+      notify: () => {
+        throw new Error('the notice could not be shown');
+      },
+    });
+    const debt = oweMemory();
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'debt' });
+    expect(console.error).toHaveBeenCalledWith('A History command could not say why it ended', expect.any(Error));
+    debt.settle();
+    h.mounted.unmount();
+  });
+
+  it('does not let a waiting notice that cannot be shown or hidden change how the wait ended', async () => {
+    const shows = harness({
+      showWaiting: () => {
+        throw new Error('the notice could not be shown');
+      },
+    });
+    const earlierShown = pageView().holdHeavy('a background presentation', { optional: true })!;
+    let runShown!: ReturnType<typeof shows.commands.run>;
+    act(() => {
+      runShown = shows.commands.run('Undo', toBaseline);
+    });
+    await act(async () => {
+      earlierShown();
+      await runShown.done;
+    });
+    expect(await runShown.done).toMatchObject({ status: 'published' });
+    shows.mounted.unmount();
+    resetOpenPhysicalScopeForTests();
+
+    const hides = harness({
+      showWaiting: () => () => {
+        throw new Error('the notice could not be hidden');
+      },
+    });
+    const earlierHidden = pageView().holdHeavy('a background presentation', { optional: true })!;
+    let runHidden!: ReturnType<typeof hides.commands.run>;
+    act(() => {
+      runHidden = hides.commands.run('Undo', toBaseline);
+    });
+    await act(async () => {
+      earlierHidden();
+      await runHidden.done;
+    });
+    expect(await runHidden.done).toMatchObject({ status: 'published' });
+    expect(console.error).toHaveBeenCalledWith(
+      'A History command could not hide the waiting notice',
+      expect.any(Error)
+    );
+    hides.mounted.unmount();
+  });
+
+  it('still releases the page and puts the canvas back in recover() when the display retry throws', async () => {
+    const { canvas, fault } = canvasWithWidthFault();
+    let debt: ReturnType<typeof oweMemory> | undefined;
+    const h = harness(
+      {
+        retryDisplayBacking: () => {
+          throw new Error('the display backing could not grow');
+        },
+        publish: (plan, operation, paint) =>
+          h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
+            fault.after = 1;
+            const drawn = paint(layers, shown);
+            debt = oweMemory();
+            return drawn;
+          }),
+      },
+      canvas
+    );
+    expect(await h.press()).toMatchObject({ reason: 'recovery-required' });
+    fault.after = Infinity;
+
+    expect(h.commands.recover(), 'the disposition survives the retry').toEqual({ state: 'restored' });
+
+    expect([canvas.width, canvas.height]).toEqual([cropped.width, cropped.height]);
+    expect(h.commands.recovering()).toBe(false);
+    expect(pageView().operationHeld()).toBe(false);
+    debt?.settle();
+    h.mounted.unmount();
+  });
+
+  it('asks the owner again before the Text flush when it was revoked after the wait was ready', async () => {
+    const h = harness({
+      showWaiting: () => () => {
+        // The Store goes away as the notice is hidden: after the ready notice, before the continuation that would flush.
+        h.mounted.unmount();
+      },
+    });
+    const earlier = pageView().holdHeavy('a background presentation', { optional: true })!;
+    let run!: ReturnType<typeof h.commands.run>;
+    act(() => {
+      run = h.commands.run('Undo', toBaseline);
+    });
+    await act(async () => {
+      earlier();
+      await run.done;
+    });
+
+    expect(await run.done).toMatchObject({ status: 'refused', reason: 'operation' });
+    expect(h.calls.flush, 'no owned write with a revoked owner').not.toHaveBeenCalled();
+    expect(h.calls.plan).not.toHaveBeenCalled();
+    expect(replayProbe.calls).toBe(0);
+  });
+
+  it('hands the exact operation to the Text flush', async () => {
+    let heldOperation: EditorOperation | undefined;
+    const h = harness({
+      hold: (label) => {
+        const result = h.mounted.authority.holdOperation(label);
+        if ('held' in result) heldOperation = result.held;
+        return result;
+      },
+    });
+    await h.press();
+    expect(heldOperation).toBeDefined();
+    expect(h.calls.flush).toHaveBeenCalledWith(heldOperation);
     h.mounted.unmount();
   });
 
@@ -709,7 +895,7 @@ describe('a port that throws does not leave the page or the command stuck', () =
       },
     });
     await act(async () => {
-      await h.commands.run('Undo').done.catch(() => undefined);
+      await h.commands.run('Undo', toBaseline).done.catch(() => undefined);
     });
     expect(h.calls.requestRedraw).toHaveBeenCalledTimes(1);
     expect([h.visible.width, h.visible.height]).toEqual([cropped.width, cropped.height]);
