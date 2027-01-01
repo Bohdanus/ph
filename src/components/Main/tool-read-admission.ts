@@ -32,7 +32,7 @@ export function admitToolRead(tool: string, workingSetBytes: number): ToolReadAd
     return pageView().hasUnsettledMemory()
       ? refused(
           'over-memory-budget',
-          `${tool} did not start: memory from an earlier operation could not be released. Save your work and reload the page.`
+          `${tool} did not start: memory from an earlier operation could not be released, so editing and saving may be blocked. If you have to reload the page, unsaved changes may be lost.`
         )
       : refused(
           'over-memory-budget',
@@ -90,7 +90,7 @@ export const owedReadRefusal = (tool: string): RasterCommandRefusal | null =>
   pageView().hasUnsettledMemory()
     ? Object.freeze({
         code: 'over-memory-budget',
-        message: `${tool} changed nothing: memory from reading the picture could not be released. Save your work and reload the page.`,
+        message: `${tool} changed nothing: memory from reading the picture could not be released, so editing and saving may be blocked. If you have to reload the page, unsaved changes may be lost.`,
       })
     : null;
 
