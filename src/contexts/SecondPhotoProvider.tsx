@@ -968,9 +968,10 @@ export function SecondPhotoProvider({ children }: { children: ReactNode }) {
         // An ordinary message sits at the top, clear of the footer's photo carousel, until it is dismissed. The two that
         // cannot be dismissed let the pointer through. The reload warning sits above the carousel and footer, where it
         // covers no menu. The retry sits over the middle of the canvas, which refuses edits meanwhile: at the top the file
-        // notice of a refused command covers it, and at the bottom it covers the carousel on a narrow screen.
+        // notice of a refused command covers it, and at the bottom it covers the carousel on a narrow screen. It stays under
+        // the drawers, menus and dialogs, so a press meant for one of them never starts a retry.
         <div
-          className={`fixed ${terminalCustodyUnknown ? 'pointer-events-none bottom-36' : displayOwed ? 'pointer-events-none top-1/2 w-max -translate-y-1/2' : 'top-14'} left-1/2 z-[100] flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg`}
+          className={`fixed ${terminalCustodyUnknown ? 'pointer-events-none z-[100] bottom-36' : displayOwed ? 'pointer-events-none top-1/2 z-[45] w-max -translate-y-1/2' : 'top-14 z-[100]'} left-1/2 flex max-w-[min(90vw,32rem)] -translate-x-1/2 items-start gap-3 rounded bg-gray-900 px-4 py-2 text-sm text-white shadow-lg`}
         >
           <span role="status" aria-live="polite">
             {notice}

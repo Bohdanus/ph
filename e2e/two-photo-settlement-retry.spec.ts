@@ -493,15 +493,30 @@ test.describe('a second photo whose display the ledger will not charge', () => {
         await page.setViewportSize(size);
         await retry.click({ trial: true, timeout: 5000 });
         await dismiss.click({ trial: true, timeout: 5000 });
-        const top = (await dismiss.locator('..').boundingBox())!;
-        const bottom = (await retry.locator('..').boundingBox())!;
-        expect(top.y + top.height, `the notices stay apart at ${size.width} wide`).toBeLessThanOrEqual(bottom.y);
-        const carousel = (await page.getByTestId('photo-carousel').boundingBox())!;
-        const message = (await page.locator('[data-photo-notice]').first().boundingBox())!;
-        expect(bottom.y + bottom.height, `the carousel stays uncovered at ${size.width} wide`).toBeLessThanOrEqual(
-          Math.min(carousel.y, message.y)
-        );
+        // The layout is still moving for a moment after a resize, so the boxes are read until they hold.
+        await expect(async () => {
+          const top = (await dismiss.locator('..').boundingBox())!;
+          const bottom = (await retry.locator('..').boundingBox())!;
+          expect(top.y + top.height, `the notices stay apart at ${size.width} wide`).toBeLessThanOrEqual(bottom.y);
+          const carousel = (await page.getByTestId('photo-carousel').boundingBox())!;
+          const message = (await page.locator('[data-photo-notice]').first().boundingBox())!;
+          expect(bottom.y + bottom.height, `the carousel stays uncovered at ${size.width} wide`).toBeLessThanOrEqual(
+            Math.min(carousel.y, message.y)
+          );
+        }).toPass({ timeout: 5000 });
       }
+      // Still phone-sized here. An open drawer lies over the notice, so a press meant for one of its items starts no retry.
+      const under = (await retry.boundingBox())!;
+      await page.getByTestId('mobile-menu-button').click();
+      const drawer = page.getByRole('dialog', { name: 'Mobile Navigation Menu' });
+      await expect(drawer).toBeVisible();
+      const drawerTakesThePress = await page.evaluate(
+        ([x, y]) => !!document.elementFromPoint(x, y)?.closest('[aria-label="Mobile Navigation Menu"]'),
+        [under.x + under.width / 2, under.y + under.height / 2] as const
+      );
+      expect(drawerTakesThePress).toBe(true);
+      await drawer.getByRole('button', { name: 'Close menu' }).click();
+      await expect(drawer).toHaveCount(0);
       await page.setViewportSize(viewport);
 
       // The file notice closes on its own button and the retry notice stays. The next refused command raises it again.
