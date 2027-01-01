@@ -22,7 +22,7 @@ import { withTransientSelectionOutline, type SelectionRasterOutline } from '../.
 import {
   QUICK_SELECTION_SOURCE_TOOL,
   appendQuickSelectionStrokeSeeds,
-  createQuickSelectionAccumulator,
+  createQuickSelectionAccumulatorFromOwnedMask,
   createQuickSelectionPolygon,
   createQuickSelectionStrokeSeedSampler,
   growAlongStroke,
@@ -474,7 +474,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       const baseMask = activeSelection
         ? rasterizeSelectionState(activeSelection, size, { x: documentFrame.x, y: documentFrame.y })
         : null;
-      const accumulator = createQuickSelectionAccumulator(size, baseMask);
+      const accumulator = createQuickSelectionAccumulatorFromOwnedMask(size, baseMask);
       const seedSampler = createQuickSelectionStrokeSeedSampler(args.size);
       const point = getLocalCoords(event);
 

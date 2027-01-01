@@ -10,6 +10,7 @@ import { squareResolution, toDocumentResolution, type DocumentResolution } from 
 import { MAX_PSD_PIXELS, MAX_PSD_SIDE } from '../util/raster-limits.ts';
 import { psdLayerOrder, readPsdBackgroundMarker, type PsdBackgroundMarker } from './psd-background.ts';
 import { visitPsdRecords } from './psd-preflight.ts';
+import { putRgbaPixels, type RgbaImageData } from './raster-utils.ts';
 import { inflatePsdChannel } from './psd-zip-channel.ts';
 
 const MAX_PSD_LAYERS = 2000;
@@ -330,9 +331,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
       }
       const { canvas, ctx } = canvas2d(image ? image.width : 1, image ? image.height : 1, owned);
       if (image) {
-        const data = ctx.createImageData(image.width, image.height);
-        data.data.set(image.data);
-        ctx.putImageData(data, 0, 0);
+        putRgbaPixels(ctx, image as RgbaImageData);
       } else {
         warn('No raster preview; kept as a transparent 1x1 layer.');
       }
@@ -400,9 +399,7 @@ export async function loadPsd(buffer: ArrayBuffer, options: LoadPsdOptions = {})
         }
         assertDecodedRgba(image, 'composite');
         const { canvas, ctx } = canvas2d(size.width, size.height, owned);
-        const data = ctx.createImageData(size.width, size.height);
-        data.data.set(image.data);
-        ctx.putImageData(data, 0, 0);
+        putRgbaPixels(ctx, image as RgbaImageData);
         const id = uuidv4();
         layers[id] = {
           id,

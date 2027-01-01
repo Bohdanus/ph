@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+  type RefObject,
+} from 'react';
 import { isEqual } from 'lodash-es';
 import { ROTATE_HANDLE_OFFSET, useRect } from '../../hooks/useRect.ts';
 import { MAX_DOCUMENT_FRAME_SIDE, useLayers } from '../../contexts/useLayer.ts';
@@ -22,6 +31,8 @@ import {
 import { drawLayersToCanvas } from '../../contexts/layer-renderer.ts';
 import { getSortedLayersArray } from '../../contexts/layer-utils.ts';
 import { useDevicePixelRatio } from '../../hooks/useDevicePixelRatio.ts';
+import { useRectDragClaim } from '../../hooks/useRectDragClaim.ts';
+import { foregroundPageOperationHeld } from '../../contexts/foreground-authority.ts';
 import { useDisplayBackingRevision } from '../../contexts/display-backing.ts';
 import { effectiveViewZoom } from '../../contexts/view-state.ts';
 
@@ -453,6 +464,9 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       } else if (event.key === 'Escape') {
         // A key still held after it dismissed something must not go on to cancel the crop.
         if (event.repeat || !cropKeysRef.current.hasDraft) return;
+        // While a command holds the page the draft is frozen, and Escape is that command's own cancel: this capture handler neither
+        // clears the draft nor swallows the key before the command's cancel can see it (PEMSG-11356).
+        if (foregroundPageOperationHeld()) return;
         event.preventDefault();
         event.stopPropagation();
         cropKeysRef.current.cancel();
@@ -648,6 +662,9 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     [cropGuideSample, totalSize]
   );
 
+  // A press is claimed before `useRect` sees it, so a command that holds the page refuses it and a drag in flight refuses a command.
+  const rectClaim = useRectDragClaim('crop-box');
+
   const { pointerHandlers, rectHandles, pointerState } = useRect({
     imageSize: totalSize,
     initialRect,
@@ -721,6 +738,16 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     onCancel: () => setPainted(null),
   });
   const redrawCropChrome = rectHandles.redraw;
+  const isPressed = () => pointerState.isMouseDown.current;
+  const claimedPointerHandlers = {
+    ...pointerHandlers,
+    onPointerDown: (event: PointerEvent<HTMLDivElement>) =>
+      void rectClaim.press(event, pointerHandlers.onPointerDown, isPressed),
+    onPointerUp: (event: PointerEvent<HTMLDivElement>) =>
+      void rectClaim.settle(event, pointerHandlers.onPointerUp, isPressed),
+    onPointerCancel: (event: PointerEvent<HTMLDivElement>) =>
+      void rectClaim.settle(event, pointerHandlers.onPointerCancel, isPressed),
+  };
 
   const previousBackingRef = useRef(`${dpr}:${backingRevision}`);
   useEffect(() => {
@@ -783,8 +810,8 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     <div
       className={`${className} cursor-crop`}
       data-rotation={angle}
-      {...pointerHandlers}
-      onLostPointerCapture={pointerHandlers.onPointerCancel}
+      {...claimedPointerHandlers}
+      onLostPointerCapture={claimedPointerHandlers.onPointerCancel}
       onDragStart={(event) => event.preventDefault()}
     >
       {painted && angle === 0 && (

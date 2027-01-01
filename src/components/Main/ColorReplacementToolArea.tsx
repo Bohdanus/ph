@@ -5,7 +5,7 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import {
-  createColorReplacementPlan,
+  createBoundedColorReplacementPlan,
   readLayerImageData,
   samplePixelAt,
   COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
@@ -466,7 +466,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
         return false;
       }
 
-      return createColorReplacementPlan(imageData, commitArgs) !== null;
+      return createBoundedColorReplacementPlan(imageData, commitArgs) !== null;
     };
     // One owner from the read to the committed edit.
     const owner = admitRead(gesture.layerId, toolWorkingSetBytes(stagedSizeOf(layer, bitmap), 4, PLAN_BYTES_PER_PIXEL));

@@ -4,7 +4,7 @@ import { UNSHARP_MIN_AMOUNT, unsharpMask } from '../filters/unsharp-mask.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import {
   FOCUS_SPACING,
-  blendThroughCoverage,
+  blendThroughCoverageInPlace,
   focusStrokeCoverage,
   paddedCoverageBounds,
 } from '../util/focus-stroke.ts';
@@ -361,11 +361,12 @@ const sharpenStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, arg
     params.radius,
     0
   ).data;
-  const blended = blendThroughCoverage(source, filtered, regionCoverage, args.strength);
+  // `source` is this call's private copy and the mask has finished with it, so it takes the blend itself.
+  blendThroughCoverageInPlace(source, filtered, regionCoverage, args.strength);
 
   for (let row = 0; row < region.height; row++) {
     const frameIndex = (region.top + row) * extent.width + region.left;
-    data.set(blended.subarray(row * rowBytes, (row + 1) * rowBytes), frameIndex * 4);
+    data.set(source.subarray(row * rowBytes, (row + 1) * rowBytes), frameIndex * 4);
   }
   ctx.putImageData(frame, 0, 0);
 };

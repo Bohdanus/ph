@@ -22,6 +22,7 @@ import { useLayers } from '../../contexts/useLayer.ts';
 import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { getTextLayerByPoint, textLayerEditRefusal, textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
+import { useRectDragClaim } from '../../hooks/useRectDragClaim.ts';
 import type { Ctx2D, RectXY, RectXYSorted } from '../../contexts/general-types.ts';
 
 type TextToolAreaProps = {
@@ -128,6 +129,9 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
   const pressRef = useRef<{ x: number; y: number } | null>(null);
   const releaseRef = useRef<{ x: number; y: number } | null>(null);
 
+  // A press is claimed before `useRect` sees it, so a command that holds the page refuses it and a drag in flight refuses a command.
+  const rectClaim = useRectDragClaim('text-box');
+
   const { rectHandles, pointerHandlers, pointerState } = useRect({
     imageSize: totalSize,
     initialRect: args.rect,
@@ -162,6 +166,8 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     },
     onRepaint: redrawDraftChrome,
     onChangeEnd: (rect: RectXYSorted) => {
+      // First: the implicit commit below refuses while a gesture is open, and this drag's own claim is no reason to refuse it.
+      rectClaim.release();
       // Whether this press PLACED a box or merely acted on one that was already there. A press that
       // began inside an existing draft, or on one of its handles, is a move or a resize — and it must
       // not change what kind of box the draft is. Only `useRect` can answer it, because only
@@ -309,7 +315,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       return getTextLayerByPoint(layers, documentPoint, args.rect ? args.editingLayerId : undefined);
     };
 
-    return {
+    const handlers = {
       onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
         pressRef.current = { x: event.clientX, y: event.clientY };
         if (event.button === 0) {
@@ -365,8 +371,18 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
         releaseRef.current = { x: event.clientX, y: event.clientY };
         pointerHandlers.onPointerUp(event);
       },
-      onPointerCancel: pointerHandlers.onPointerCancel,
-      onLostPointerCapture: pointerHandlers.onPointerCancel,
+    };
+    const isPressed = () => isMouseDownRef.current;
+    const cancelled = (event: React.PointerEvent<HTMLDivElement>) =>
+      rectClaim.settle(event, pointerHandlers.onPointerCancel, isPressed);
+    return {
+      ...handlers,
+      onPointerDown: (event: React.PointerEvent<HTMLDivElement>) =>
+        void rectClaim.press(event, handlers.onPointerDown, isPressed),
+      onPointerUp: (event: React.PointerEvent<HTMLDivElement>) =>
+        void rectClaim.settle(event, handlers.onPointerUp, isPressed),
+      onPointerCancel: cancelled,
+      onLostPointerCapture: cancelled,
     };
   }, [
     activeLayerId,
@@ -383,6 +399,7 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
     isMouseDownRef,
     layers,
     pointerHandlers,
+    rectClaim,
     requestTextEditFocus,
     setActiveLayer,
     setToolArgs,

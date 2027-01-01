@@ -99,6 +99,131 @@ describe('imageDataToImage input domain', () => {
   });
 });
 
+/**
+ * `ImageData` here is a stand-in, because jsdom has none: it keeps the view it is given, as the native constructor
+ * does. What the real constructor accepts, and the image that results, is proved in `e2e/decoded-rgba-upload.spec.ts`.
+ */
+describe('imageDataToImage uploads without a second RGBA copy (PEWORK-2090)', () => {
+  const pixels = [1, 2, 3, 255, 4, 5, 6, 128];
+  const sentinel = [9, 9, 9, 9];
+  const constructed = vi.fn();
+  class ViewImageData {
+    readonly data: Uint8ClampedArray;
+    readonly width: number;
+    readonly height: number;
+    constructor(data: Uint8ClampedArray, width: number, height: number) {
+      constructed();
+      this.data = data;
+      this.width = width;
+      this.height = height;
+    }
+  }
+
+  let puts: ImageData[];
+  let canvases: HTMLCanvasElement[];
+  const createImageData = vi.fn((width: number, height: number) => ({
+    width,
+    height,
+    data: new Uint8ClampedArray(width * height * 4),
+  }));
+  const putImageData = vi.fn((image: ImageData) => void puts.push(image));
+
+  beforeEach(() => {
+    puts = [];
+    canvases = [];
+    constructed.mockReset();
+    createImageData.mockClear();
+    putImageData.mockReset().mockImplementation((image) => void puts.push(image));
+    vi.stubGlobal('ImageData', ViewImageData);
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(function (this: HTMLCanvasElement) {
+      canvases.push(this);
+      return { createImageData, putImageData } as unknown as CanvasRenderingContext2D;
+    });
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
+  /** The pixels 4 bytes into a larger buffer, with sentinels on both sides. */
+  const subview = (Kind: typeof Uint8Array | typeof Uint8ClampedArray, buffer: ArrayBufferLike) => {
+    const whole = new Uint8Array(buffer);
+    whole.set([...sentinel, ...pixels, ...sentinel]);
+    return { whole, data: new Kind(buffer as ArrayBuffer, 4, 8) };
+  };
+  const released = () => canvases.map(({ width, height }) => [width, height]);
+
+  it.each([Uint8Array, Uint8ClampedArray])('hands over the same byte range of a %o subview', async (Kind) => {
+    const { whole, data } = subview(Kind, new ArrayBuffer(16));
+
+    const pending = imageDataToImage({ data, width: 2, height: 1 }, 'x');
+
+    // Released before the load starts, as with a copied raster.
+    expect(released()).toEqual([[0, 0]]);
+    expect(createImageData).not.toHaveBeenCalled();
+    expect(puts[0].data.buffer).toBe(whole.buffer);
+    expect([puts[0].data.byteOffset, puts[0].data.byteLength, puts[0].width, puts[0].height]).toEqual([4, 8, 2, 1]);
+    expect(Array.from(puts[0].data)).toEqual(pixels);
+    expect(Array.from(whole)).toEqual([...sentinel, ...pixels, ...sentinel]);
+    await expect(pending).resolves.toBe(images[0]);
+  });
+
+  it.each([
+    ['there is no ImageData constructor', undefined, new ArrayBuffer(16)],
+    [
+      'the constructor refuses the view',
+      class {
+        constructor() {
+          throw new TypeError('refused');
+        }
+      },
+      new ArrayBuffer(16),
+    ],
+    ['the buffer is shared', ViewImageData, new SharedArrayBuffer(16)],
+  ])('copies an offset view when %s', async (_label, constructor, buffer) => {
+    vi.stubGlobal('ImageData', constructor);
+    const { whole, data } = subview(Uint8Array, buffer);
+
+    await imageDataToImage({ data, width: 2, height: 1 }, 'x');
+
+    expect(createImageData).toHaveBeenCalledExactlyOnceWith(2, 1);
+    expect(puts[0].data.buffer).not.toBe(whole.buffer);
+    expect(Array.from(puts[0].data)).toEqual(pixels);
+  });
+
+  it('keeps the zero-filled remainder of a short buffer rather than offering it to the constructor', async () => {
+    await imageDataToImage({ data: new Uint8Array([9, 9, 9]), width: 1, height: 1 }, 'x');
+
+    expect(constructed).not.toHaveBeenCalled();
+    expect(Array.from(puts[0].data)).toEqual([9, 9, 9, 0]);
+  });
+
+  it('keeps the RangeError of a long buffer', () => {
+    expect(() => imageDataToImage({ data: new Uint8Array(24), width: 1, height: 1 }, 'x')).toThrow(RangeError);
+
+    expect(constructed).not.toHaveBeenCalled();
+    expect(putImageData).not.toHaveBeenCalled();
+    expect(released()).toEqual([[0, 0]]);
+  });
+
+  it.each(['putImageData', 'toDataURL'] as const)(
+    'releases the canvas and starts no load or copy when %s fails',
+    (step) => {
+      const failure = new Error(step);
+      const fail = () => {
+        throw failure;
+      };
+      if (step === 'putImageData') putImageData.mockImplementation(fail);
+      else vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockImplementation(fail);
+      const { data } = subview(Uint8Array, new ArrayBuffer(16));
+
+      expect(() => imageDataToImage({ data, width: 2, height: 1 }, 'x')).toThrow(failure);
+
+      expect(putImageData).toHaveBeenCalledTimes(1);
+      expect(createImageData).not.toHaveBeenCalled();
+      expect(released()).toEqual([[0, 0]]);
+      expect(images).toEqual([]);
+    }
+  );
+});
+
 describe('getCanvasImageData argument forwarding', () => {
   it.each([
     ['a 1x1 canvas', 1, 1],

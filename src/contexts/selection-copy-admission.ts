@@ -31,6 +31,8 @@ export function selectionCopyBytesPerPixel(selection: Selection): number {
  * What decoding a packed raster mask holds at once when the decode cache misses (`cachedRasterSelectionBytes`): the
  * string `atob` makes and the packed plane built from it, each a byte for every eight pixels. The copy reads that plane
  * where it lies (`readRasterSelectionMask`). The pixels are the MASK's, which the snapshot can be smaller than.
+ * An engine with `Uint8Array.fromBase64` makes the plane alone (PEWORK-2094); the figure keeps the string, for the
+ * engines without it.
  */
 function selectionCopyDecodeBytes(selection: Selection): number {
   // The condition under which `copySelectionToCanvas` decodes.
