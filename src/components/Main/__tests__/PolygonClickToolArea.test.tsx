@@ -13,7 +13,14 @@ import {
 import { clearSelectionDragPreview, readSelectionDragPreview } from '../../../hooks/selection-drag-preview.ts';
 import { PolygonClickToolArea } from '../PolygonClickToolArea.tsx';
 
-const dispatchMock = vi.hoisted(() => vi.fn());
+const mockDraft = vi.hoisted(() => ({ current: { status: 'idle' } as { status: string; sourceTool?: string } }));
+const dispatchMock = vi.hoisted(() =>
+  vi.fn((action: { type: string; payload?: { sourceTool?: string } }) => {
+    if (action.type === 'START_SELECTION_DRAFT')
+      mockDraft.current = { status: 'draft', sourceTool: action.payload?.sourceTool };
+    if (action.type === 'CANCEL_SELECTION_DRAFT') mockDraft.current = { status: 'idle' };
+  })
+);
 const storeState = vi.hoisted(
   (): { selections: Selection[]; documentFrame: { x: number; y: number; width: number; height: number } | null } => ({
     selections: [],
@@ -69,6 +76,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       // one. A `null` next to an active selection is a state the store cannot hold,
       // and it made a click that moved nothing look like an activation — a real
       // post-state change the writer's deep-equal guard then had to commit.
+      documentId: 'test-document',
+      documentRevision: 0,
+      isStoreMounted: () => true,
       activeSelectionId: storeState.selections.find((selection) => selection.isActive)?.id ?? null,
       containerRef: { current: document.createElement('div') },
       selections: storeState.selections,
@@ -80,6 +90,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       history: [],
       historyIndex: -1,
       getCurrentState: () => ({
+        documentId: 'test-document',
+        documentRevision: 0,
+        selectionDraft: mockDraft.current,
         selections: storeState.selections,
         activeSelectionId: storeState.selections.find((selection) => selection.isActive)?.id ?? null,
         totalSize: { width: 800, height: 600 },
@@ -199,6 +212,7 @@ const committedSelection = (): Selection => selectionEdits()[0].payload.updates.
 describe('PolygonClickToolArea', () => {
   beforeEach(() => {
     dispatchMock.mockClear();
+    mockDraft.current = { status: 'idle' };
     shortcutHandlers.clear();
     rawShortcuts.clear();
     storeState.selections = [];
