@@ -934,6 +934,7 @@ const FIELD_OWNERSHIP = {
   publishRuntimePresentation: 'session-operation',
   adoptLayerBitmaps: 'session-operation',
   ownsReadyOperation: 'session-operation',
+  publishHistoryPlan: 'session-operation',
   publishDurableNavigationPresentation: 'session-operation',
   beginHistoryReplayPresentation: 'session-operation',
   isHistoryReplayPresentationCurrent: 'session-operation',
