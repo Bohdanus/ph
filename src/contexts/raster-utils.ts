@@ -96,9 +96,7 @@ export function imageDataToImage(imageData: RgbaImageData, errorMessage: string)
       return Promise.reject(new Error('Unable to create a canvas for image decoding'));
     }
 
-    const target = context.createImageData(imageData.width, imageData.height);
-    target.data.set(imageData.data);
-    context.putImageData(target, 0, 0);
+    putRgbaPixels(context, imageData);
     source = canvas.toDataURL('image/png');
   } finally {
     releaseCanvas(canvas);

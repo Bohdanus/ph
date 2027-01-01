@@ -2,7 +2,7 @@ import { writePsdBuffer, type Layer } from 'ag-psd';
 import { expect, test, type Page } from './fixtures/extended-test';
 import { DECODED_RGBA_UPLOAD_12MP_TEST_TIMEOUT_MS } from './helpers/timeouts';
 
-// PEWORK-2089: validated decoder pixels reach the canvas through a view, not a second RGBA copy.
+// PEWORK-2089 and PEWORK-2090: validated decoder pixels reach the canvas through a view, not a second RGBA copy.
 
 /** Opaque, partial and transparent pixels in blocks, so a large file stays small and no two axes look alike. */
 function blocks(width: number, height: number, seed: number) {
@@ -226,3 +226,206 @@ test('offset views upload in place, and views ImageData cannot take are copied, 
     { name: 'no constructor', allocations: 1, sameBuffer: false, matches: true },
   ]);
 });
+
+test('the raster bridge gives the image the copied upload gave, for views it takes and views it copies', async ({
+  page,
+}) => {
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  const outcomes = await page.evaluate(async () => {
+    const load = new Function('return import("/src/contexts/raster-utils.ts")') as () => Promise<{
+      imageDataToImage: (image: object, message: string) => Promise<HTMLImageElement>;
+    }>;
+    const { imageDataToImage } = await load();
+    // 3 x 2 and asymmetric, with opaque, partial and transparent pixels.
+    const pixels = [200, 100, 50, 128, 10, 20, 30, 1, 40, 50, 60, 0, 70, 80, 90, 255, 250, 3, 77, 200, 5, 250, 9, 64];
+    const viewOf = (buffer: ArrayBufferLike) => {
+      const view = new Uint8Array(buffer as ArrayBuffer, 4, 24);
+      view.set(pixels);
+      return view;
+    };
+    const Resizable = ArrayBuffer as unknown as new (length: number, options: object) => ArrayBuffer;
+    const cases: [string, Uint8Array, boolean?][] = [
+      ['offset view', viewOf(new ArrayBuffer(32))],
+      ['shared', viewOf(new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true }).buffer)],
+      ['resizable', viewOf(new Resizable(32, { maxByteLength: 64 }))],
+      ['no constructor', viewOf(new ArrayBuffer(32)), true],
+      ['short', new Uint8Array(pixels.slice(0, 20))],
+    ];
+    const read = (image: HTMLImageElement) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext('2d')!;
+      context.drawImage(image, 0, 0);
+      return `${image.width}x${image.height} ${context.getImageData(0, 0, canvas.width, canvas.height).data}`;
+    };
+    const copiedUpload = async (data: ArrayLike<number>) => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 3;
+      canvas.height = 2;
+      const context = canvas.getContext('2d')!;
+      const target = context.createImageData(3, 2);
+      target.data.set(data);
+      context.putImageData(target, 0, 0);
+      const image = new Image();
+      image.src = canvas.toDataURL('image/png');
+      await image.decode();
+      return read(image);
+    };
+    const createImageData = CanvasRenderingContext2D.prototype.createImageData;
+    const results = [];
+    for (const [name, data, withoutConstructor] of cases) {
+      const expected = await copiedUpload(data);
+      let allocations = 0;
+      CanvasRenderingContext2D.prototype.createImageData = function (
+        this: CanvasRenderingContext2D,
+        ...args: unknown[]
+      ) {
+        const image = Reflect.apply(createImageData, this, args) as ImageData;
+        if (image.width === 3 && image.height === 2) allocations++;
+        return image;
+      };
+      const native = window.ImageData;
+      if (withoutConstructor) window.ImageData = undefined as unknown as typeof ImageData;
+      let pending;
+      try {
+        pending = imageDataToImage({ data, width: 3, height: 2 }, 'failed');
+      } finally {
+        window.ImageData = native;
+        CanvasRenderingContext2D.prototype.createImageData = createImageData;
+      }
+      // The upload is over once the call returns: a later write must not reach the image.
+      data.fill(0);
+      results.push({ name, allocations, matches: read(await pending) === expected });
+    }
+    return results;
+  });
+
+  expect(outcomes).toEqual([
+    { name: 'offset view', allocations: 0, matches: true },
+    { name: 'shared', allocations: 1, matches: true },
+    { name: 'resizable', allocations: 1, matches: true },
+    { name: 'no constructor', allocations: 1, matches: true },
+    { name: 'short', allocations: 1, matches: true },
+  ]);
+});
+
+/** Encodes a partly transparent canvas, opens the file, and rebuilds the previous route from the uploaded bytes. */
+async function openCodecBesideCopiedUpload(page: Page, codec: 'bmp' | 'avif', columns: number, rows: number) {
+  await page.goto('/', { waitUntil: 'domcontentloaded' });
+  return page.evaluate(
+    async ({ format, width, height, edge, pattern }) => {
+      const load = new Function('path', 'return import(path)') as (
+        path: string
+      ) => Promise<Record<string, (input: unknown) => Promise<unknown>>>;
+      const utils = await load(`/src/contexts/${format}-utils.ts`);
+      const encode = utils[format === 'bmp' ? 'encodeBmp' : 'encodeAvif'];
+      const open = utils[format === 'bmp' ? 'loadBmpFile' : 'loadAvifFile'];
+      const painted = document.createElement('canvas');
+      painted.width = width;
+      painted.height = height;
+      const paint = painted.getContext('2d')!;
+      // The same blocks as the PSD fixtures, painted in the page so that no large array crosses into it.
+      for (let y = 0; y < height; y += edge) {
+        for (let x = 0; x < width; x += edge) {
+          const [r, g, b, a] = pattern[(x / edge + 2 * (y / edge)) % pattern.length];
+          paint.fillStyle = `rgba(${r},${g},${b},${a / 255})`;
+          paint.fillRect(x, y, edge, edge);
+        }
+      }
+      const file = await encode(painted);
+
+      const proto = CanvasRenderingContext2D.prototype;
+      const { createImageData, putImageData } = proto;
+      let allocations = 0;
+      let uploaded: Uint8ClampedArray | undefined;
+      proto.createImageData = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+        const image = Reflect.apply(createImageData, this, args) as ImageData;
+        if (image.width === width && image.height === height) allocations++;
+        return image;
+      };
+      proto.putImageData = function (this: CanvasRenderingContext2D, ...args: unknown[]) {
+        const image = args[0] as ImageData;
+        if (image.width === width && image.height === height) uploaded = image.data.slice();
+        Reflect.apply(putImageData, this, args);
+      };
+      let opened: HTMLImageElement;
+      try {
+        opened = (await open(file)) as HTMLImageElement;
+      } finally {
+        proto.createImageData = createImageData;
+        proto.putImageData = putImageData;
+      }
+
+      const canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d', { willReadFrequently: true })!;
+      const target = context.createImageData(width, height);
+      target.data.set(uploaded!);
+      context.putImageData(target, 0, 0);
+      const copied = new Image();
+      copied.src = canvas.toDataURL('image/png');
+      await copied.decode();
+
+      const read = (image: HTMLImageElement) => {
+        context.clearRect(0, 0, width, height);
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, width, height).data;
+      };
+      const expected = read(copied);
+      const actual = read(opened);
+      let differences = 0;
+      let partial = 0;
+      let transparent = 0;
+      for (let i = 0; i < expected.length; i++) {
+        if (actual[i] !== expected[i]) differences++;
+        if (i % 4 !== 3) continue;
+        if (actual[i] === 0) transparent++;
+        else if (actual[i] < 255) partial++;
+      }
+      return {
+        size: [opened.width, opened.height],
+        allocations,
+        differences,
+        partial: partial > 0,
+        transparent: transparent > 0,
+      };
+    },
+    {
+      format: codec,
+      width: columns,
+      height: rows,
+      edge: columns > 100 ? 64 : 1,
+      pattern: [
+        [200, 100, 50, 255],
+        [10, 220, 30, 128],
+        [40, 50, 240, 0],
+        [250, 3, 77, 200],
+        [5, 250, 9, 64],
+      ],
+    }
+  );
+}
+
+for (const { format, width, height } of [
+  { format: 'bmp', width: 7, height: 5 },
+  { format: 'avif', width: 7, height: 5 },
+  { format: 'bmp', width: 4000, height: 3000 },
+] as const) {
+  test(`a ${width} x ${height} ${format.toUpperCase()} opens to the copied upload's pixels with no second copy`, async ({
+    page,
+  }) => {
+    if (width > 100) test.setTimeout(DECODED_RGBA_UPLOAD_12MP_TEST_TIMEOUT_MS);
+
+    const outcome = await openCodecBesideCopiedUpload(page, format, width, height);
+
+    expect(outcome).toEqual({
+      size: [width, height],
+      allocations: 0,
+      differences: 0,
+      partial: true,
+      transparent: true,
+    });
+  });
+}
