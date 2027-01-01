@@ -10,7 +10,7 @@ import { CurrentToolProvider, useCurrentTool } from '../../../contexts/useCurren
 import { FileProvider, type ImageSaveInput } from '../../../contexts/useFile.tsx';
 import { useApp } from '../../../hooks/useApp.ts';
 import { KeyboardEventsProvider } from '../../../hooks/useKeyboardEvents.tsx';
-import { overrideCanvasFilterSupport } from '../../../util/canvas-filter.ts';
+import { CanvasFilterUnsupportedError, overrideCanvasFilterSupport } from '../../../util/canvas-filter.ts';
 import { defaultSettings, lastSavedSettings } from '../../../tools/settings.ts';
 import DesktopHeader from '../../DesktopHeader/DesktopHeader.tsx';
 import Main from '../../Main/Main.tsx';
@@ -69,7 +69,7 @@ const current = () => probe.store.getCurrentState();
 const slider = (value: number) =>
   fireEvent.change(document.querySelector('#brightness-slider')!, { target: { value: String(value) } });
 const save = () => {
-  fireEvent.click(screen.getByTestId('header-file-menu-button'));
+  if (!screen.queryByTestId('header-file-save-button')) fireEvent.click(screen.getByTestId('header-file-menu-button'));
   fireEvent.click(screen.getByTestId('header-file-save-button'));
 };
 
@@ -174,6 +174,10 @@ describe('Save while a Levels slider frame waits', () => {
       expect(current().historyIndex).toBe(0);
       runFrames();
       expect(previewBrightness()).toEqual([20]);
+      save();
+      expect(screen.getByTestId('save-dialog')).toBeInTheDocument();
+      expect(exportedBrightness()).toEqual([20]);
+      expect(current().historyIndex).toBe(1);
     }
   });
 
@@ -198,7 +202,43 @@ describe('Save while a Levels slider frame waits', () => {
       expect(current().historyIndex).toBe(0);
       runFrames();
       expect(previewBrightness()).toEqual([30]);
+      save();
+      expect(screen.getByTestId('save-dialog')).toBeInTheDocument();
+      expect(exportedBrightness()).toEqual([30]);
+      expect(current().historyIndex).toBe(1);
     }
+  });
+
+  it('retains the newer value when its preview is refused, for one fresh Save after recovery', () => {
+    slider(20);
+    runFrames();
+    expect(previewBrightness()).toEqual([20]);
+    slider(30);
+
+    // Controlled platform refusal: the real preview path checks this support flag.
+    // The target stays live; no layer or document switch invalidates the intent.
+    overrideCanvasFilterSupport(false);
+    const diagnostics = vi.spyOn(console, 'error').mockImplementation(() => {});
+    runFrames();
+    expect(diagnostics).toHaveBeenCalledWith(expect.any(CanvasFilterUnsupportedError));
+    expect(previewBrightness()).toEqual([20]);
+    expect(current().historyIndex).toBe(0);
+
+    overrideCanvasFilterSupport(true);
+    save();
+    if (!screen.queryByTestId('save-dialog')) {
+      expect(captured.inputs).toHaveLength(0);
+      expect(current().historyIndex).toBe(0);
+      runFrames();
+      expect(previewBrightness()).toEqual([30]);
+      save();
+    }
+    expect(screen.getByTestId('save-dialog')).toBeInTheDocument();
+    expect(exportedBrightness()).toEqual([30]);
+    expect(current().historyIndex).toBe(1);
+    runFrames();
+    expect(previewBrightness()).toEqual([]);
+    expect(current().historyIndex).toBe(1);
   });
 
   it('commits the queued value or refuses a tool switch without losing it', () => {
