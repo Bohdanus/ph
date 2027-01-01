@@ -28,7 +28,7 @@ const isWholeCoordinate = (value: number) => Number.isInteger(value) && Math.abs
  * from any corner; `null` for every other outline. Such a rectangle has no partial pixel, so where it is rasterized
  * does not change its coverage.
  */
-function wholePixelRectangle(points: SelectionPointPaths): Point[] | null {
+export function wholePixelRectangle(points: SelectionPointPaths): Point[] | null {
   const contours = selectionPointPathsToContours(points);
   const corners = contours[0];
   if (contours.length !== 1 || corners?.length !== 4) return null;

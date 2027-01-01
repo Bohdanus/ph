@@ -21,6 +21,7 @@ import {
   type ContiguousFloodFillWorkspace,
 } from '../util/flood-fill.ts';
 import { forEachPixelInRect } from '../util/pixels.ts';
+import { wholePixelRectangle } from '../util/selection-coverage.ts';
 import { getSelectionAbsoluteContours, isPointInContours, selectionPointPathsToContours } from '../util/selection.ts';
 import {
   decodeRasterSelectionMask,
@@ -506,6 +507,21 @@ export function rasterizeSelectionMask(points: SelectionPointPaths, size: Size):
   const mask = new Uint8Array(width * height);
   const contours = selectionPointPathsToContours(points);
   if (!contours.some((contour) => contour.length >= 3) || width === 0 || height === 0) return mask;
+
+  // A rectangle on whole pixels holds exactly the pixel centres between its sides, so its rows are filled without
+  // testing each pixel against its edges (PEWORK-2129).
+  const rectangle = wholePixelRectangle(points);
+  if (rectangle) {
+    const { left, top, right, bottom } = pointsBounds(rectangle);
+    const from = Math.max(0, left);
+    const to = Math.min(width, right);
+    if (from < to) {
+      for (let y = Math.max(0, top); y < Math.min(height, bottom); y += 1) {
+        mask.fill(1, y * width + from, y * width + to);
+      }
+    }
+    return mask;
+  }
 
   forEachPixelInRect({ width, height }, pointsBounds(contours.flat()), (x, y, offset) => {
     // `forEachPixelInRect` hands a byte offset, the mask is one byte per pixel.

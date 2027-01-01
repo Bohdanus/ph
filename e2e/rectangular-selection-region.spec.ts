@@ -3,7 +3,7 @@ import { documentToCanvasOffset, getWorkspaceCanvas, readWorkspaceDocumentSize }
 import { setForegroundColor } from './helpers/color-helpers';
 import { waitForCommittedAnts } from './helpers/selection-ants';
 import { DEFAULT_TEST_TIMEOUT_MS, RECTANGLE_REGION_PARITY_TEST_TIMEOUT_MS } from './helpers/timeouts';
-import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
+import { clickToolButton, expectToolSelected, openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 /**
  * PEWORK-2110: a rectangle on whole pixels has its coverage computed over its own reach, not over the raster. The old
@@ -374,4 +374,128 @@ test('a dragged rectangular marquee is masked over its own pixels, not the docum
     reads.filter(([width, height]) => Math.abs(width - 100) <= 2 && Math.abs(height - 60) <= 2),
     `canvas reads: ${JSON.stringify(reads)}`
   ).toHaveLength(1);
+});
+
+/**
+ * PEWORK-2129: Quick Selection rasterizes a whole-pixel rectangle under it row by row. Painting over everything
+ * afterwards shows exactly which pixels the combined selection holds.
+ */
+test('Quick Selection takes from and adds to a rectangular marquee, and the rest of it stays selected', async ({
+  page,
+}) => {
+  test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+  await page.goto('/');
+  await expect(getWorkspaceCanvas(page)).toBeVisible();
+  await expect(page.getByTitle('Drag to reorder').filter({ hasText: 'Blank 1' })).toBeVisible();
+  const documentSize = await readWorkspaceDocumentSize(page, 'rectangular-selection-region');
+  const client = async (x: number, y: number) => {
+    const box = (await getWorkspaceCanvas(page).boundingBox())!;
+    const offset = documentToCanvasOffset(box, x, y, documentSize);
+    return { x: box.x + offset.x, y: box.y + offset.y };
+  };
+  const drag = async (start: { x: number; y: number }, end: { x: number; y: number }) => {
+    const from = await client(start.x, start.y);
+    const to = await client(end.x, end.y);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(to.x, to.y, { steps: 4 });
+    await page.mouse.up();
+  };
+  const entries = page.getByTitle('Click to go back to this state');
+  /** One gesture, and the history step it commits. */
+  const current = async () => (await entries.allInnerTexts()).findIndex((text) => text.includes('👈'));
+  const commit = async (gesture: () => Promise<void>) => {
+    const before = await current();
+    await gesture();
+    await expect.poll(current).toBe(before + 1);
+  };
+  const brush = async (color: string, size: string) => {
+    await clickToolButton(page, 'draw');
+    await expectToolSelected(page, 'draw');
+    await page.getByRole('slider', { name: /^Size/ }).fill(size);
+    await setForegroundColor(page, color, true);
+  };
+  const quickSelect = async (mode: 'add' | 'subtract', x: number) => {
+    await openToolFlyout(page, 'magic-wand');
+    await selectFromFlyout(page, { toolName: 'quick-selection', label: 'Quick Selection Tool' });
+    await page.locator('#quick-selection-mode').selectOption(mode);
+    await page.locator('#quick-selection-size').press('Home');
+    await commit(() => drag({ x: x - 2, y: 300 }, { x: x + 2, y: 300 }));
+  };
+  // The Brush clips to the selection; choosing Draw would clear it.
+  const paintEverything = async () => {
+    await clickToolButton(page, 'brush');
+    await expectToolSelected(page, 'brush');
+    await page.getByRole('slider', { name: /^Size/ }).fill('200');
+    await setForegroundColor(page, '#ff0000', true);
+    await commit(() => drag({ x: 200, y: 300 }, { x: 520, y: 300 }));
+  };
+  /** Where the red is, and what the two dots at x 300 (inside the marquee) and x 480 (outside it) show. */
+  const read = () =>
+    getWorkspaceCanvas(page).evaluate((element) => {
+      const canvas = element as HTMLCanvasElement;
+      const { width, height } = canvas;
+      const { data } = canvas.getContext('2d')!.getImageData(0, 0, width, height);
+      const red = (x: number, y: number) => {
+        const at = (y * width + x) * 4;
+        return data[at]! > 200 && data[at + 1]! < 60 && data[at + 3]! > 200;
+      };
+      // The marquee's own edges, from a row and a column that miss both dots.
+      const onRow = Array.from({ length: 240 }, (_, i) => 200 + i).filter((x) => red(x, 270));
+      const onColumn = Array.from({ length: 200 }, (_, i) => 200 + i).filter((y) => red(260, y));
+      const box = { left: onRow[0]!, right: onRow.at(-1)! + 1, top: onColumn[0]!, bottom: onColumn.at(-1)! + 1 };
+      let holes = 0;
+      let outside = 0;
+      for (let y = 0; y < height; y += 1) {
+        for (let x = 0; x < width; x += 1) {
+          const inside = x >= box.left && x < box.right && y >= box.top && y < box.bottom;
+          if (inside && Math.hypot(x - 300, y - 300) > 18 && !red(x, y)) holes += 1;
+          if (!inside && Math.hypot(x - 480, y - 300) > 18 && red(x, y)) outside += 1;
+        }
+      }
+      return { box, holes, outside, insideDot: red(300, 300), outsideDot: red(480, 300) };
+    });
+  const undo = page.getByTestId('undo-button');
+  const redo = page.getByTestId('redo-button');
+
+  await brush('#00a000', '30');
+  await commit(() => drag({ x: 299, y: 300 }, { x: 301, y: 300 }));
+  await commit(() => drag({ x: 479, y: 300 }, { x: 481, y: 300 }));
+  await clickToolButton(page, 'rectangular-selection');
+  await expectToolSelected(page, 'rectangular-selection');
+  await commit(() => drag({ x: 240, y: 260 }, { x: 360, y: 340 }));
+  await waitForCommittedAnts(page, 'the marquee');
+
+  // The marquee's own edges, before Quick Selection has rasterized it: nothing below may move them.
+  await paintEverything();
+  await expect.poll(read).toMatchObject({ holes: 0, outside: 0, insideDot: true, outsideDot: false });
+  const alone = (await read()).box;
+  for (const [edge, dragged] of [
+    [alone.left, 240],
+    [alone.top, 260],
+    [alone.right, 360],
+    [alone.bottom, 340],
+  ] as const) {
+    expect(Math.abs(edge - dragged), `marquee ${JSON.stringify(alone)}`).toBeLessThanOrEqual(2);
+  }
+  await undo.click();
+
+  await quickSelect('subtract', 300);
+  await paintEverything();
+  await expect.poll(read).toMatchObject({ box: alone, holes: 0, outside: 0, insideDot: false, outsideDot: false });
+
+  // Back to the marquee alone, then add the other dot to it.
+  await undo.click();
+  await undo.click();
+  await quickSelect('add', 480);
+  await paintEverything();
+  await expect.poll(read).toMatchObject({ box: alone, holes: 0, outside: 0, insideDot: true, outsideDot: true });
+  const added = await read();
+
+  await undo.click();
+  await undo.click();
+  await expect.poll(async () => (await read()).box.left).toBeUndefined();
+  await redo.click();
+  await redo.click();
+  await expect.poll(read).toEqual(added);
 });
