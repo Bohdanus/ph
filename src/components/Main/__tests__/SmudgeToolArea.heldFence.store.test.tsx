@@ -526,6 +526,8 @@ describe('SmudgeToolArea held large stroke against the real store (PEWORK-1047)'
       expect(live().history).toHaveLength(republished.history.length + 1);
       expect(live().history.at(-1)).toMatchObject({ actionName: TOOL_ACTION, layerId: 'target' });
       expect(heldStrokeRenders().length).toBeGreaterThan(0);
+      // The row has its pixels: the stroke was rendered over the republished cache, not left out of its own commit.
+      expect(live().layers.target!.bitmap).not.toBe(republished.layers.target!.bitmap);
     });
 
     it('commits once on the original target after a switch away and back to the same unchanged document', async () => {
