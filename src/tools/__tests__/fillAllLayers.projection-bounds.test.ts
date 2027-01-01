@@ -364,11 +364,22 @@ describe('PEWORK-2209 what is still projected whole', () => {
     expect(built).toBeGreaterThan(0);
   });
 
+  // A wider span can give the same bytes, so the lookups show that the whole raster was read.
   it.each(SPOILED_BOUNDS)('a match whose bounds are %s', (_name, bounds) => {
-    const scene = placed({ mask: CENTRE.mask, bounds }, 1, 1, { width: 13, height: 11 });
+    let lookups = 0;
+    const mask = new Proxy(CENTRE.mask, {
+      get: (target, key) => {
+        lookups++;
+        return target[Number(key)];
+      },
+    });
+    const scene = placed({ mask, bounds }, 1, 1, { width: 13, height: 11 });
     const expected = projectWhole(scene);
+    const whole = lookups;
+    lookups = 0;
     expect(expected).not.toBeNull();
     expect(ask(scene)).toEqual(expected);
+    expect(lookups).toBe(whole);
   });
 
   it('a negative raster width, which is refused as before', () => {
