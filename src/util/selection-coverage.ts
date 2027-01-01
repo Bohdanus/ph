@@ -18,6 +18,9 @@ export function regionalSelectionMask(selection: CoverageSelection, size: Size):
   const whole = { width: Math.floor(size.width), height: Math.floor(size.height) };
   if (
     rasterMask &&
+    // A mask placed nowhere (a position that is not a number) reaches nothing on the whole raster and has no region.
+    Number.isFinite(rasterMask.x) &&
+    Number.isFinite(rasterMask.y) &&
     whole.width * whole.height <= MAX_RASTER_SELECTION_PIXELS &&
     readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
   ) {

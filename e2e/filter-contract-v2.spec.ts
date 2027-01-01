@@ -137,21 +137,40 @@ test.describe('Filter contract v2 in the browser', () => {
       const feathered = { points: [], rasterMask, featherRadius: 1.5, antiAlias: false };
       const soften = createSelectionAlphaMask(feathered, size, feathered)!;
       const gaussianStep = { id: 'g', type: 'blur.gaussian', algo: 1, enabled: true, params: { radius: 1 } };
+      // PEWORK-2070: a small mask at a fractional position, so the processor blends a rectangle inside the raster only.
+      const patch = new Uint8Array([1, 1, 0, 1]);
+      const small = {
+        points: [],
+        rasterMask: {
+          ...encodeRasterSelectionMask(patch, 2, 2, { x: 0, y: 0, width: 2, height: 2 })!,
+          x: 3.4,
+          y: 2.6,
+        },
+        featherRadius: 0.75,
+        antiAlias: true,
+      };
       const softCases = [
         { label: 'one CPU step', stack: boxV2, full: boxBlur({ width, height, data: p0.slice() }, 2).data },
+        {
+          label: 'a small selection inside the raster',
+          stack: boxV2,
+          full: boxBlur({ width, height, data: p0.slice() }, 2).data,
+          ownSelection: small,
+        },
         {
           label: 'a GPU step then a CPU step',
           stack: { ...boxV2, filters: [gaussianStep, ...boxV2.filters] },
           full: boxBlur({ width, height, data: gaussianBlurRgba8(p0.slice(), width, height, 1) }, 2).data,
         },
-      ].map(({ label, stack, full }) => {
+      ].map(({ label, stack, full, ownSelection = feathered }) => {
         const [canvas] = filter({ bitmap: softBitmap, size })({
           toolName: 'filter',
           stack,
-          selection: feathered,
+          selection: ownSelection,
         } as unknown as Args);
         const actual = (canvas as OffscreenCanvas).getContext('2d')!.getImageData(0, 0, width, height).data;
-        const blended = contract.replaceByCoverage(p0.slice(), full, soften);
+        const alpha = ownSelection === feathered ? soften : createSelectionAlphaMask(ownSelection, size, ownSelection);
+        const blended = contract.replaceByCoverage(p0.slice(), full, alpha);
         const expected = readBack((context) =>
           context.putImageData(new ImageData(blended.slice(), width, height), 0, 0)
         );
