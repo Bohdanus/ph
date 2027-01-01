@@ -71,6 +71,9 @@ type SelectionDragBase = {
   pointerId: number | null;
   baseline: Selection;
   selection: Selection;
+  /** Where the press landed, and the last point the drag was moved to, both in document space. */
+  start: Point;
+  origin: Point;
 };
 
 type SelectionDragState =
@@ -80,8 +83,17 @@ type SelectionDragState =
     } & SelectionDragBase)
   | ({
       type: 'selection';
-      origin: Point;
     } & SelectionDragBase);
+
+const isSamePoint = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
+
+/** The dragged selection with the pointer at `point`; the same object when the pointer has not moved. */
+function draggedTo(drag: SelectionDragState, point: Point): Selection {
+  if (isSamePoint(point, drag.origin)) return drag.selection;
+  if (drag.type === 'anchor') return moveSelectionAnchor(drag.selection, drag.anchorIndex, point);
+
+  return moveSelectionByDelta(drag.selection, { x: point.x - drag.origin.x, y: point.y - drag.origin.y });
+}
 
 function drawPolygonOverlay({
   ctx,
@@ -832,6 +844,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
           pointerId: getPointerId(event),
           baseline: activeAnchorSelection,
           selection: activeAnchorSelection,
+          start: documentCoords,
+          origin: documentCoords,
         };
         return;
       }
@@ -841,10 +855,11 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       if (!captureSelectionPointer(event)) return;
       selectionDragRef.current = {
         type: 'selection',
-        origin: documentCoords,
         pointerId: getPointerId(event),
         baseline: activeSelection,
         selection: activeSelection,
+        start: documentCoords,
+        origin: documentCoords,
       };
       return;
     }
@@ -892,6 +907,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     // open again by the time `commitSelection` appends.
     const runningDrag = selectionDragRef.current;
     if (runningDrag && runningDrag.pointerId === getPointerId(event)) {
+      // The release can be the only report of where the pointer ended: no pointermove has to precede it.
+      const released = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
       takeSelectionDrag(event);
       if (!isCurrentSurface()) return;
 
@@ -902,16 +919,20 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       // one that moved by nothing — and `COMMIT_DOCUMENT_EDIT` always sets
       // `hasUnsavedChanges`, so a click that only selected something would
       // otherwise add an undo step and raise the discard-unsaved-changes prompt.
-      // Geometry is what the move builders actually change, and the preview is
-      // already drawn from the final geometry, so a suppressed commit leaves the
-      // overlay showing exactly the picture it is skipping the append for — no
-      // repaint needed on this path.
-      if (!hasSameSelectionGeometry(runningDrag.baseline, runningDrag.selection)) {
+      // Geometry is what the move builders actually change. A release back where the
+      // press landed is the untouched baseline, so a click inside an anchor's hit
+      // radius never snaps the anchor to the click.
+      const dragged = isSamePoint(released, runningDrag.start)
+        ? runningDrag.baseline
+        : draggedTo(runningDrag, released);
+      if (!hasSameSelectionGeometry(runningDrag.baseline, dragged)) {
         // `'move'`, not `'create'`: the dragged selection carries the id of the
         // already-committed selection the drag began on, so this replaces its
         // geometry instead of appending a second selection.
         // A refused move is dropped, as its pointer is gone; the overlay goes back to the store's geometry.
-        if (commitSelection(runningDrag.selection, 'move') === false) redrawOverlay();
+        if (commitSelection(dragged, 'move') === false) redrawOverlay();
+      } else {
+        redrawOverlay();
       }
       return;
     }
@@ -978,15 +999,14 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       // `SelectionDragPreview`'s docblock spells out, and the reason they publish
       // nothing rather than publishing a second kind.
       if (selectionDrag.type === 'anchor') {
-        const nextSelection = moveSelectionAnchor(selectionDrag.selection, selectionDrag.anchorIndex, documentCoords);
-        selectionDragRef.current = { ...selectionDrag, selection: nextSelection };
+        const nextSelection = draggedTo(selectionDrag, documentCoords);
+        selectionDragRef.current = { ...selectionDrag, origin: documentCoords, selection: nextSelection };
         publishOwnedSelectionPreview({ kind: 'follow', selection: nextSelection });
         redrawOverlay({ selectionOverride: withDraggedSelection(nextSelection) });
         return;
       }
 
-      const delta = { x: documentCoords.x - selectionDrag.origin.x, y: documentCoords.y - selectionDrag.origin.y };
-      const nextSelection = moveSelectionByDelta(selectionDrag.selection, delta);
+      const nextSelection = draggedTo(selectionDrag, documentCoords);
       selectionDragRef.current = { ...selectionDrag, origin: documentCoords, selection: nextSelection };
       publishOwnedSelectionPreview({ kind: 'follow', selection: nextSelection });
       redrawOverlay({ selectionOverride: withDraggedSelection(nextSelection) });
