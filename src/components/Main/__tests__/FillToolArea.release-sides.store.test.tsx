@@ -7,6 +7,7 @@ import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useHistory } from '../../../contexts/useHistory.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
 import type { FillToolArgs } from '../../../tools/fill.ts';
 import type { Pos } from '../../../contexts/general-types.ts';
 import {
@@ -26,7 +27,12 @@ import {
   releasedOncePerSide,
   type CanvasFault,
 } from '../../../__tests__/fixtures/canvasFaults.ts';
-import { releasedAfterLastUse, TrackedCanvas, usesAfterRelease } from '../../../__tests__/fixtures/trackedCanvas.ts';
+import {
+  releasedAfterLastUse,
+  setCanvasFaults,
+  TrackedCanvas,
+  usesAfterRelease,
+} from '../../../__tests__/fixtures/trackedCanvas.ts';
 
 /**
  * A Paint Bucket or Magic Eraser click asks its question through scratch surfaces: a composite of the visible layers, a
@@ -87,8 +93,20 @@ const run = (action: () => unknown) =>
     await action();
   });
 
+/**
+ * A surface the renderer could not empty is owed to the page until a retry settles it (PEWORK-1952). Lift the fault the
+ * test planted, settle what is owed, and start the next click from a page that owes nothing.
+ */
+function settleWhatIsOwed() {
+  disarmCanvasFaults();
+  setCanvasFaults({});
+  openPhysicalScope().retryUnsettledMemory();
+  resetOpenPhysicalScopeForTests();
+}
+
 /** A white background whose last row is green, a layer with a black column at x = 3, and an empty active layer. */
 async function openDocument(paintPos: Pos = full) {
+  settleWhatIsOwed();
   const tree = () => (
     <StoreProvider>
       <ProbeHost />
@@ -178,6 +196,7 @@ beforeEach(() => {
   window.addEventListener('error', onWindowError);
 });
 afterEach(() => {
+  settleWhatIsOwed();
   window.removeEventListener('error', onWindowError);
   resetDocumentGestures();
   disarmCanvasFaults();
@@ -327,14 +346,21 @@ describe('a fill click that meets a fault in one of its scratch surfaces', () =>
               problems.push(`${at} ${name}: given back before its last use: ${seen.givenBackEarly}`);
             if (seen.entries > 1) problems.push(`${at} ${name}: ${seen.entries} history entries`);
           }
-          const visible = (seen: Seen) =>
+          // PEWORK-1952: a presentation snapshot with no 2D context that will not empty is not replaced by a second surface
+          // beside it. The redraw keeps what the display shows and says so once; nothing else about the click moves.
+          const refusedPresentation = 'Unable to publish runtime layer presentation';
+          const visible = (seen: Seen, allowRefusedPresentation = false) =>
             JSON.stringify({
               entries: seen.entries,
               pixels: seen.pixels,
-              errors: seen.errors,
+              errors: allowRefusedPresentation
+                ? seen.errors.filter((text) => text !== refusedPresentation)
+                : seen.errors,
               uncaught: seen.uncaught,
             });
-          if (visible(plain) !== visible(twin))
+          if (twin.errors.filter((text) => text === refusedPresentation).length > 1)
+            problems.push(`${at}: the refused presentation was reported more than once`);
+          if (visible(plain) !== visible(twin, kind === 'nullContext'))
             problems.push(
               `${at}: resize failures changed what the click did: ${visible(plain)} became ${visible(twin)}`
             );

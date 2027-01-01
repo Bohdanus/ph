@@ -2,7 +2,7 @@ import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import type { Layer, LayerId, LayersRecord } from './layer-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import type { Selection, Size } from './general-types.ts';
-import { findToolProcessor, type ToolResult } from '../tools/toolProcessors.ts';
+import { findToolProcessor, isBuiltinImageProcessor, type ToolResult } from '../tools/toolProcessors.ts';
 import { createLayerSource, getSortedLayersArray } from './layer-utils.ts';
 import { composeDocumentSample } from './layer-renderer.ts';
 import { documentSampleStack, requiresDocumentSample } from '../tools/documentSample.ts';
@@ -22,7 +22,6 @@ import type { DocumentResolution } from './document-resolution.ts';
 import { hasEnabledAffine, operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import { readSelectionMove } from '../tools/moveSelection.ts';
-import { eraser } from '../tools/eraser.ts';
 
 /**
  * A live commit moves its raster from `tmpCanvas` into `bitmap` (`PROMOTE_LAYER_PRESENTATIONS`), and every later edit
@@ -101,18 +100,49 @@ export type HistoryReplayBuild = Readonly<{
   updates: HistoryReplayUpdates;
   /** The entries replay refused, in timeline order (a skipped entry is reported by the caller once the replay is accepted). */
   diagnostics: readonly ReplayDiagnostic[];
+  /**
+   * For a replay that was not accepted, once the accepted state is back: gives back the canvases this replay made that
+   * none of `holders` holds. `holders` is every layer that can still be drawn.
+   */
+  releaseUnheld: (holders: readonly Layer[]) => void;
 }>;
+
+/**
+ * The canvases one replay made, recorded where each is made. Nothing else is ever released: an image layer's bitmap, a
+ * document source and a canvas a processor keeps all belong to somebody else.
+ */
+function replaySurfaces() {
+  const made = new Set<NonNullable<Layer['tmpCanvas']>>();
+  return {
+    own(surface: Layer['tmpCanvas'] | undefined) {
+      if (surface) made.add(surface);
+    },
+    /** Gives back every canvas made here that none of `holders` holds; with no holder, all of them. */
+    releaseUnheld(holders: readonly Layer[] = []) {
+      const held = new Set<unknown>(holders.flatMap((layer) => [layer.bitmap, layer.tmpCanvas]));
+      for (const surface of made) {
+        if (held.has(surface)) continue;
+        made.delete(surface);
+        releaseCanvas(surface);
+      }
+    },
+  };
+}
 
 /**
  * The replay of a timeline to a row, as the one pure step both navigations share (PEWORK-1672): the layers, frame, resolution and
  * selections the row shows, and the active layer. Synchronous, and it writes nothing: it reads only its input and returns what it
- * made. Throws what replay throws (a refused entry, a missing insertion anchor) and, for a switch, a `RasterFrameMismatchError` when
+ * made. The canvases it made on the way and does not return are already released. Throws what replay throws (a refused entry, a missing insertion anchor) and, for a switch, a `RasterFrameMismatchError` when
  * a later edit would lie outside the pixels it now gets or that could not be checked.
  */
 export function buildHistoryReplay(input: HistoryReplayBuildInput): HistoryReplayBuild {
   const { accepted, entries: replayEntries, targetIndex, switched, dpr } = input;
   const initialFrame = accepted.documentFrame ?? documentFrameFromSize(accepted.totalSize);
-  const replayTimeline = (entries: readonly HistoryItem[], observe?: (step: ReplayedRasterStep) => void) =>
+  const replayTimeline = (
+    surfaces: ReturnType<typeof replaySurfaces>,
+    entries: readonly HistoryItem[],
+    observe?: (step: ReplayedRasterStep) => void
+  ) =>
     replayHistory(
       entries,
       targetIndex,
@@ -121,10 +151,18 @@ export function buildHistoryReplay(input: HistoryReplayBuildInput): HistoryRepla
         // Replay layers keep their tmpCanvas, and the renderer draws from it.
         createLayer: ({ layerId, layers: runtimeLayers, source, insertAfterLayerId }) => {
           const backingScale = source.kind === 'tool' ? (source.backingScale ?? dpr) : dpr;
-          return holdRaster(
+          const created = holdRaster(
             createLayerSource({ layerId, layers: runtimeLayers, source, insertAfterLayerId, backingScale })
           );
+          if (
+            source.kind !== 'tool' ||
+            isBuiltinImageProcessor(findToolProcessor(source.args.toolName)?.imageProcessor)
+          ) {
+            surfaces.own(created.tmpCanvas);
+          }
+          return created;
         },
+        madeRaster: surfaces.own,
         applyRasterTool: (layer, args, context) => {
           const bitmap = layer.tmpCanvas ?? layer.bitmap;
           if (!bitmap) return layer;
@@ -144,8 +182,9 @@ export function buildHistoryReplay(input: HistoryReplayBuildInput): HistoryRepla
             staged.rasterSize,
             hasEnabledAffine(layer)
           );
-          // The processor's output, once it is known to be this step's alone: only the built-in eraser promises
-          // a canvas nobody else holds. Another one may hand back a cache or an input it only borrows.
+          // The processor's output, once it is known to be this step's alone: a built-in one makes a canvas nobody
+          // else holds, or hands back its input. Another one may hand back a cache or an input it only borrows.
+          const builtin = isBuiltinImageProcessor(processor.imageProcessor);
           let ownOutput: ToolResult[0] | undefined;
           let replayed: Layer | undefined;
           try {
@@ -173,7 +212,7 @@ export function buildHistoryReplay(input: HistoryReplayBuildInput): HistoryRepla
               if (documentSample) releaseCanvas(documentSample.bitmap as OffscreenCanvas);
             }
             const [canvas, patch] = processed;
-            if (Object.is(processor.imageProcessor, eraser)) ownOutput = canvas;
+            if (builtin) ownOutput = canvas;
             // A selection move and a Smudge carry pixels past the raster's edges, so none is out of their reach.
             if (args.toolName !== 'smudge' && !readSelectionMove(args)) {
               observe?.({
@@ -208,6 +247,14 @@ export function buildHistoryReplay(input: HistoryReplayBuildInput): HistoryRepla
               ),
               presentationBounds: null,
             });
+            // The layer's new raster is this replay's when this step made it; an untouched input stays whose it was.
+            const output = replayed.tmpCanvas;
+            if (
+              output !== bitmap &&
+              (builtin || output !== canvas || output === staged.bitmap || output === staged.backing?.canvas)
+            ) {
+              surfaces.own(output);
+            }
             return replayed;
           } finally {
             // Retire step-owned scratch after its last read. A staged canvas or backing can also be the
@@ -225,25 +272,40 @@ export function buildHistoryReplay(input: HistoryReplayBuildInput): HistoryRepla
       accepted.documentResolution ?? null
     );
   // Only a switch is checked: undo, redo and a jump always go where they are asked.
-  const idle = new Map<string, RasterFrame>();
-  let uncompared = false;
-  const replay = replayTimeline(
-    replayEntries,
-    switched
-      ? (step) => {
-          // Caught here so that a failed comparison reads as a refusal, not as a broken replay.
-          try {
-            if (isIdleOnSmallerRaster(step)) idle.set(step.historyId, step.present);
-          } catch (error) {
-            console.error('History replay: comparing a step of the switch failed', error);
-            uncompared = true;
+  const made = replaySurfaces();
+  const compared = replaySurfaces();
+  let replay: ReturnType<typeof replayTimeline>;
+  try {
+    const idle = new Map<string, RasterFrame>();
+    let uncompared = false;
+    replay = replayTimeline(
+      made,
+      replayEntries,
+      switched
+        ? (step) => {
+            // Caught here so that a failed comparison reads as a refusal, not as a broken replay.
+            try {
+              if (isIdleOnSmallerRaster(step)) idle.set(step.historyId, step.present);
+            } catch (error) {
+              console.error('History replay: comparing a step of the switch failed', error);
+              uncompared = true;
+            }
           }
-        }
-      : undefined
-  );
-  if (uncompared) throw new RasterFrameMismatchError(true);
-  const loss = idle.size > 0 ? lostWork(idle, (observe) => replayTimeline(accepted.history, observe)) : null;
-  if (loss) throw new RasterFrameMismatchError(loss === 'unchecked');
+        : undefined
+    );
+    if (uncompared) throw new RasterFrameMismatchError(true);
+    const loss =
+      idle.size > 0 ? lostWork(idle, (observe) => replayTimeline(compared, accepted.history, observe)) : null;
+    if (loss) throw new RasterFrameMismatchError(loss === 'unchecked');
+  } catch (error) {
+    made.releaseUnheld();
+    throw error;
+  } finally {
+    // The comparison replay is read while it runs and never published.
+    compared.releaseUnheld();
+  }
+  // A later step can have replaced, deleted or merged away what an earlier one made.
+  made.releaseUnheld(Object.values(replay.layers));
   const sortedLayers = getSortedLayersArray(replay.layers);
   const nextActiveLayerId =
     accepted.activeLayerId && replay.layers[accepted.activeLayerId]
@@ -261,5 +323,6 @@ export function buildHistoryReplay(input: HistoryReplayBuildInput): HistoryRepla
       activeSelectionId: replay.activeSelectionId,
     },
     diagnostics: replay.diagnostics,
+    releaseUnheld: (holders) => made.releaseUnheld(holders),
   };
 }
