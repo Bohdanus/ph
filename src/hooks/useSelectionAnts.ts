@@ -5,10 +5,7 @@ import { type DocumentFrame, documentToCanvasPoint } from '../contexts/document-
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../util/canvas.ts';
 import { antsScales, DASH_LENGTH, GAP_LENGTH, LINE_WIDTH, SPEED } from './useAnts.ts';
 import { readSelectionDragPreview } from './selection-drag-preview.ts';
-import {
-  readRasterSelectionBoundary,
-  MAX_RASTER_SELECTION_PIXELS,
-} from '../util/selection-mask.ts';
+import { readRasterSelectionBoundary, MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { pageView } from '../contexts/open-physical-scope.ts';
 import { retireCanvas } from '../contexts/retire-canvas.ts';
 
@@ -227,7 +224,10 @@ function shapePath(selection: Selection, frame: DocumentFrame): Path2D | null {
  * limits. Selection processors and hit tests always use the original packed mask. A failed attempt whose canvas cannot
  * be reset ends the search: nothing else is allocated while it is owed.
  */
-function buildSelectionOutline(mask: RasterSelectionMask, readBoundary: (x: number, y: number) => boolean): SelectionRasterOutline | null {
+function buildSelectionOutline(
+  mask: RasterSelectionMask,
+  readBoundary: (x: number, y: number) => boolean
+): SelectionRasterOutline | null {
   let owed = false;
   const discard = (canvas: HTMLCanvasElement) => {
     if (!retireOutlineCanvas(canvas)) owed = true;
