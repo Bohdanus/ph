@@ -2329,6 +2329,7 @@ describe('the host paint of a command, settled with the answer of the real Store
     createHistoryPaint({
       canvas: () => canvas,
       devicePixelRatio: () => 1,
+      stamp: () => ({}),
       holdsTarget: () => mounted.rendered().ownsReadyOperation(operation),
     });
 

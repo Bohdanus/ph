@@ -7,7 +7,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHistoryPaint, type HistoryPaintPorts } from '../history-paint-host.ts';
 import type { PaintAdmission } from '../layer-renderer.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
-import { markPaintedDocument, paintedDocument } from '../painted-document.ts';
+import {
+  markPaintedDocument,
+  markPresentationUnavailable,
+  paintedDocument,
+  presentationUnavailable,
+} from '../painted-document.ts';
 import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import type { Layer, LayerOperation, LayersRecord } from '../layer-types.ts';
 import { bitmapFrom, imageDataFrom, installPixelCanvasElement } from '../../__tests__/fixtures/pixelCanvas.ts';
@@ -135,6 +140,7 @@ function hostOver(canvas: HTMLCanvasElement | null, extra: Partial<HistoryPaintP
   const host = createHistoryPaint({
     canvas: () => canvas,
     devicePixelRatio: () => 1,
+    stamp: () => ({}),
     holdsTarget: () => state.holds,
     ...extra,
   });
@@ -294,6 +300,7 @@ describe('the paint of a History command', () => {
     const host = createHistoryPaint({
       canvas: () => state.canvas,
       devicePixelRatio: () => 1,
+      stamp: () => ({}),
       holdsTarget: () => true,
     });
     host.paint(recordOf(layerOf(2, 2, RED)), crop());
@@ -320,7 +327,12 @@ describe('the paint of a History command', () => {
 
   it('is one attempt: after a refusal for no canvas, a canvas that appears is not painted on', () => {
     const state: { canvas: HTMLCanvasElement | null } = { canvas: null };
-    const host = createHistoryPaint({ canvas: () => state.canvas, devicePixelRatio: () => 1, holdsTarget: () => true });
+    const host = createHistoryPaint({
+      canvas: () => state.canvas,
+      devicePixelRatio: () => 1,
+      stamp: () => ({}),
+      holdsTarget: () => true,
+    });
     expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
     state.canvas = targetOf(4, 3, BLUE);
     expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
@@ -365,7 +377,12 @@ describe('the paint of a History command', () => {
       blit(...args);
       state.canvas = other;
     }) as typeof context.drawImage;
-    const host = createHistoryPaint({ canvas: () => state.canvas, devicePixelRatio: () => 1, holdsTarget: () => true });
+    const host = createHistoryPaint({
+      canvas: () => state.canvas,
+      devicePixelRatio: () => 1,
+      stamp: () => ({}),
+      holdsTarget: () => true,
+    });
     expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
     state.canvas = target;
 
@@ -411,6 +428,7 @@ describe('the paint of a History command', () => {
     const revoked = createHistoryPaint({
       canvas: () => state.canvas,
       devicePixelRatio: () => 1,
+      stamp: () => ({}),
       holdsTarget: () => true,
       admit: revoking,
     });
@@ -435,7 +453,12 @@ describe('the paint of a History command', () => {
         return bitmap;
       },
     });
-    const host = createHistoryPaint({ canvas: () => state.canvas, devicePixelRatio: () => 1, holdsTarget: () => true });
+    const host = createHistoryPaint({
+      canvas: () => state.canvas,
+      devicePixelRatio: () => 1,
+      stamp: () => ({}),
+      holdsTarget: () => true,
+    });
 
     expect(host.paint(recordOf(layer), crop())).toBe(false);
 
@@ -457,7 +480,12 @@ describe('the paint of a History command', () => {
       blit(...args);
       state.canvas = other;
     }) as typeof context.drawImage;
-    const host = createHistoryPaint({ canvas: () => state.canvas, devicePixelRatio: () => 1, holdsTarget: () => true });
+    const host = createHistoryPaint({
+      canvas: () => state.canvas,
+      devicePixelRatio: () => 1,
+      stamp: () => ({}),
+      holdsTarget: () => true,
+    });
 
     expect(
       host.paint(recordOf(layerOf(2, 2, RED)), crop()),
@@ -834,6 +862,7 @@ describe('the right to put back is asked apart from the right to start', () => {
     const host = createHistoryPaint({
       canvas: () => state.canvas,
       devicePixelRatio: () => 1,
+      stamp: () => ({}),
       holdsTarget: () => true,
       holdsRollback: () => true,
     });
@@ -879,5 +908,120 @@ describe('giving up a copy that cannot be put back', () => {
 
     expect(host.giveUp()).toEqual({ state: 'left', restore: 'not-current' });
     expect(host.held()).toBe(false);
+  });
+});
+
+describe('a putting back that cannot be confirmed leaves the canvas explicitly unavailable', () => {
+  it('marks it, with the stamp the owner gave before anything was written, when both the putting back and its retry are refused', () => {
+    const target = targetOf(4, 3, BLUE);
+    markPaintedDocument(target, 'doc');
+    const before = paintedDocument(target);
+    const width = ignoreAxis(target, 'width');
+    width.after = 1;
+    const expected = { accepted: 'the state the canvas was meant to show' };
+    const seen: number[] = [];
+    const { host } = hostOver(target, {
+      stamp: () => {
+        seen.push(target.width);
+        return expected;
+      },
+    });
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    expect(seen, 'asked once, before the first write').toEqual([4]);
+    expect(presentationUnavailable(target), 'nothing is owed while the Store has not answered').toBeNull();
+
+    expect(host.settle(false)).toEqual({ state: 'kept' });
+
+    expect(presentationUnavailable(target)?.expected).toBe(expected);
+    expect(paintedDocument(target)).toBeNull();
+    const record = presentationUnavailable(target);
+
+    expect(host.retry(), 'still refused').toEqual({ state: 'kept' });
+    expect(presentationUnavailable(target), 'the first mark stays').toBe(record);
+
+    width.after = Infinity;
+    expect(host.retry()).toEqual({ state: 'restored' });
+    expect(presentationUnavailable(target), 'the rollback that put the old pixels back ends it').toBeNull();
+    expect(paintedDocument(target), 'and reinstates the exact mark that preceded').toBe(before);
+  });
+
+  it('marks a failed paint too: a write that began and could not be put back', () => {
+    const target = targetOf(4, 3, BLUE);
+    const width = ignoreAxis(target, 'width');
+    width.after = 1;
+    const height = ignoreAxis(target, 'height');
+    height.on = true;
+    const { host } = hostOver(target);
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    expect(presentationUnavailable(target)).toBeNull();
+
+    expect(host.settle(false)).toEqual({ state: 'kept' });
+
+    expect(presentationUnavailable(target)).not.toBeNull();
+  });
+
+  it("marks nothing when the old pixels are back at once, when the paint is accepted, or when the canvas is no longer the command's", () => {
+    const restored = targetOf(4, 3, BLUE);
+    const one = hostOver(restored).host;
+    expect(one.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    expect(one.settle(false)).toEqual({ state: 'restored' });
+    expect(presentationUnavailable(restored)).toBeNull();
+
+    const accepted = targetOf(4, 3, BLUE);
+    const two = hostOver(accepted).host;
+    expect(two.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    expect(two.settle(true)).toMatchObject({ state: 'accepted' });
+    expect(presentationUnavailable(accepted)).toBeNull();
+
+    const gone = targetOf(4, 3, BLUE);
+    const state = { current: true };
+    const three = hostOver(gone, { holdsTarget: () => state.current }).host;
+    expect(three.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    state.current = false;
+    expect(three.settle(false)).toEqual({ state: 'left', restore: 'not-current' });
+    expect(presentationUnavailable(gone), 'a canvas that belongs to a successor is not marked').toBeNull();
+  });
+
+  it('refuses the paint, untouched, when the owner cannot say what the canvas is meant to show', () => {
+    const target = targetOf(4, 3, BLUE);
+    const { host } = hostOver(target, {
+      stamp: () => {
+        throw new Error('no stamp');
+      },
+    });
+
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+
+    expect(made, 'nothing was made').toHaveLength(0);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(host.held()).toBe(false);
+    expect(host.settle(false)).toEqual({ state: 'nothing-painted' });
+    expect(presentationUnavailable(target)).toBeNull();
+  });
+
+  it('reinstates an earlier unavailability exactly when a paint on such a canvas is put back', () => {
+    const target = targetOf(4, 3, BLUE);
+    const earlier = markPresentationUnavailable(target, { earlier: true });
+    const { host } = hostOver(target);
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    expect(presentationUnavailable(target), 'a paint does not end it').toBe(earlier);
+
+    expect(host.settle(false)).toEqual({ state: 'restored' });
+
+    expect(presentationUnavailable(target)).toBe(earlier);
+  });
+
+  it('keeps the mark when the copy is given up: the canvas is still not the accepted presentation', () => {
+    const target = targetOf(4, 3, BLUE);
+    const width = ignoreAxis(target, 'width');
+    width.after = 1;
+    const { host } = hostOver(target);
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    expect(host.settle(false)).toEqual({ state: 'kept' });
+    const record = presentationUnavailable(target);
+
+    expect(host.giveUp()).toEqual({ state: 'left', restore: 'not-current' });
+
+    expect(presentationUnavailable(target)).toBe(record);
   });
 });

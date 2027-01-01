@@ -7,6 +7,7 @@ import {
   type PreparedPaint,
 } from './layer-renderer.ts';
 import { getSortedLayersArray } from './layer-utils.ts';
+import { markPresentationUnavailable, type PresentationStamp } from './painted-document.ts';
 import type { LayersRecord } from './layer-types.ts';
 
 /**
@@ -47,6 +48,12 @@ export type HistoryPaintPorts = Readonly<{
    * canvas is the one it captured. Defaults to `holdsTarget`.
    */
   holdsRollback?: () => boolean;
+  /**
+   * The owner's stamp of the accepted presentation the canvas is meant to show (the Store lifetime, the activation and the accepted
+   * revision): asked where the paint is made, before anything is written, and kept. It is what the canvas' explicit unavailability
+   * says it was meant to show, if the old pixels cannot be put back.
+   */
+  stamp: () => PresentationStamp;
   /** Native backing the paint and its way back need, asked once before anything is allocated; a refusal touches nothing. */
   admit?: (needed: PaintAdmission) => boolean;
 }>;
@@ -105,6 +112,8 @@ export function createHistoryPaint(ports: HistoryPaintPorts): HistoryPaint {
   // What the first settlement came to: the Store's first answer is the answer, so a paint that was refused is never accepted by a
   // later `settle(true)`, whatever asks. Only a `kept` putting back is ever tried again, and only through `retry()`.
   let outcome: HistoryPaintEnd | null = null;
+  // The canvas this paint captured and the stamp of what it was meant to show, for the one explicit mark a kept putting back owes.
+  let target: { canvas: HTMLCanvasElement; stamp: PresentationStamp } | null = null;
 
   const putBack = (receipt: PreparedPaint | FailedPaint, immediateRetry: boolean): HistoryPaintEnd => {
     let restored = receipt.restore();
@@ -112,6 +121,15 @@ export function createHistoryPaint(ports: HistoryPaintPorts): HistoryPaint {
     if (restored === 'kept' && immediateRetry) restored = receipt.restore();
     if (restored !== 'kept') held = null;
     return ended(restored);
+  };
+
+  // A putting back that could not be confirmed leaves a paint on the canvas that the accepted state does not hold: the canvas says
+  // so, explicitly, before the command ends (an unmarked canvas would be read as if nothing were wrong). Only the guarded rollback
+  // that puts the exact preceding record back, or an accepted paint the owner judges to cover the stamp, ends it. Asked once, from
+  // the first settlement (its answer is latched): a later retry of a kept putting back finds the mark already there.
+  const keptUnavailable = (end: HistoryPaintEnd): HistoryPaintEnd => {
+    if (end.state === 'kept' && target) markPresentationUnavailable(target.canvas, target.stamp);
+    return end;
   };
 
   return {
@@ -122,6 +140,14 @@ export function createHistoryPaint(ports: HistoryPaintPorts): HistoryPaint {
       // there is no canvas, so this is also the answer of a headless run: what a pure replay needs is another port, not this one.
       const canvas = ports.canvas();
       if (!canvas) return false;
+      // What the canvas is meant to show is asked before anything is written; a port that cannot say refuses the paint untouched.
+      let stamp: PresentationStamp;
+      try {
+        stamp = ports.stamp();
+      } catch {
+        return false;
+      }
+      target = { canvas, stamp };
       // The canvas captured here is the only one this paint ever writes or puts back.
       const onTarget = () => ports.holdsTarget() && ports.canvas() === canvas;
       const onRollback = () => (ports.holdsRollback ?? ports.holdsTarget)() && ports.canvas() === canvas;
@@ -153,7 +179,7 @@ export function createHistoryPaint(ports: HistoryPaintPorts): HistoryPaint {
         held = null;
         return (outcome = { state: 'accepted', copyGivenBack: receipt.accept() });
       }
-      return (outcome = putBack(receipt, true));
+      return (outcome = keptUnavailable(putBack(receipt, true)));
     },
     held: () => held !== null,
     giveUp() {
