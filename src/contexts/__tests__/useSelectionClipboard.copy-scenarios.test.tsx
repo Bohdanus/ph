@@ -341,8 +341,8 @@ function watchAllocations() {
   return { made, elements };
 }
 
-/** Beside its pixels a packed mask's decode takes these bytes: the 4x4 mask is 2 bytes, held three times over. */
-const MASK_DECODE: Readonly<Record<string, number>> = { 'raster mask': 6, 'raster mask, feathered': 6 };
+/** Beside its pixels a packed mask's decode takes these bytes: the 4x4 mask is 2 bytes, held twice over. */
+const MASK_DECODE: Readonly<Record<string, number>> = { 'raster mask': 4, 'raster mask, feathered': 4 };
 const ROWS = KINDS.flatMap(([name, make, bpp]) =>
   (['copy', 'layerViaCopy'] as const).map((op) => [`${name} / ${op}`, make, bpp, op, MASK_DECODE[name] ?? 0] as const)
 );

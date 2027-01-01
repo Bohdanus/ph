@@ -28,15 +28,15 @@ export function selectionCopyBytesPerPixel(selection: Selection): number {
 }
 
 /**
- * What decoding a packed raster mask holds at once when the decode cache misses (`cachedRasterSelectionBytes` and
- * `decodeRasterSelectionMask`): the string `atob` makes, the packed plane built from it, and the `.slice()` handed to
- * the copy, each a byte for every eight pixels. The pixels are the MASK's, which the snapshot can be smaller than.
+ * What decoding a packed raster mask holds at once when the decode cache misses (`cachedRasterSelectionBytes`): the
+ * string `atob` makes and the packed plane built from it, each a byte for every eight pixels. The copy reads that plane
+ * where it lies (`readRasterSelectionMask`). The pixels are the MASK's, which the snapshot can be smaller than.
  */
 function selectionCopyDecodeBytes(selection: Selection): number {
   // The condition under which `copySelectionToCanvas` decodes.
   if (selection.geometry === 'rectangle' || !selection.rasterMask) return 0;
   const { width, height } = selection.rasterMask;
-  return 3 * Math.ceil((width * height) / 8);
+  return 2 * Math.ceil((width * height) / 8);
 }
 
 export type SelectionCopyThen = 'keeps-the-snapshot' | 'appends-a-layer';
