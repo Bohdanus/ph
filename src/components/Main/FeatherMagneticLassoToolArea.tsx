@@ -1,12 +1,16 @@
 import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
-import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
+import { isPaintedForOtherDocument, paintedDocument } from '../../contexts/painted-document.ts';
+import { layersDifferOnlyByPresentation } from '../../contexts/layer-presentation.ts';
 import { admitMagneticLassoDraft } from '../../contexts/magnetic-lasso-admission.ts';
 import { clearCommandStatus, commandStatusScope, reportAppendRefusal } from '../../hooks/command-status-store.ts';
-import { useStore } from '../../contexts/StoreContext.tsx';
+import { useStore, type StoreData } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import type { Point, Selection } from '../../contexts/general-types.ts';
+import type { LayersRecord } from '../../contexts/layer-types.ts';
+import type { HistoryItem } from '../../contexts/history-types.ts';
+import { SELECTION_ACTION } from '../../util/constants.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { useContainScale } from '../../hooks/useContainScale.ts';
 import { useKeyDownShortcut } from '../../hooks/useKeyboardEvents.tsx';
@@ -51,6 +55,32 @@ type PendingPointerMove = {
   coords: Point;
   magneticEnabled: boolean;
 };
+
+/** What the open draft was read from. The draft is used only while the accepted photo still shows exactly that. */
+type DraftSource = {
+  canvas: HTMLCanvasElement | null;
+  documentFrame: DocumentFrame;
+  layers: LayersRecord;
+  history: HistoryItem[];
+  historyIndex: number;
+  /** The Store's draft this tool opened, so that no later one is cancelled in its name. */
+  storeDraft: StoreData['selectionDraft'] | null;
+};
+
+/** The History entries that can have changed a pixel: a selection entry only moves an outline. */
+function pixelEntryIds(history: readonly HistoryItem[], historyIndex: number) {
+  return history
+    .slice(0, historyIndex + 1)
+    .filter((entry) => entry.actionName !== SELECTION_ACTION && !entry.disabled)
+    .map((entry) => entry.id);
+}
+
+function samePixelHistory(source: DraftSource, history: HistoryItem[], historyIndex: number) {
+  if (history === source.history && historyIndex === source.historyIndex) return true;
+  const before = pixelEntryIds(source.history, source.historyIndex);
+  const after = pixelEntryIds(history, historyIndex);
+  return before.length === after.length && before.every((id, index) => id === after[index]);
+}
 
 function drawFeatherMagneticOverlay({
   ctx,
@@ -157,7 +187,11 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
       selections,
       totalSize,
       documentId,
+      documentRevision,
       documentFrame: currentFrame,
+      layers,
+      history,
+      historyIndex,
       renderSelector,
       getCurrentState,
       isReleasingBackings,
@@ -171,13 +205,13 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { toolArgs } = useCurrentTool();
   const args = toolArgs as FeatherMagneticLassoToolArgs;
-  const renderSelectorSourceRef = useRef(renderSelector.source);
 
   const anchorsRef = useRef<Point[]>([]);
   const segmentsRef = useRef<Point[][]>([]);
   const pointsRef = useRef<Point[]>([]);
   const previewRef = useRef<MagneticSegmentResult | null>(null);
   const edgeMapRef = useRef<EdgeMap | null>(null);
+  const draftSourceRef = useRef<DraftSource | null>(null);
   /** Gives back what the draft's edge map is charged for. */
   const releaseDraftMemoryRef = useRef<(() => void) | null>(null);
   const lastClickRef = useRef<LastClickState | null>(null);
@@ -259,7 +293,42 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     pointsRef.current = points;
   }
 
-  function resetInteractionState() {
+  /** False in a tool rendered for a photo the Store no longer holds, which may still handle events. */
+  function isCurrentDocument() {
+    const live = getCurrentState();
+    return live.documentId === documentId && live.documentRevision === documentRevision;
+  }
+
+  // Not the paint token: an autosave or a zoom repaints the same pixels, and that must not cost the user the path.
+  function isCurrentSource(source: DraftSource) {
+    const live = getCurrentState();
+    return (
+      isCurrentDocument() &&
+      live.renderSelector.source !== 'pending' &&
+      canvasRef.current === source.canvas &&
+      !isPaintedForOtherDocument(source.canvas, live.documentId) &&
+      documentFrameEquals(source.documentFrame, live.documentFrame ?? documentFrameFromSize(live.totalSize)) &&
+      layersDifferOnlyByPresentation(source.layers, live.layers) &&
+      samePixelHistory(source, live.history, live.historyIndex)
+    );
+  }
+
+  /**
+   * Drops a draft whose photo or pixels are no longer the accepted ones, and says whether it did. Every use of the draft
+   * asks this first. Another photo's Store draft and overlay are left as they are.
+   */
+  function dropObsoleteDraft(): boolean {
+    const source = draftSourceRef.current;
+    if (!source || isCurrentSource(source)) return false;
+
+    const sameDocument = isCurrentDocument();
+    const ownsStoreDraft = sameDocument && source.storeDraft === getCurrentState().selectionDraft;
+    resetInteractionState(sameDocument);
+    if (ownsStoreDraft) dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+    return true;
+  }
+
+  function resetInteractionState(clearsOverlay = true) {
     cancelPendingPointerMoveFrame();
     anchorsRef.current = [];
     syncDraftAnchorGate();
@@ -267,10 +336,11 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     pointsRef.current = [];
     previewRef.current = null;
     edgeMapRef.current = null;
+    draftSourceRef.current = null;
     releaseDraftMemory();
     lastClickRef.current = null;
     lastAutoAnchorTimeRef.current = 0;
-    clearOverlay();
+    if (clearsOverlay) clearOverlay();
   }
 
   function releaseDraftMemory() {
@@ -288,11 +358,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   }
 
   function processPointerMovePreview({ coords, magneticEnabled }: PendingPointerMove) {
-    if (renderSelectorSourceRef.current === 'pending') {
-      cancelSelectionDraft();
-      return;
-    }
-    if (anchorsRef.current.length === 0) return;
+    if (dropObsoleteDraft() || anchorsRef.current.length === 0) return;
 
     const start = anchorsRef.current[0];
     const shouldClose =
@@ -336,7 +402,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   }
 
   function cancelSelectionDraft() {
-    if (anchorsRef.current.length === 0) return;
+    if (anchorsRef.current.length === 0 || dropObsoleteDraft()) return;
 
     resetInteractionState();
     dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
@@ -375,7 +441,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     // reaches the whole app, and clearing the document's committed selections
     // from it appends a deselect the user never asked for. Matches the
     // self-guard `cancelSelectionDraft` and `finishSelection` already have.
-    if (anchorsRef.current.length === 0) return;
+    if (anchorsRef.current.length === 0 || dropObsoleteDraft()) return;
 
     if (segmentsRef.current.length === 0) {
       cancelSelectionDraft();
@@ -412,11 +478,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   }
 
   function finishSelection() {
-    if (anchorsRef.current.length === 0) return;
-    if (renderSelectorSourceRef.current === 'pending') {
-      cancelSelectionDraft();
-      return;
-    }
+    if (anchorsRef.current.length === 0 || dropObsoleteDraft()) return;
 
     flushPendingPointerMoveFrame();
 
@@ -496,18 +558,26 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   /** Reads the picture and opens the draft, or says why not and leaves everything as it was. */
   function startDraft(coords: Point, event: PointerEvent<HTMLDivElement>): boolean {
     releaseDraftMemory();
+    const canvas = canvasRef.current;
+    const paint = canvas ? paintedDocument(canvas) : null;
+    const source: DraftSource = { canvas, documentFrame, layers, history, historyIndex, storeDraft: null };
+    // Admission runs callbacks that can repaint the canvas, so the first read takes only the exact paint that was pressed.
+    const readIsCurrent = () => isCurrentSource(source) && (canvas ? paintedDocument(canvas) : null) === paint;
+    if (!readIsCurrent()) return false;
     // Asked before the readback: a refused click allocates nothing and changes nothing.
-    const admission = admitMagneticLassoDraft(canvasRef.current, totalSize, isReleasingBackings?.() ?? false);
+    const admission = admitMagneticLassoDraft(canvas, totalSize, isReleasingBackings?.() ?? false);
     if (!admission.ok) {
       // Reported for the live state: the footer may not have rendered the edit whose releases are running.
       reportAppendRefusal(admission.refusal, commandStatusScope(getCurrentState()));
       return false;
     }
-    clearCommandStatus();
 
     let opened = false;
     try {
-      edgeMapRef.current = createEdgeMapFromCanvas(canvasRef.current, totalSize);
+      if (!readIsCurrent()) return false;
+      clearCommandStatus();
+      edgeMapRef.current = createEdgeMapFromCanvas(canvas, totalSize);
+      if (!readIsCurrent()) return false;
 
       const segment = createMagneticSegment({
         cursor: coords,
@@ -524,7 +594,9 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
       pointsRef.current = [startPoint];
       previewRef.current = null;
       lastAutoAnchorTimeRef.current = Date.now();
+      draftSourceRef.current = source;
       dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'feather-magnetic-lasso' } });
+      source.storeDraft = getCurrentState().selectionDraft;
       opened = true;
     } finally {
       // Without an edge map the draft keeps nothing, and without a draft nothing is kept for it.
@@ -537,6 +609,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
         edgeMapRef.current = null;
         admission.release();
         if (!opened) {
+          draftSourceRef.current = null;
           anchorsRef.current = [];
           syncDraftAnchorGate();
           pointsRef.current = [];
@@ -560,7 +633,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0) return;
     // The canvas is reused from photo to photo, so one still marked with another document is as stale as a pending one.
-    if (renderSelectorSourceRef.current === 'pending' || isPaintedForOtherDocument(canvasRef.current, documentId)) {
+    if (renderSelector.source === 'pending' || isPaintedForOtherDocument(canvasRef.current, documentId)) {
       cancelSelectionDraft();
       return;
     }
@@ -568,6 +641,8 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     event.preventDefault();
     blurFocusedControl();
     cancelPendingPointerMoveFrame();
+    // Asked after the blur, which can commit what a focused field was editing.
+    if (dropObsoleteDraft()) return;
 
     const coords = clampToImage(getLocalCoords(event));
     if (anchorsRef.current.length === 0) {
@@ -598,12 +673,8 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    if (renderSelectorSourceRef.current === 'pending') {
-      cancelSelectionDraft();
-      return;
-    }
     const coords = clampToImage(getLocalCoords(event));
-    if (anchorsRef.current.length === 0) return;
+    if (anchorsRef.current.length === 0 || dropObsoleteDraft()) return;
 
     pendingPointerMoveRef.current = { coords, magneticEnabled: !event.altKey };
     if (pointerMoveFrameRef.current !== null) return;
@@ -672,14 +743,10 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
     redrawOverlay();
   }, [redrawOverlay]);
 
-  const draftFrameRef = useRef(documentFrame);
+  // The anchors and the edge map belong to the picture they were read from, which History, the layer panel, Image Size and
+  // another photo can all change between two clicks.
   useLayoutEffect(() => {
-    renderSelectorSourceRef.current = renderSelector.source;
-    // The anchors and the edge map belong to the frame they were made in, which Image Size, Canvas
-    // Size and undo can change between two clicks.
-    const frameChanged = !documentFrameEquals(draftFrameRef.current, documentFrame);
-    draftFrameRef.current = documentFrame;
-    if (frameChanged || renderSelectorSourceRef.current === 'pending') cancelSelectionDraft();
+    dropObsoleteDraft();
   });
 
   useEffect(() => {
@@ -696,6 +763,7 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
       pointsRef.current = [];
       previewRef.current = null;
       edgeMapRef.current = null;
+      draftSourceRef.current = null;
       releaseDraftMemoryRef.current?.();
       releaseDraftMemoryRef.current = null;
       lastClickRef.current = null;

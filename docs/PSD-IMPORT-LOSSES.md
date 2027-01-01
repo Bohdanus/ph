@@ -37,23 +37,27 @@ long list was not checked.
 | Document animation: two or more frames, or an enabled timeline               | Dropped                                                                                   | "Animation is not preserved." (new)                         |
 | Links between layers                                                         | Dropped                                                                                   | "The link to other layers is not preserved." (new)          |
 | Non-square pixels                                                            | Shown as square                                                                           | "Non-square pixels are shown as square ..." (new)           |
+| ICC profile or explicit untagged status                                      | Metadata is dropped; original channel values remain unchanged                             | Profile metadata is not preserved; appearance may differ    |
+
+A standard sRGB profile warns like any other, although dropping it does not change how the file looks: the scanner reads
+only the resource framing, not the profile, so it cannot tell sRGB apart. Most files saved by Photoshop carry a profile
+and therefore show the prompt.
 
 The rows marked new were silent before PEWORK-1334. Files that contain them, and nothing else on the list, now show the
 prompt.
 
 ## Silent losses
 
-| In the file                                         | What happens                                      | Why there is no warning yet                                                                        |
-| --------------------------------------------------- | ------------------------------------------------- | -------------------------------------------------------------------------------------------------- |
-| ICC profile                                         | Ignored; stored color values are used as they are | The codec skips the resource without a log. A useful warning must also recognise an sRGB profile   |
-| Saved alpha or spot channels in a layered file      | Dropped                                           | Channel count and names cannot safely be told apart from ordinary merged transparency              |
-| Saved paths                                         | Dropped                                           | The codec skips the resource without a log                                                         |
-| Pixel data cut short                                | Missing samples stay zero                         | `psd-preflight.test.ts` pins silence for a layer; a composite shows only the "No leaf layers" text |
-| Photoshop Background                                | Ordinary unlocked layer                           | The importer does not look for it; see `psd-background.ts`                                         |
-| Slices                                              | Dropped                                           | Not known here how to tell user slices from a default one                                          |
-| XMP metadata, layer color label                     | Dropped                                           | No effect on pixels                                                                                |
-| Resolution that is malformed, or differs by axis    | Dropped; a usable one is kept                     | No effect on pixels; see `document-resolution.ts`                                                  |
-| Video layer source (from reading the code, no file) | Only the raster preview is kept                   | The importer does not check `pixelSource`, and the codec cannot write a fixture                    |
+| In the file                                         | What happens                    | Why there is no warning yet                                                                        |
+| --------------------------------------------------- | ------------------------------- | -------------------------------------------------------------------------------------------------- |
+| Saved alpha or spot channels in a layered file      | Dropped                         | Channel count and names cannot safely be told apart from ordinary merged transparency              |
+| Saved paths                                         | Dropped                         | The codec skips the resource without a log                                                         |
+| Pixel data cut short                                | Missing samples stay zero       | `psd-preflight.test.ts` pins silence for a layer; a composite shows only the "No leaf layers" text |
+| Photoshop Background                                | Ordinary unlocked layer         | The importer does not look for it; see `psd-background.ts`                                         |
+| Slices                                              | Dropped                         | Not known here how to tell user slices from a default one                                          |
+| XMP metadata, layer color label                     | Dropped                         | No effect on pixels                                                                                |
+| Resolution that is malformed, or differs by axis    | Dropped; a usable one is kept   | No effect on pixels; see `document-resolution.ts`                                                  |
+| Video layer source (from reading the code, no file) | Only the raster preview is kept | The importer does not check `pixelSource`, and the codec cannot write a fixture                    |
 
 Whether to offer anything beyond the existing prompt, such as opening the merged composite instead, is an open product
 decision.

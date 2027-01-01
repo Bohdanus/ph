@@ -1065,7 +1065,7 @@ const REVIEWED = {
   'pinned-git-transport.review.test.mjs': {
     scope:
       'Independent mutation review of the pinned transport (PEWORK-410): disposable local bare repositories, hook scripts and stub ssh programs live only in unique OS temporary directories removed after each test; one case points TMPDIR at a scratch directory inside that fixture and restores it in a finally block; no network.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=5 process-env-write:assignment:TMPDIR=2 process-env-write:delete:TMPDIR=1 subprocess:spawnSync=3`,
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=2 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=2 filesystem-write:writeFileSync=6 process-env-write:assignment:TMPDIR=2 process-env-write:delete:TMPDIR=1 subprocess:spawnSync=3`,
   },
   'tmp-space-preflight.test.mjs': {
     scope:
@@ -1238,6 +1238,11 @@ const REVIEWED = {
     scope:
       'Filesystem fixtures create temporary directories under unique OS temporary directories using async fs API; cleaned up in finally block.',
     patterns: `filesystem-write:mkdtemp=2 filesystem-write:mkdir=9 filesystem-write:writeFile=3 filesystem-write:rm=3 filesystem-write:symlink=1`,
+  },
+  'recovery-land.test.mjs': {
+    scope:
+      'Disposable old and recovery clones, bare endpoints, adopted source, authority module and isolated board/lock/config under unique OS temporary directories. The real task provisioning, reference hook and supervised CAS only touch fixture Git state; no hosted transport or live King. Teardown thaws and removes the fixture; skipped on Windows.',
+    patterns: `filesystem-write:copyFileSync=1 filesystem-write:mkdirSync=3 filesystem-write:mkdtempSync=1 filesystem-write:renameSync=2 filesystem-write:rmSync=7 filesystem-write:symlinkSync=1 filesystem-write:writeFileSync=13 subprocess:spawnSync=1`,
   },
   'landing-cas.test.mjs': {
     scope:
