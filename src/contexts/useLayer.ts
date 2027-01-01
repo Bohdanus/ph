@@ -1560,19 +1560,18 @@ export const useLayers = () => {
         ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
       },
     };
-    let thrown: { error: unknown } | undefined;
     try {
       dispatch(action);
     } catch (error) {
-      thrown = { error };
+      if (!wasDocumentEditAccepted(action)) {
+        refuse();
+        throw error;
+      }
+      reportAfterAccept('A tool commit', error);
     }
     // The Store can turn a write down without throwing, so only its receipt is acceptance (PEWORK-1255).
-    if (!wasDocumentEditAccepted(action)) {
-      if (thrown) console.error('A tool commit failed before the Store took it', thrown.error);
-      return refuse();
-    }
     // Only an accepted write takes the preview and promotes its canvas (PEWORK-2176).
-    if (thrown) reportAfterAccept('A tool commit', thrown.error);
+    if (!wasDocumentEditAccepted(action)) return refuse();
     consumeStaged();
     return true;
   };
@@ -2154,23 +2153,17 @@ export const useLayers = () => {
               ...(planned ? { durableDiagnostics: planned.diagnostics } : {}),
             },
           };
-          if (!oneEdit) {
-            dispatch(action);
-            continue;
-          }
-          let thrown: { error: unknown } | undefined;
           try {
             dispatch(action);
           } catch (error) {
-            thrown = { error };
+            // Thrown before the Store took it: the caller hears it, and a single draft stays staged.
+            if (!oneEdit || !wasDocumentEditAccepted(action)) throw error;
+            reportAfterAccept('A tool commit', error);
           }
+          if (!oneEdit) continue;
           // The Store can turn a write down without throwing, so only its receipt is acceptance (PEWORK-1255). Refused,
           // the draft stays staged for a later flush, and no command goes on as if it had been published.
-          if (!wasDocumentEditAccepted(action)) {
-            if (thrown) console.error('A tool commit failed before the Store took it', thrown.error);
-            return null;
-          }
-          if (thrown) reportAfterAccept('A tool commit', thrown.error);
+          if (!wasDocumentEditAccepted(action)) return null;
           consume();
           return getCurrentState().layers;
         }
@@ -2562,7 +2555,12 @@ export const useLayers = () => {
     // The commit kind of THIS edit: a Blur brush stroke is a raster commit, a whole-layer Blur a retained filter.
     const commit = commitKindForArgs(processor, toolArgs);
     const preview = previewLayersRef.current[id];
-    const previewBaseLayer = preview?.baseLayer ?? layer;
+    // A commit renders from the live layer, so a base that differs from it only by a republished cache is that layer:
+    // keeping the older one would leave the finished edit out of its own flush (PEWORK-2176).
+    const previewBaseLayer =
+      purpose === 'commit' && sameLayerExceptPresentation(preview?.baseLayer, layer)
+        ? layer
+        : (preview?.baseLayer ?? layer);
 
     // A `ctx.filter` assignment the engine discards leaves the layer unchanged, so the tool is
     // refused here rather than previewed as a no-op that `commitDirtyTool` later records. Above
