@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { resizeBackingPeakBytes, resizeHeightFirst } from '../backing-resize.ts';
+import { writeBackingSize } from '../../util/canvas.ts';
 
 describe('the axis of a backing resize that goes first (the rule resizeCanvas applies)', () => {
   it('goes height first exactly when the width grows and the height shrinks', () => {
@@ -39,5 +40,72 @@ describe('the largest backing a resize passes through', () => {
     expect(resizeBackingPeakBytes({ width: 2, height: 2 }, { width: 4, height: 3 })).toBe(48);
     // 4x3 -> 2x2 width first through 2x3 (24); the new backing is 16.
     expect(resizeBackingPeakBytes({ width: 4, height: 3 }, { width: 2, height: 2 })).toBe(24);
+  });
+});
+
+/** A canvas-shaped object that records every write of a dimension, and can ignore one axis as a native port may. */
+function recordingCanvas(width: number, height: number, ignore: 'width' | 'height' | null = null) {
+  const writes: string[] = [];
+  const canvas = { width, height } as { width: number; height: number };
+  for (const axis of ['width', 'height'] as const) {
+    let value = canvas[axis];
+    Object.defineProperty(canvas, axis, {
+      get: () => value,
+      set: (next: number) => {
+        writes.push(`${axis}:${next}`);
+        if (ignore !== axis) value = next;
+      },
+    });
+  }
+  return { canvas: canvas as unknown as HTMLCanvasElement, writes };
+}
+
+describe('the one primitive that writes a backing size', () => {
+  const sizes = [
+    [4, 3],
+    [2, 2],
+    [100, 400],
+    [300, 150],
+    [400, 100],
+    [100, 100],
+    [100, 4000],
+    [4000, 100],
+  ] as const;
+
+  it('writes the axis that resizeHeightFirst predicts first, for every pair of sizes', () => {
+    for (const [fromWidth, fromHeight] of sizes) {
+      for (const [toWidth, toHeight] of sizes) {
+        const { canvas, writes } = recordingCanvas(fromWidth, fromHeight);
+        writeBackingSize(canvas, toWidth, toHeight);
+        expect([canvas.width, canvas.height]).toEqual([toWidth, toHeight]);
+        const first = writes[0]?.split(':')[0];
+        const changes = fromWidth !== toWidth || fromHeight !== toHeight;
+        if (!changes) expect(writes, 'an unchanged size writes nothing').toEqual([]);
+        else if (resizeHeightFirst({ width: fromWidth, height: fromHeight }, { width: toWidth, height: toHeight }))
+          expect(first, `${fromWidth}x${fromHeight} to ${toWidth}x${toHeight}`).toBe('height');
+        else if (fromWidth !== toWidth)
+          expect(first, `${fromWidth}x${fromHeight} to ${toWidth}x${toHeight}`).toBe('width');
+        else expect(first).toBe('height');
+      }
+    }
+  });
+
+  it('writes both axes once, in the chosen order, when asked to always, even at the same size', () => {
+    const same = recordingCanvas(4, 3);
+    writeBackingSize(same.canvas, 4, 3, true);
+    expect(same.writes).toEqual(['width:4', 'height:3']);
+    const grown = recordingCanvas(2, 2);
+    writeBackingSize(grown.canvas, 4, 3, true);
+    expect(grown.writes).toEqual(['width:4', 'height:3']);
+    const reversed = recordingCanvas(100, 4000);
+    writeBackingSize(reversed.canvas, 4000, 100, true);
+    expect(reversed.writes, 'height first, and not written again').toEqual(['height:100', 'width:4000']);
+  });
+
+  it('stops before the width grows when the height did not shrink', () => {
+    const { canvas, writes } = recordingCanvas(100, 4000, 'height');
+    expect(() => writeBackingSize(canvas, 4000, 100)).toThrow(/height was not resized/);
+    expect(writes).toEqual(['height:100']);
+    expect(canvas.width).toBe(100);
   });
 });

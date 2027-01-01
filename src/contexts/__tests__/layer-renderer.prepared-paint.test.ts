@@ -6,7 +6,13 @@
  * Real pixels: the visible canvas is BLUE and 4x3, the document a RED 2x2 crop. Expected values are written out by hand.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { prepareLayersPaint, drawLayersToCanvas, type PaintAdmission } from '../layer-renderer.ts';
+import {
+  prepareLayersPaint,
+  drawLayersToCanvas,
+  type FailedPaint,
+  type PaintAdmission,
+  type PreparedPaint,
+} from '../layer-renderer.ts';
 import { documentFrameFromSize, type DocumentFrame } from '../document-frame.ts';
 import { markPaintedDocument, paintedDocument } from '../painted-document.ts';
 import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
@@ -17,8 +23,23 @@ import { createLayerOperation } from '../layer-utils.ts';
 import type { LayerOperation } from '../layer-types.ts';
 
 const create = document.createElement.bind(document);
+
+/** A paint that stood or left nothing behind: one that failed after it began to write is not the case under test here. */
+function prepare(...args: Parameters<typeof prepareLayersPaint>): PreparedPaint | null {
+  const result = prepareLayersPaint(...args);
+  if (result?.kind === 'failed') throw new Error('The paint failed after it began to write the target');
+  return result;
+}
+
+/** A paint that failed after it began to write the target and could not put the old presentation back. */
+function failedPaint(...args: Parameters<typeof prepareLayersPaint>): FailedPaint {
+  const result = prepareLayersPaint(...args);
+  if (result?.kind !== 'failed') throw new Error(`expected a failed paint, got ${result ? result.kind : 'null'}`);
+  return result;
+}
 const BLUE = [0, 0, 255, 255];
 const RED = [255, 0, 0, 255];
+const GREEN = [0, 255, 0, 255];
 
 const solid = (width: number, height: number, [r, g, b]: readonly number[]) => {
   const rows: [number, number, number, number, number][] = [];
@@ -138,7 +159,7 @@ afterEach(() => {
 describe('a prepared paint', () => {
   it('paints the crop, holds the one private copy, and gives it back when the paint is accepted', () => {
     const target = targetOf(4, 3, BLUE);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
 
     expect(receipt).not.toBeNull();
     expect([target.width, target.height]).toEqual([2, 2]);
@@ -156,7 +177,7 @@ describe('a prepared paint', () => {
     ]);
     expect([target.width, target.height]).toEqual([2, 2]);
     expect(isAll(target, RED)).toBe(true);
-    expect(receipt.restore(), 'an accepted paint cannot be put back').toBe('gone');
+    expect(receipt.restore(), 'an accepted paint cannot be put back').toBe('given-back');
     expect(isAll(target, RED)).toBe(true);
   });
 
@@ -164,7 +185,7 @@ describe('a prepared paint', () => {
     const target = targetOf(4, 3, BLUE);
     markPaintedDocument(target, 'doc');
     const before = paintedDocument(target);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     expect(paintedDocument(target), 'the paint forgot the old mark while it stands').toBeNull();
     const copy = made[1]!;
     const allocated = made.length;
@@ -184,7 +205,7 @@ describe('a prepared paint', () => {
     const a = targetOf(4, 3, BLUE);
     const b = targetOf(4, 3, BLUE);
     expect(drawLayersToCanvas(a, [layerOf(2, 2, RED)], crop(), undefined, 1, true)).toBe(true);
-    const receipt = prepareLayersPaint(b, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(b, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     receipt.accept();
     expect([a.width, a.height]).toEqual([b.width, b.height]);
     expect(isAll(a, RED)).toBe(true);
@@ -194,7 +215,7 @@ describe('a prepared paint', () => {
 
   it('keeps the copy when putting back fails, and puts back on the next ask', () => {
     const target = targetOf(4, 3, BLUE);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     const context = target.getContext('2d')!;
     const drawImage = context.drawImage.bind(context) as (...args: unknown[]) => void;
     let refuse = true;
@@ -217,12 +238,12 @@ describe('a prepared paint', () => {
   it('writes nothing when the target is no longer the owner’s, and gives the copy back', () => {
     const target = targetOf(4, 3, BLUE);
     let current = true;
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
       stillCurrent: () => current,
     })!;
     current = false;
 
-    expect(receipt.restore()).toBe('gone');
+    expect(receipt.restore()).toBe('not-current');
 
     // The fresh target keeps what it has: the crop is still there, untouched by the old owner.
     expect([target.width, target.height]).toEqual([2, 2]);
@@ -233,7 +254,7 @@ describe('a prepared paint', () => {
 
   it('treats a stillCurrent that throws as not current', () => {
     const target = targetOf(4, 3, BLUE);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
       stillCurrent: () => {
         throw new Error('gone');
       },
@@ -247,7 +268,7 @@ describe('a prepared paint', () => {
   it('does not paint at all when the target is already not the owner’s', () => {
     const target = targetOf(4, 3, BLUE);
     const writes = trackResizes(target);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
       stillCurrent: () => false,
     });
     expect(receipt).toBeNull();
@@ -262,7 +283,7 @@ describe('what a paint asks before it allocates', () => {
     const target = targetOf(4, 3, BLUE);
     made.length = 0;
     const asked: PaintAdmission[] = [];
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
       admit: (needed) => {
         expect(made, 'nothing is allocated before the answer').toHaveLength(0);
         asked.push(needed);
@@ -279,9 +300,7 @@ describe('what a paint asks before it allocates', () => {
     const target = targetOf(4, 3, BLUE);
     made.length = 0;
     const writes = trackResizes(target);
-    expect(
-      prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, { admit: () => false })
-    ).toBeNull();
+    expect(prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, { admit: () => false })).toBeNull();
     expect(made).toHaveLength(0);
     expect(writes).toEqual([]);
     expect(isAll(target, BLUE)).toBe(true);
@@ -290,7 +309,7 @@ describe('what a paint asks before it allocates', () => {
   it('counts a refusal that throws as a refusal', () => {
     const target = targetOf(4, 3, BLUE);
     made.length = 0;
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
       admit: () => {
         throw new Error('ledger gone');
       },
@@ -305,7 +324,7 @@ describe('what a paint asks before it allocates', () => {
     const target = targetOf(100, 400, BLUE);
     const writes = trackResizes(target);
     const asked: PaintAdmission[] = [];
-    const receipt = prepareLayersPaint(target, [layerOf(300, 150, RED)], frameOf(300, 150), undefined, 1, true, {
+    const receipt = prepare(target, [layerOf(300, 150, RED)], frameOf(300, 150), undefined, 1, true, {
       admit: (needed) => {
         asked.push(needed);
         return true;
@@ -326,7 +345,6 @@ describe('what a paint asks before it allocates', () => {
 });
 
 describe('a paint that would leave a visible layer out', () => {
-  const GREEN = [0, 255, 0, 255];
   const unrenderable = () =>
     layerOf(2, 2, GREEN, {
       id: 'corrupt',
@@ -347,7 +365,7 @@ describe('a paint that would leave a visible layer out', () => {
     setup();
     const target = targetOf(4, 3, BLUE);
     const writes = trackResizes(target);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED), make()], crop(), undefined, 1, true);
+    const receipt = prepare(target, [layerOf(2, 2, RED), make()], crop(), undefined, 1, true);
 
     expect(receipt).toBeNull();
     expect(writes, 'the target was never resized').toEqual([]);
@@ -363,7 +381,7 @@ describe('a paint that would leave a visible layer out', () => {
     (_name, make, setup) => {
       setup();
       const target = targetOf(4, 3, BLUE);
-      const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED), make()], crop(), undefined, 1, false)!;
+      const receipt = prepare(target, [layerOf(2, 2, RED), make()], crop(), undefined, 1, false)!;
 
       expect(receipt).not.toBeNull();
       expect(receipt.complete).toBe(false);
@@ -376,7 +394,7 @@ describe('a paint that would leave a visible layer out', () => {
   it('is complete when every visible layer is drawn, and a hidden layer that cannot render does not matter', () => {
     const target = targetOf(4, 3, BLUE);
     const hidden = { ...unrenderable(), visible: false };
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED), hidden], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED), hidden], crop(), undefined, 1, true)!;
     expect(receipt.complete).toBe(true);
     expect(isAll(target, RED)).toBe(true);
   });
@@ -389,20 +407,18 @@ describe('a paint that would leave a visible layer out', () => {
 });
 
 describe('a receipt asked twice, or after another paint', () => {
-  const GREEN = [0, 255, 0, 255];
-
   it('puts back once: the second ask has nothing to put back', () => {
     const target = targetOf(4, 3, BLUE);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     expect(receipt.restore()).toBe('restored');
-    expect(receipt.restore()).toBe('gone');
+    expect(receipt.restore()).toBe('given-back');
     expect(isAll(target, BLUE)).toBe(true);
     expect([target.width, target.height]).toEqual([4, 3]);
   });
 
   it('says again what accept said: a copy that would not empty is not emptied by asking twice', () => {
     const target = targetOf(4, 3, BLUE);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     fault.emptying = true;
     expect(receipt.accept()).toBe(false);
     fault.emptying = false;
@@ -414,11 +430,11 @@ describe('a receipt asked twice, or after another paint', () => {
 
   it('does not put an older presentation over a later paint of the same target', () => {
     const target = targetOf(4, 3, BLUE);
-    const first = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
-    const later = prepareLayersPaint(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)!;
+    const first = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const later = prepare(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)!;
     expect(isAll(target, GREEN)).toBe(true);
 
-    expect(first.restore(), 'the target shows a paint this receipt was not made with').toBe('gone');
+    expect(first.restore(), 'the target shows a later paint that drew every layer').toBe('superseded-complete');
     expect(isAll(target, GREEN)).toBe(true);
     expect(first.held).toBe(false);
 
@@ -430,7 +446,7 @@ describe('a receipt asked twice, or after another paint', () => {
 
   it('still puts back after a later paint failed and restored itself: the target shows this receipt’s paint again', () => {
     const target = targetOf(4, 3, BLUE);
-    const first = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const first = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     const context = target.getContext('2d')!;
     const drawImage = context.drawImage.bind(context) as (...args: unknown[]) => void;
     let failOnce = true;
@@ -453,20 +469,20 @@ describe('a receipt asked twice, or after another paint', () => {
 
   it('leaves a later paint that could not be put back as the paint shown: the earlier receipt does not write over it', () => {
     const target = targetOf(4, 3, BLUE);
-    const first = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const first = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     const context = target.getContext('2d')!;
     (context as unknown as { drawImage: () => void }).drawImage = () => {
       throw new Error('every blit refused');
     };
     // The publish fails and so does putting the first paint back: nobody knows what the target shows.
     expect(drawLayersToCanvas(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)).toBe(false);
-    expect(first.restore()).toBe('gone');
+    expect(first.restore()).toBe('superseded-unknown');
   });
 
   it('unwinds in order: the later receipt first, then the earlier one', () => {
     const target = targetOf(4, 3, BLUE);
-    const first = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
-    const second = prepareLayersPaint(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)!;
+    const first = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const second = prepare(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)!;
     expect(second.restore()).toBe('restored');
     expect(isAll(target, RED)).toBe(true);
     expect(first.restore()).toBe('restored');
@@ -474,17 +490,44 @@ describe('a receipt asked twice, or after another paint', () => {
     expect([target.width, target.height]).toEqual([4, 3]);
   });
 
+  it('says when the later paint left a layer out', () => {
+    const corrupt = layerOf(2, 2, GREEN, {
+      id: 'corrupt',
+      operations: [
+        { id: 'blur-1', args: { toolName: 'blur', radius: 'wide' }, enabled: true } as unknown as LayerOperation,
+      ],
+    });
+    const target = targetOf(4, 3, BLUE);
+    const first = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const later = prepare(target, [layerOf(2, 2, RED), corrupt], crop(), undefined, 1, false)!;
+    expect(later.complete).toBe(false);
+    expect(first.restore()).toBe('superseded-partial');
+    expect(later.restore()).toBe('restored');
+  });
+
+  it('answers not-current before superseded: a foreign mount is not a newer paint', () => {
+    const target = targetOf(4, 3, BLUE);
+    let current = true;
+    const first = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+      stillCurrent: () => current,
+    })!;
+    prepare(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)!;
+    current = false;
+    expect(first.restore()).toBe('not-current');
+    expect(isAll(target, GREEN)).toBe(true);
+  });
+
   it('treats a stillCurrent that throws when putting back as not current', () => {
     const target = targetOf(4, 3, BLUE);
     let throws = false;
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
       stillCurrent: () => {
         if (throws) throw new Error('gone');
         return true;
       },
     })!;
     throws = true;
-    expect(receipt.restore()).toBe('gone');
+    expect(receipt.restore()).toBe('not-current');
     expect(isAll(target, RED)).toBe(true);
     expect(receipt.held).toBe(false);
   });
@@ -492,7 +535,7 @@ describe('a receipt asked twice, or after another paint', () => {
   it('refuses a size that is not a number before asking or allocating anything', () => {
     const target = targetOf(4, 3, BLUE);
     const admit = vi.fn(() => true);
-    expect(prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, Number.NaN, true, { admit })).toBeNull();
+    expect(prepare(target, [layerOf(2, 2, RED)], crop(), undefined, Number.NaN, true, { admit })).toBeNull();
     expect(admit).not.toHaveBeenCalled();
     expect(made).toHaveLength(0);
     expect([target.width, target.height]).toEqual([4, 3]);
@@ -502,7 +545,7 @@ describe('a receipt asked twice, or after another paint', () => {
 describe('putting back after a crop', () => {
   it('goes back width first, through 4x2, which is smaller than the 4x3 it returns to', () => {
     const target = targetOf(4, 3, BLUE);
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     const writes = trackResizes(target);
     expect(receipt.restore()).toBe('restored');
     expect(writes).toEqual(['width:4', 'height:3']);
@@ -512,7 +555,7 @@ describe('putting back after a crop', () => {
   it('goes back height first when the width grows and the height shrinks', () => {
     // The target was 400x100 (wide), the document is 100x400 (tall); coming back the width grows while the height shrinks.
     const target = targetOf(400, 100, BLUE);
-    const receipt = prepareLayersPaint(target, [layerOf(100, 400, RED)], frameOf(100, 400), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(100, 400, RED)], frameOf(100, 400), undefined, 1, true)!;
     expect(isAll(target, RED)).toBe(true);
     const writes = trackResizes(target);
     expect(receipt.restore()).toBe('restored');
@@ -524,12 +567,345 @@ describe('putting back after a crop', () => {
   });
 });
 
+/** A canvas whose setter for one axis ignores writes while `ignoring.on` is set, as a native port may; reads stay honest. */
+function ignoreAxis(canvas: HTMLCanvasElement, axis: 'width' | 'height') {
+  const ignoring = { on: false };
+  const real = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, axis)!;
+  Object.defineProperty(canvas, axis, {
+    configurable: true,
+    get: () => real.get!.call(canvas),
+    set: (value: number) => {
+      if (!ignoring.on) real.set!.call(canvas, value);
+    },
+  });
+  return ignoring;
+}
+
+describe('putting back is verified, not assumed', () => {
+  it('stops before the width grows when the height did not shrink, keeps the copy, and puts back once the port takes it', () => {
+    const target = targetOf(400, 100, BLUE);
+    markPaintedDocument(target, 'doc');
+    const before = paintedDocument(target);
+    const receipt = prepare(target, [layerOf(100, 400, RED)], frameOf(100, 400), undefined, 1, true)!;
+    const height = ignoreAxis(target, 'height');
+    const writes = trackAxisWrites(target);
+    const allocated = made.length;
+    height.on = true;
+
+    expect(receipt.restore(), 'the ignored shrink is not a restoration').toBe('kept');
+
+    expect(target.width, 'the width never grew through 400x400').toBe(100);
+    expect(writes.filter((write) => write.startsWith('width'))).toEqual([]);
+    expect(paintedDocument(target), 'no old mark over a backing that is not the old one').toBeNull();
+    expect(receipt.held).toBe(true);
+    expect(made).toHaveLength(allocated);
+
+    height.on = false;
+    expect(receipt.restore()).toBe('restored');
+    expect([target.width, target.height]).toEqual([400, 100]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(paintedDocument(target)).toBe(before);
+    expect(made, 'the retry allocated nothing').toHaveLength(allocated);
+  });
+
+  it('does not call it restored when the width growth was ignored', () => {
+    const target = targetOf(4, 3, BLUE);
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const width = ignoreAxis(target, 'width');
+    width.on = true;
+
+    expect(receipt.restore()).toBe('kept');
+    expect(target.width).toBe(2);
+    expect(receipt.held).toBe(true);
+
+    width.on = false;
+    expect(receipt.restore()).toBe('restored');
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+  });
+
+  it('does not call it restored when the ratio did not take, and the transform is the old ratio once it does', () => {
+    const target = targetOf(4, 3, BLUE);
+    target.setAttribute('data-hidpi-ratio', '2');
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    expect(target.getAttribute('data-hidpi-ratio')).toBeNull();
+    const realSet = target.setAttribute.bind(target);
+    let ignoring = true;
+    target.setAttribute = ((name: string, value: string) => {
+      if (!ignoring) realSet(name, value);
+    }) as typeof target.setAttribute;
+
+    expect(receipt.restore()).toBe('kept');
+    expect(receipt.held).toBe(true);
+
+    ignoring = false;
+    expect(receipt.restore()).toBe('restored');
+    expect(target.getAttribute('data-hidpi-ratio')).toBe('2');
+    expect([target.width, target.height]).toEqual([4, 3]);
+  });
+
+  it('does not call it restored when the context kept another transform than the old ratio', () => {
+    const target = targetOf(4, 3, BLUE);
+    target.setAttribute('data-hidpi-ratio', '2');
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const context = target.getContext('2d')! as unknown as { getTransform: () => unknown };
+    let kept: unknown = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+    context.getTransform = () => kept;
+
+    expect(receipt.restore()).toBe('kept');
+
+    kept = { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 };
+    expect(receipt.restore()).toBe('restored');
+  });
+
+  it('accepts a ratio the context keeps in single precision: 1.1 reads back a hair off and is still 1.1', () => {
+    const target = targetOf(4, 3, BLUE);
+    target.setAttribute('data-hidpi-ratio', '1.1');
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const context = target.getContext('2d')! as unknown as { getTransform: () => unknown };
+    const single = Math.fround(1.1);
+    expect(single).not.toBe(1.1);
+    context.getTransform = () => ({ a: single, b: 0, c: 0, d: single, e: 0, f: 0 });
+
+    expect(receipt.restore()).toBe('restored');
+    expect(target.getAttribute('data-hidpi-ratio')).toBe('1.1');
+  });
+
+  it('clears what the paint left when the size did not change, so a transparent part of the old pixels comes back transparent', () => {
+    const target = create('canvas');
+    target.width = 4;
+    target.height = 3;
+    const context = target.getContext('2d')!;
+    context.fillStyle = 'rgb(0,0,255)';
+    context.fillRect(0, 0, 2, 3);
+    const receipt = prepare(target, [layerOf(4, 3, RED)], frameOf(4, 3), undefined, 1, true)!;
+    expect(isAll(target, RED)).toBe(true);
+    // A browser empties the bitmap on every write of a dimension, even to the value it holds; the fixture only on a change.
+    const writes = trackAxisWrites(target);
+    for (const axis of ['width', 'height'] as const) {
+      const tracked = Object.getOwnPropertyDescriptor(target, axis)!;
+      Object.defineProperty(target, axis, {
+        configurable: true,
+        get: tracked.get,
+        set: (value: number) => {
+          tracked.set!.call(target, value);
+          target.getContext('2d')!.clearRect(0, 0, target.width, target.height);
+        },
+      });
+    }
+
+    expect(receipt.restore()).toBe('restored');
+
+    expect(
+      writes,
+      'the size already held, and both axes are still written: that is what clears the partial paint'
+    ).toEqual(['width:4', 'height:3']);
+    const data = target.getContext('2d')!.getImageData(0, 0, 4, 3).data;
+    const pixel = (x: number, y: number) => Array.from(data.slice((y * 4 + x) * 4, (y * 4 + x) * 4 + 4));
+    expect(pixel(0, 0)).toEqual(BLUE);
+    expect(pixel(3, 2), 'the right half was transparent and is transparent again, not RED').toEqual([0, 0, 0, 0]);
+  });
+
+  it('never blits a copy that is not the backing it goes back into, and writes nothing to the target', () => {
+    const target = targetOf(4, 3, BLUE);
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const copy = made[1]!;
+    Object.defineProperty(copy, 'width', { configurable: true, get: () => 300 });
+    const writes = trackAxisWrites(target);
+
+    expect(receipt.restore()).toBe('kept');
+
+    expect(writes, 'the target was not resized, so nothing of the paint was lost for a copy that cannot fit').toEqual(
+      []
+    );
+    expect(isAll(target, RED)).toBe(true);
+    expect(receipt.held).toBe(true);
+  });
+
+  it('refuses a copy of the wrong size before the target is touched at all', () => {
+    const target = targetOf(4, 3, BLUE);
+    vi.mocked(document.createElement).mockImplementation(((tag: string) => {
+      const element = create(tag);
+      if (element instanceof HTMLCanvasElement) {
+        made.push(element);
+        refuseEmptying(element);
+        // The second surface is the copy: an allocation that did not take leaves it at the default width, and it still empties.
+        if (made.length === 2) {
+          let emptied = false;
+          Object.defineProperty(element, 'width', {
+            configurable: true,
+            get: () => (emptied ? 0 : 300),
+            set: (value: number) => {
+              if (value === 0) emptied = true;
+            },
+          });
+        }
+      }
+      return element;
+    }) as typeof document.createElement);
+
+    expect(prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)).toBeNull();
+
+    expect(isAll(target, BLUE)).toBe(true);
+    expect([target.width, target.height]).toEqual([4, 3]);
+  });
+});
+
+/** Every write of a dimension of the canvas from now on, in order, as `axis:value`. */
+function trackAxisWrites(canvas: HTMLCanvasElement) {
+  const writes: string[] = [];
+  for (const axis of ['width', 'height'] as const) {
+    const real =
+      Object.getOwnPropertyDescriptor(canvas, axis) ??
+      Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, axis)!;
+    Object.defineProperty(canvas, axis, {
+      configurable: true,
+      get: () => real.get!.call(canvas),
+      set: (value: number) => {
+        writes.push(`${axis}:${value}`);
+        real.set!.call(canvas, value);
+      },
+    });
+  }
+  return writes;
+}
+
+describe('a paint that failed after it began to write the target', () => {
+  /** The target's blits are refused while `refusing.on` is set: the paint's own and the way back alike. */
+  function refuseBlits(canvas: HTMLCanvasElement) {
+    const context = canvas.getContext('2d')!;
+    const real = context.drawImage.bind(context) as (...args: unknown[]) => void;
+    const refusing = { on: true };
+    (context as unknown as { drawImage: (...args: unknown[]) => void }).drawImage = (...args) => {
+      if (refusing.on) throw new Error('blit refused');
+      real(...args);
+    };
+    return refusing;
+  }
+
+  it('is not a null: the one copy stays held, the target is not passed off as untouched, and the owner puts BLUE back later', () => {
+    const target = targetOf(4, 3, BLUE);
+    markPaintedDocument(target, 'doc');
+    const before = paintedDocument(target);
+    const refusing = refuseBlits(target);
+
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true);
+
+    expect('accept' in failed, 'a failed presentation cannot be accepted').toBe(false);
+    expect(failed.held).toBe(true);
+    expect(made, 'staging and the copy').toHaveLength(2);
+    expect([made[0]!.width, made[0]!.height], 'staging is given back on its own').toEqual([0, 0]);
+    expect([made[1]!.width, made[1]!.height], 'the only copy is not retired').toEqual([4, 3]);
+    expect(paintedDocument(target), 'the old mark stays forgotten until the old pixels are verified back').toBeNull();
+    const allocated = made.length;
+
+    expect(failed.restore(), 'still refused').toBe('kept');
+    expect(failed.held).toBe(true);
+
+    refusing.on = false;
+    expect(failed.restore()).toBe('restored');
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(paintedDocument(target)).toBe(before);
+    expect(made, 'the retries allocated nothing').toHaveLength(allocated);
+    expect(failed.held).toBe(false);
+  });
+
+  it('is the same when the target had no context after the resize and the restore found none either', () => {
+    const target = targetOf(4, 3, BLUE);
+    const real = target.getContext.bind(target);
+    let missing = true;
+    target.getContext = ((kind: string) =>
+      missing && target.width === 2 && target.height === 2 ? null : real(kind)) as typeof target.getContext;
+
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true);
+    expect(failed.held).toBe(true);
+    expect(failed.restore()).toBe('kept');
+
+    missing = false;
+    expect(failed.restore()).toBe('restored');
+    expect(isAll(target, BLUE)).toBe(true);
+    expect([target.width, target.height]).toEqual([4, 3]);
+  });
+
+  it('is put back in order with an earlier receipt beneath it', () => {
+    const target = targetOf(4, 3, BLUE);
+    const first = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const refusing = refuseBlits(target);
+    const failed = failedPaint(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true);
+    expect(first.restore(), 'nobody can vouch for what the target shows').toBe('superseded-unknown');
+    refusing.on = false;
+    expect(failed.restore()).toBe('restored');
+    expect(isAll(target, RED)).toBe(true);
+  });
+
+  it('writes nothing over a later paint, and gives its copy back', () => {
+    const target = targetOf(4, 3, BLUE);
+    const refusing = refuseBlits(target);
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true);
+    refusing.on = false;
+    expect(drawLayersToCanvas(target, [layerOf(2, 2, GREEN)], crop(), undefined, 1, true)).toBe(true);
+
+    expect(failed.restore()).toBe('superseded-complete');
+
+    expect(isAll(target, GREEN)).toBe(true);
+    expect(failed.held).toBe(false);
+    expect([made[1]!.width, made[1]!.height]).toEqual([0, 0]);
+  });
+
+  it('is not current when the owner says the target is no longer its own', () => {
+    const target = targetOf(4, 3, BLUE);
+    let current = true;
+    refuseBlits(target);
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true, {
+      stillCurrent: () => current,
+    });
+    current = false;
+    expect(failed.restore()).toBe('not-current');
+    expect(failed.held).toBe(false);
+  });
+
+  it('is given up by a caller that repaints anyway, once, and says so if asked again', () => {
+    const target = targetOf(4, 3, BLUE);
+    refuseBlits(target);
+    const failed = failedPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true);
+
+    expect(failed.abandon()).toBe(true);
+    expect(failed.abandon()).toBe(true);
+    expect(failed.held).toBe(false);
+    expect([made[1]!.width, made[1]!.height]).toEqual([0, 0]);
+    expect(failed.restore()).toBe('given-back');
+  });
+
+  it('is what the ordinary draw still gives back, as it always did: false, and nothing held', () => {
+    const target = targetOf(4, 3, BLUE);
+    refuseBlits(target);
+
+    expect(drawLayersToCanvas(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)).toBe(false);
+
+    expect(made.every((surface) => surface.width === 0 && surface.height === 0)).toBe(true);
+  });
+
+  it('does not keep a copy for a failure before the first write: stale, refused, or a layer that cannot be drawn', () => {
+    const stale = targetOf(4, 3, BLUE);
+    expect(
+      prepareLayersPaint(stale, [layerOf(2, 2, RED)], crop(), undefined, 1, true, { stillCurrent: () => false })
+    ).toBeNull();
+    const refused = targetOf(4, 3, BLUE);
+    expect(
+      prepareLayersPaint(refused, [layerOf(2, 2, RED)], crop(), undefined, 1, true, { admit: () => false })
+    ).toBeNull();
+    expect(isAll(stale, BLUE) && isAll(refused, BLUE)).toBe(true);
+    expect(made.every((surface) => surface.width === 0 && surface.height === 0)).toBe(true);
+  });
+});
+
 describe('a surface the paint could not empty', () => {
   it('leaves the paint on screen but owed: the owner judges that, and puts BLUE back from the same copy', () => {
     const target = targetOf(4, 3, BLUE);
     made.length = 0;
     fault.emptying = true;
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     expect(receipt, 'the paint itself succeeded').not.toBeNull();
     expect(isAll(target, RED)).toBe(true);
     // The staging canvas would not empty: that is the page's debt, which the owner sees before it commits.
@@ -552,7 +928,7 @@ describe('a surface the paint could not empty', () => {
   it('keeps an accepted paint when the copy will not empty: the exact copy stays owed and the pixels stay', () => {
     const target = targetOf(4, 3, BLUE);
     made.length = 0;
-    const receipt = prepareLayersPaint(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
+    const receipt = prepare(target, [layerOf(2, 2, RED)], crop(), undefined, 1, true)!;
     const copy = made[1]!;
     fault.emptying = true;
 
@@ -562,7 +938,7 @@ describe('a surface the paint could not empty', () => {
     expect([target.width, target.height]).toEqual([2, 2]);
     expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
     expect(openPhysicalScope().retirementStarted(copy)).toBe(true);
-    expect(receipt.restore(), 'an accepted paint is never rolled back').toBe('gone');
+    expect(receipt.restore(), 'an accepted paint is never rolled back').toBe('given-back');
     expect(isAll(target, RED)).toBe(true);
     fault.emptying = false;
     expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
