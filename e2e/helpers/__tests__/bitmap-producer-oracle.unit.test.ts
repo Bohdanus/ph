@@ -27,9 +27,14 @@ function fixture(create: (...args: unknown[]) => Promise<Bitmap>) {
       this.nativeClose?.();
     }
   }
-  class OtherSurface {}
+  const surfaces: Record<string, new (size: object) => object> = {};
   for (const name of ['HTMLImageElement', 'HTMLVideoElement', 'HTMLCanvasElement', 'OffscreenCanvas', 'ImageData']) {
-    vi.stubGlobal(name, OtherSurface);
+    surfaces[name] = class {
+      constructor(size: object) {
+        Object.assign(this, size);
+      }
+    };
+    vi.stubGlobal(name, surfaces[name]);
   }
   vi.stubGlobal('ImageBitmap', NativeBitmap);
   const host = { createImageBitmap: create } as unknown as BitmapOracleWindow & {
@@ -37,7 +42,7 @@ function fixture(create: (...args: unknown[]) => Promise<Bitmap>) {
   };
   vi.stubGlobal('window', host);
   installBitmapProducerOracle();
-  return { host, NativeBitmap, oracle: host.__bitmapOracle };
+  return { host, NativeBitmap, surfaces, oracle: host.__bitmapOracle };
 }
 
 afterEach(() => vi.unstubAllGlobals());
@@ -78,7 +83,11 @@ describe('native bitmap producer oracle', () => {
   });
 
   it('passes every argument to the native producer and estimates no size for a crop or options', () => {
-    const create = vi.fn(() => new Promise<Bitmap>(() => {}));
+    const receivers: unknown[] = [];
+    const create = vi.fn(function (this: unknown) {
+      receivers.push(this);
+      return new Promise<Bitmap>(() => {});
+    });
     const { host, NativeBitmap, oracle } = fixture(create);
     const source = new NativeBitmap();
     const options = { resizeWidth: 10 };
@@ -88,7 +97,31 @@ describe('native bitmap producer oracle', () => {
       [source, options],
       [source, 1, 2, 3, 4],
     ]);
+    // The native method refuses any other receiver.
+    expect(receivers).toEqual([host, host]);
     expect(oracle.snapshot().attempts.map(({ expectedOutputBytes }) => expectedOutputBytes)).toEqual([null, null]);
+  });
+
+  it('estimates four bytes a pixel from the size each kind of source really has, and none for an unusable size', () => {
+    const { host, surfaces, oracle } = fixture(() => new Promise<Bitmap>(() => {}));
+    const sized = (name: string, size: object) => void host.createImageBitmap(new surfaces[name]!(size));
+    // An image and a video are measured by their own pixels, not by the size they are laid out at.
+    sized('HTMLImageElement', { naturalWidth: 10, naturalHeight: 40, width: 1, height: 1 });
+    sized('HTMLVideoElement', { videoWidth: 6, videoHeight: 5, width: 1, height: 1 });
+    sized('HTMLCanvasElement', { width: 7, height: 3 });
+    sized('OffscreenCanvas', { width: 2, height: 9 });
+    sized('ImageData', { width: 4, height: 4 });
+    sized('HTMLImageElement', { naturalWidth: 0, naturalHeight: 0 });
+    sized('HTMLCanvasElement', { width: 2 ** 30, height: 2 ** 30 });
+    expect(oracle.snapshot().attempts.map(({ expectedOutputBytes }) => expectedOutputBytes)).toEqual([
+      1600,
+      120,
+      84,
+      72,
+      64,
+      null,
+      null,
+    ]);
   });
 
   it('closes the bitmap natively and hands out records that later events do not rewrite', async () => {
@@ -112,7 +145,13 @@ describe('native bitmap producer oracle', () => {
     const { host, oracle } = fixture(() => {
       throw error;
     });
-    expect(() => host.createImageBitmap(new Blob())).toThrow(error);
+    let thrown: unknown;
+    try {
+      void host.createImageBitmap(new Blob());
+    } catch (caught) {
+      thrown = caught;
+    }
+    expect(thrown).toBe(error);
     expect(oracle.snapshot()).toMatchObject({ pending: 0, attempts: [{ outcome: 'threw' }] });
     expect(oracle.snapshot().attempts).toHaveLength(1);
   });
@@ -121,7 +160,7 @@ describe('native bitmap producer oracle', () => {
     const held = deferred<Bitmap>();
     const { host, NativeBitmap, oracle } = fixture(() => held.promise);
     const promise = host.createImageBitmap(new Blob());
-    // Simulate cancellation of publication, not cancellation of the native promise.
+    // A caller that gave up on publishing the result has not stopped the native work.
     expect(oracle.snapshot().pending).toBe(1);
     const late = new NativeBitmap();
     held.resolve(late);
