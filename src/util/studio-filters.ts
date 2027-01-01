@@ -5,8 +5,9 @@
  * (anything shaped like `ImageData`). Admitted into Filter ▸ Noise / Blur by PEWORK-248: the filter
  * registry's algo 1 of each runs exactly these functions (`filters/studio-bands.ts` runs them in
  * slices on the main thread, with progress and Cancel, and proves its pieces byte-identical to a
- * whole-raster call). This file stays the oracle and is not changed by that; the GPU / 16-bit
- * variants are out of scope (the 16-bit upgrade path is described at the bottom of this header).
+ * whole-raster call). Its units run these same kernels on a rectangle of the whole raster, through
+ * `prepareStudioRegionKernel`. The GPU / 16-bit variants are out of scope (the 16-bit upgrade path
+ * is described at the bottom of this header).
  *
  * SHARED CONVENTIONS
  *
@@ -167,7 +168,7 @@ export const studioFilterApron = (radius: number): number => radius;
 
 type Bytes = Uint8ClampedArray | Uint8Array;
 
-interface Region {
+export interface StudioRegion {
   readonly x0: number;
   readonly y0: number;
   /** Exclusive. */
@@ -177,7 +178,13 @@ interface Region {
 }
 
 /** Writes the filtered pixels of `region` into `out`; pixels outside the region are not touched. */
-type Kernel = (src: Bytes, width: number, height: number, region: Region, out: Uint8ClampedArray) => void;
+export type StudioRegionKernel = (
+  src: Bytes,
+  width: number,
+  height: number,
+  region: StudioRegion,
+  out: Uint8ClampedArray
+) => void;
 
 const clampIndex = (value: number, max: number): number => (value < 0 ? 0 : value > max ? max : value);
 
@@ -203,11 +210,14 @@ const validateThreshold = (name: string, threshold: number): void => {
   }
 };
 
-const validateOptions = (name: string, image: StudioImage8, options: StudioFilterOptions): void => {
-  const mode = options.alphaMode;
+const validateAlphaMode = (name: string, mode: StudioAlphaMode | undefined): void => {
   if (mode !== undefined && mode !== 'independent' && mode !== 'ignore-transparent' && mode !== 'preserve') {
     throw new RangeError(`${name}: unknown alphaMode`);
   }
+};
+
+const validateOptions = (name: string, image: StudioImage8, options: StudioFilterOptions): void => {
+  validateAlphaMode(name, options.alphaMode);
   if (options.mask !== undefined && options.mask.length !== image.width * image.height) {
     throw new RangeError(`${name}: mask length must be width * height`);
   }
@@ -224,7 +234,7 @@ const copyImage = (image: StudioImage8): StudioImage8 => ({
 });
 
 /** Bounding box of the non-zero mask pixels, `null` when the mask selects nothing. */
-const maskRegion = (mask: Bytes | undefined, width: number, height: number): Region | null => {
+const maskRegion = (mask: Bytes | undefined, width: number, height: number): StudioRegion | null => {
   if (mask === undefined) return width > 0 && height > 0 ? { x0: 0, y0: 0, x1: width, y1: height } : null;
   let x0 = width;
   let y0 = height;
@@ -244,7 +254,7 @@ const maskRegion = (mask: Bytes | undefined, width: number, height: number): Reg
 };
 
 /** Pulls the filtered pixels in `out` back toward `src` by the mask coverage. */
-const blendMask = (src: Bytes, out: Uint8ClampedArray, mask: Bytes, width: number, region: Region): void => {
+const blendMask = (src: Bytes, out: Uint8ClampedArray, mask: Bytes, width: number, region: StudioRegion): void => {
   for (let y = region.y0; y < region.y1; y++) {
     for (let x = region.x0; x < region.x1; x++) {
       const p = y * width + x;
@@ -268,11 +278,11 @@ const runTiled = (
   src: Bytes,
   width: number,
   height: number,
-  region: Region,
+  region: StudioRegion,
   radius: number,
   tileSize: number,
   mask: Bytes | undefined,
-  kernel: Kernel,
+  kernel: StudioRegionKernel,
   out: Uint8ClampedArray
 ): void => {
   const maxPadW = Math.min(tileSize, region.x1 - region.x0) + 2 * radius;
@@ -329,7 +339,7 @@ const runFilter = (
   radius: number,
   options: StudioFilterOptions,
   identity: boolean,
-  kernel: Kernel
+  kernel: StudioRegionKernel
 ): StudioImage8 => {
   const result = copyImage(image);
   if (identity) return result;
@@ -366,7 +376,7 @@ const tonalDistance = (pa: Bytes, a: number, pb: Bytes, b: number): number => {
 const roundHalfUp = (value: number): number => Math.floor(value + 0.5);
 
 const medianKernel =
-  (radius: number, alphaMode: StudioAlphaMode): Kernel =>
+  (radius: number, alphaMode: StudioAlphaMode): StudioRegionKernel =>
   (s, width, height, region, out) => {
     const side = 2 * radius + 1;
     const windowSize = side * side;
@@ -435,7 +445,7 @@ const medianKernel =
   };
 
 const surfaceBlurKernel =
-  (radius: number, threshold: number, alphaMode: StudioAlphaMode): Kernel =>
+  (radius: number, threshold: number, alphaMode: StudioAlphaMode): StudioRegionKernel =>
   (s, width, height, region, out) => {
     const independent = alphaMode === 'independent';
     const preserve = alphaMode === 'preserve';
@@ -509,7 +519,7 @@ const surfaceBlurOffsets = (radius: number): SurfaceBlurOffsets => {
   return { count, dx, dy, weight };
 };
 
-const dustAndScratchesKernel = (radius: number, threshold: number, alphaMode: StudioAlphaMode): Kernel => {
+const dustAndScratchesKernel = (radius: number, threshold: number, alphaMode: StudioAlphaMode): StudioRegionKernel => {
   const median = medianKernel(radius, alphaMode);
   return (s, width, height, region, out) => {
     median(s, width, height, region, out);
@@ -609,6 +619,43 @@ export const dustAndScratches = (image: StudioImage8, options: DustAndScratchesO
 
 export type StudioFilterKind = 'median' | 'surface-blur' | 'dust-and-scratches';
 
+export type StudioKernelSpec = Readonly<
+  | { kind: 'median'; radius: number }
+  | { kind: 'surface-blur'; radius: number; threshold: number }
+  | { kind: 'dust-and-scratches'; radius: number; threshold: number }
+>;
+
+/**
+ * For `filters/studio-bands.ts`: one filter's kernel, ready to write a rectangle of a whole raster.
+ * Refuses the radius, threshold and alpha mode its public function refuses. The caller provides the
+ * rest: `src` and `out` are different width * height * 4 arrays, `region` is not empty and lies
+ * inside the raster, and identity settings (radius 0, Surface Blur threshold 0) never get here.
+ * Windows clamp at the raster's edges, not the region's.
+ */
+export const prepareStudioRegionKernel = (spec: StudioKernelSpec, alphaMode: StudioAlphaMode): StudioRegionKernel => {
+  switch (spec.kind) {
+    case 'median':
+      validateRadius('medianFilter', spec.radius, MEDIAN_MAX_RADIUS);
+      validateAlphaMode('medianFilter', alphaMode);
+      return medianKernel(spec.radius, alphaMode);
+    case 'surface-blur':
+      validateRadius('surfaceBlur', spec.radius, SURFACE_BLUR_MAX_RADIUS);
+      validateThreshold('surfaceBlur', spec.threshold);
+      validateAlphaMode('surfaceBlur', alphaMode);
+      return surfaceBlurKernel(spec.radius, spec.threshold, alphaMode);
+    case 'dust-and-scratches':
+      validateRadius('dustAndScratches', spec.radius, DUST_AND_SCRATCHES_MAX_RADIUS);
+      validateThreshold('dustAndScratches', spec.threshold);
+      validateAlphaMode('dustAndScratches', alphaMode);
+      return dustAndScratchesKernel(spec.radius, spec.threshold, alphaMode);
+  }
+};
+
+/** The typed-array scratch one kernel call allocates; it does not depend on the raster or the region. */
+export const studioKernelScratchBytes = (kind: StudioFilterKind, radius: number): number =>
+  // Surface Blur's offset tables are allocated at the full (2r+1)^2 size: two Int32Array and one Float64Array.
+  kind === 'surface-blur' ? (2 * radius + 1) ** 2 * 16 + 256 * 8 : 4 * 256 * 4 + (2 * radius + 1) * 4;
+
 export interface StudioFilterMemoryInput {
   readonly width: number;
   readonly height: number;
@@ -683,13 +730,7 @@ export const studioFilterWorkingSetBytes = (
   // `|| 0` turns a -0 axis into +0, so a zero-area image reports 0 bytes and not -0. Checking only the final product is
   // enough: an intermediate past 2^53 makes the result unsafe too unless the other axis is 0, which is exactly 0 bytes.
   const imageBytes = checkedProduct(name, 'image bytes', 4 * (width || 0), height || 0);
-  let scratch = 0;
-  if (kind === 'surface-blur') {
-    // Offset tables are allocated at the full (2r+1)^2 size: two Int32Array and one Float64Array.
-    scratch += (2 * radius + 1) ** 2 * 16 + 256 * 8;
-  } else {
-    scratch += 4 * 256 * 4 + (2 * radius + 1) * 4;
-  }
+  let scratch = studioKernelScratchBytes(kind, radius);
   if (tileSize !== undefined) {
     const padW = Math.min(tileSize, width) + 2 * radius;
     const padH = Math.min(tileSize, height) + 2 * radius;
