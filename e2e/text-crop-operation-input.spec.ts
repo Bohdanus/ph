@@ -118,6 +118,20 @@ async function watchPress(page: Page, from: Point) {
     );
 }
 
+/** The browser's own undo and redo inputs from here on, and whether each was refused. */
+async function watchNativeHistoryInput(page: Page) {
+  await page.evaluate(() => {
+    const seen: string[] = [];
+    (window as unknown as { __pe2096History: string[] }).__pe2096History = seen;
+    // On the window, so that it is read after the element's own listener has had its say.
+    window.addEventListener('beforeinput', (event) => {
+      const { inputType } = event as InputEvent;
+      if (inputType.startsWith('history')) seen.push(event.defaultPrevented ? `${inputType} prevented` : inputType);
+    });
+  });
+  return () => page.evaluate(() => (window as unknown as { __pe2096History: string[] }).__pe2096History);
+}
+
 async function placeText(page: Page) {
   await drag(page, [150, 60], [520, 240]);
   await expect(draftOf(page)).toBeVisible();
@@ -423,44 +437,43 @@ test.describe('a History command asked for during a drag', () => {
     await expect.poll(() => sizeOf(page)).toEqual(first);
   });
 
-  test('is refused until a Text drag is released, where the key stays the text field’s own undo', async ({ page }) => {
+  test('is refused until a Text drag is released, and so is the browser’s own undo', async ({ page }) => {
     const { first, second } = await twoSteps(page);
     await clickToolButton(page, 'text');
     await drag(page, [150, 100], [420, 240]);
-    const placeholder = (await draftShape(page))?.text;
     await write(page, 'Wave');
     const before = await draftShape(page);
+    const nativeHistoryInputs = await watchNativeHistoryInput(page);
+    const focused = () => page.evaluate(() => document.activeElement?.tagName);
     const corner = await cornerOf(page, draftOf(page), 4);
+    const from = await onCanvas(page, corner);
+    await countCaptures(page);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.move(from.x + 40, from.y + 30, { steps: 6 });
 
-    expect(await undoDuringDrag(page, corner, [corner[0] + 40, corner[1] + 30])).toEqual(second);
-
-    // The press was a real resize of the draft. History did not run under it, but the browser's own undo of the typing
-    // did, although the press on a handle had taken the focus off the draft. Kept so on purpose (9e26e1a8d).
-    const after = await draftShape(page);
-    expect(after?.box).not.toEqual(before?.box);
-    expect(after?.text).toBe(placeholder);
-
-    // With the drag over, the field's redo gives the typing back, and Commit stores what is shown.
-    await draftOf(page).focus();
-    await page.keyboard.press('ControlOrMeta+Shift+z');
-    await expect.poll(async () => (await draftShape(page))?.text).toBe('Wave');
-    expect(await sizeOf(page)).toEqual(second);
-    const accepted = await draftShape(page);
-    const rows = await historyRows(page).count();
-    await button(page, 'Commit').click();
-    await expect(draftOf(page)).toBeHidden();
-    await expect(historyRows(page)).toHaveCount(rows + 1);
-    await page.mouse.click(accepted!.box!.x + 40, accepted!.box!.y + 40);
-    await expect(draftOf(page)).toBeVisible();
-    expect(await draftShape(page)).toEqual(accepted);
-    await button(page, 'Cancel').click();
-    await expect(draftOf(page)).toBeHidden();
-
-    // History has its keys again: back past the text, then past the step before the drag.
+    // The press took the focus off the draft, so the keys are the page's, and the browser's undo reaches the draft unfocused.
+    expect(await focused()).toBe('BODY');
+    expect(await capturesOf(page)).toBeGreaterThan(0);
+    const held = { draft: await draftShape(page), pixels: await pixelsOf(page), size: await sizeOf(page) };
+    expect(held.size).toEqual(second);
     await page.keyboard.press('ControlOrMeta+z');
-    await expect(historyRows(page).nth(rows - 1)).toHaveAttribute('aria-current', 'step');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+
+    // The browser did try and was refused: without this, an unchanged draft would prove nothing.
+    expect(await nativeHistoryInputs()).toContain('historyUndo prevented');
+    expect({ draft: await draftShape(page), pixels: await pixelsOf(page), size: await sizeOf(page) }).toEqual(held);
+    await page.mouse.up();
+
+    // It was a real resize, and what was typed is still there.
+    await expect.poll(async () => (await draftShape(page))?.box).not.toEqual(before?.box);
+    expect((await draftShape(page))?.text).toBe('Wave');
+
+    // With the drag over and the focus still on the page, the same key is History's again.
+    expect(await focused()).toBe('BODY');
     await page.keyboard.press('ControlOrMeta+z');
     await expect.poll(() => sizeOf(page)).toEqual(first);
+    await expect(draftOf(page)).toBeHidden();
   });
 
   test('is not run from a Text draft with no drag either', async ({ page }) => {
