@@ -313,12 +313,7 @@ describe('boxBlur bounded scratch: byte-exact pixel oracle', () => {
       const weights = [0, 1, 127, 128, 254, 255];
       const mask = new Mask(weights);
       const data = new Uint8ClampedArray([
-        20, 200, 66, 0,
-        250, 10, 3, 1,
-        80, 52, 180, 0,
-        135, 49, 201, 127,
-        11, 241, 97, 255,
-        222, 44, 99, 0,
+        20, 200, 66, 0, 250, 10, 3, 1, 80, 52, 180, 0, 135, 49, 201, 127, 11, 241, 97, 255, 222, 44, 99, 0,
       ]);
       const image = { width: 3, height: 2, data };
       const before = data.slice();
