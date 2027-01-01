@@ -437,7 +437,9 @@ describe('a snapshot that stalled also stops the in-app Paste and Layer via Copy
     expect(answer).toBe(false);
     expect(made).toHaveLength(0);
     expect(adopt).not.toHaveBeenCalled();
-    expect(harness.result.current.status?.refusal.message).toMatch(/^Paste unavailable: memory held by an earlier/);
+    expect(harness.result.current.status?.refusal.message).toMatch(
+      /^Paste unavailable while other work or unreleased memory/
+    );
     expect(snapshot(harness)).toEqual(before);
     expect(used(ledger).pending).toBe(owed);
 

@@ -88,11 +88,11 @@ const STALLED_LAYER_REFUSAL: RasterCommandRefusal = {
     'Layer not added: memory held by an earlier clipboard image could not be released. Reload the page to continue.',
 };
 
-/** What a paste says when memory from an earlier rejected bitmap is still held: it cannot start another producer beside it. */
+/** What a paste says while the page owes memory, or other work holds it: no other producer starts beside either. */
 const STALLED_RETIREMENT_REFUSAL: RasterCommandRefusal = {
   code: 'over-memory-budget',
   message:
-    'Paste unavailable: memory held by an earlier clipboard image could not be released. Reload the page to continue.',
+    'Paste unavailable while other work or unreleased memory holds the editor. Try again once it has settled. If you have to reload the page, unsaved changes may be lost.',
 };
 
 /**
@@ -719,6 +719,9 @@ export const useSelectionClipboard = () => {
       return new ClipboardImageTurnedAway(STALLED_RETIREMENT_REFUSAL.message);
     }
 
+    /** Whether memory is owed. Debt can arrive at any await, and what it then refuses words it as something else. */
+    const memoryOwed = () => stalledRetirements.length > 0 || pageView().hasUnsettledMemory();
+
     /**
      * Asked before each step that charges the ledger or starts native work, not only once at the start: a rejected bitmap that
      * could not be closed may stall another paste at any await this one sits in, and nothing may start beside it from then on.
@@ -746,6 +749,7 @@ export const useSelectionClipboard = () => {
       }
       const admitted = admitAppendCopy(size, operationOwner);
       if (!admitted.ok) {
+        if (memoryOwed()) throw stalledRetirement();
         refusal = admitted.refusal;
         throw new ClipboardImageTurnedAway(admitted.refusal.message);
       }
@@ -761,12 +765,12 @@ export const useSelectionClipboard = () => {
         if (!privateRelease) throw new ClipboardImageTurnedAway('Clipboard custody was refused');
         return bitmap;
       } catch (error) {
+        // Read before this paste lets go of its own copy, which must not decide why the paste ended.
+        const owed = memoryOwed();
         if (!retireRejectedBitmap(privateRelease, admission)) throw stalledRetirement();
         charge = undefined;
         privateRelease = undefined;
-        if (!(error instanceof ClipboardImageTurnedAway) && stalledRetirements.length > 0 && isWanted()) {
-          throw stalledRetirement();
-        }
+        if (owed && isWanted()) throw stalledRetirement();
         throw error;
       }
     }
