@@ -180,62 +180,77 @@ const accumulatePixel = (data: Uint8ClampedArray, pixelOffset: number, sums: Flo
  * survive on detail, and a box already does both.
  *
  * `sums` is a four-slot accumulator reused across every column of every row, so the pass
- * allocates once for the whole image. It is a `Float64Array` on purpose: every term is an
+ * allocates nothing per row. It is a `Float64Array` on purpose: every term is an
  * integer below 255 and the running total stays under `201 * 255`, so a double accumulates
  * the window exactly, and the only rounding in the pass is the single division by `taps`.
  */
-const horizontalBoxPass = (
+const horizontalBoxRow = (
   data: Uint8ClampedArray,
-  horizontal: Float32Array,
+  out: Float32Array,
+  y: number,
   width: number,
-  height: number,
-  radius: number
+  radius: number,
+  sums: Float64Array
 ): void => {
   const taps = radius * 2 + 1;
+  const rowStart = pixelIndex(0, y, width);
+  sums.fill(0);
+
+  // The window for `x = 0` is columns `[-radius, radius]` with the edge REPLICATED, so
+  // it is `radius + 1` reads of column 0 followed by columns `1..radius` clamped to the
+  // last column. Counting TERMS rather than columns is what keeps the divisor at `taps`
+  // when `radius >= width` and the window covers the row several times over.
+  for (let repeat = 0; repeat <= radius; repeat++) accumulatePixel(data, rowStart, sums, 1);
+  for (let x = 1; x <= radius; x++) {
+    accumulatePixel(data, rowStart + Math.min(x, width - 1) * 4, sums, 1);
+  }
+
+  for (let x = 0; x < width; x++) {
+    const offset = x * 4;
+    out[offset] = sums[0] / taps;
+    out[offset + 1] = sums[1] / taps;
+    out[offset + 2] = sums[2] / taps;
+    out[offset + 3] = sums[3] / taps;
+
+    if (x + 1 >= width) break;
+    // Slide the window one column right: `x - radius` leaves it, `x + radius + 1` joins,
+    // each clamped to a real column so the replication stays exact.
+    accumulatePixel(data, rowStart + Math.max(0, x - radius) * 4, sums, -1);
+    accumulatePixel(data, rowStart + Math.min(width - 1, x + radius + 1) * 4, sums, 1);
+  }
+};
+
+/**
+ * The horizontal pass, computed as the vertical window asks for it and held for as long as it reads it.
+ *
+ * The window is at most `2 * radius + 1` consecutive rows, so that many slots (or one per row, on a shorter layer) hold
+ * every row it can name. A row takes the slot of the one the window has just left, which is why the caller subtracts
+ * the leaving row before it asks for the entering one. A row is computed from the untouched source, so when it is
+ * computed does not change its values.
+ */
+const horizontalRowRing = (data: Uint8ClampedArray, width: number, height: number, radius: number) => {
+  const slots = Math.min(height, radius * 2 + 1);
+  const ring = new Float32Array(slots * width * 4);
+  const held = new Array<number>(slots).fill(-1);
   const sums = new Float64Array(4);
 
-  for (let y = 0; y < height; y++) {
-    const rowStart = pixelIndex(0, y, width);
-    sums.fill(0);
-
-    // The window for `x = 0` is columns `[-radius, radius]` with the edge REPLICATED, so
-    // it is `radius + 1` reads of column 0 followed by columns `1..radius` clamped to the
-    // last column. Counting TERMS rather than columns is what keeps the divisor at `taps`
-    // when `radius >= width` and the window covers the row several times over.
-    for (let repeat = 0; repeat <= radius; repeat++) accumulatePixel(data, rowStart, sums, 1);
-    for (let x = 1; x <= radius; x++) {
-      accumulatePixel(data, rowStart + Math.min(x, width - 1) * 4, sums, 1);
+  return (y: number): Float32Array => {
+    const slot = y % slots;
+    const row = ring.subarray(slot * width * 4, (slot + 1) * width * 4);
+    if (held[slot] !== y) {
+      horizontalBoxRow(data, row, y, width, radius, sums);
+      held[slot] = y;
     }
-
-    for (let x = 0; x < width; x++) {
-      const offset = rowStart + x * 4;
-      horizontal[offset] = sums[0] / taps;
-      horizontal[offset + 1] = sums[1] / taps;
-      horizontal[offset + 2] = sums[2] / taps;
-      horizontal[offset + 3] = sums[3] / taps;
-
-      if (x + 1 >= width) break;
-      // Slide the window one column right: `x - radius` leaves it, `x + radius + 1` joins,
-      // each clamped to a real column so the replication stays exact.
-      accumulatePixel(data, rowStart + Math.max(0, x - radius) * 4, sums, -1);
-      accumulatePixel(data, rowStart + Math.min(width - 1, x + radius + 1) * 4, sums, 1);
-    }
-  }
+    return row;
+  };
 };
 
 /**
  * Add (`sign` 1) or subtract (`sign` -1) one whole row of the horizontal pass into the
  * per-column accumulators the vertical pass holds across rows.
  */
-const accumulateRow = (
-  horizontal: Float32Array,
-  sums: Float32Array,
-  row: number,
-  width: number,
-  sign: number
-): void => {
-  const rowStart = row * width * 4;
-  for (let i = 0; i < width * 4; i++) sums[i] += sign * horizontal[rowStart + i];
+const accumulateRow = (horizontal: Float32Array, sums: Float32Array, sign: number): void => {
+  for (let i = 0; i < horizontal.length; i++) sums[i] += sign * horizontal[i];
 };
 
 /**
@@ -388,10 +403,10 @@ const sharpenStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, arg
  * The output is emitted ROW-AT-A-TIME through the same `RasterRowTarget` seam
  * `resampleThroughHomographyRowByRow` (`src/util/homography-resample.ts:128-141`) uses, for
  * the same reason: the one-row `ImageData` strip is allocated once and rewritten per row, so
- * peak output memory is one row rather than a second full-image buffer. The blur itself
- * cannot stream that way — its vertical pass reads rows the horizontal pass has not written
- * yet — so the horizontal result is the one full-size float buffer the pass spends, about
- * 16 bytes per pixel.
+ * peak output memory is one row rather than a second full-image buffer. The vertical pass
+ * reads rows below the one being written, so the horizontal result cannot be a single row:
+ * it is a ring of the `2 * radius + 1` rows the window is reading (`horizontalRowRing`),
+ * at 16 bytes per pixel of those rows alone.
  *
  * `amount` 0 and `radius` 0 both return the drawn source untouched and skip the
  * convolution entirely. That is a fast path rather than the only guarantee: a zero-radius
@@ -436,8 +451,7 @@ export const sharpen =
       const data = source.data;
       const taps = span * 2 + 1;
 
-      const horizontal = new Float32Array(width * height * 4);
-      horizontalBoxPass(data, horizontal, width, height, span);
+      const horizontalRow = horizontalRowRing(data, width, height, span);
 
       const target: RasterRowTarget = ctx;
       const strip = target.createImageData(width, 1);
@@ -447,8 +461,8 @@ export const sharpen =
       // reads of row 0, then rows `1..span` clamped to the last row. Identical in form to the
       // horizontal pass's own seeding, because the two passes are the same box filter on two
       // axes.
-      for (let repeat = 0; repeat <= span; repeat++) accumulateRow(horizontal, sums, 0, width, 1);
-      for (let y = 1; y <= span; y++) accumulateRow(horizontal, sums, Math.min(y, height - 1), width, 1);
+      for (let repeat = 0; repeat <= span; repeat++) accumulateRow(horizontalRow(0), sums, 1);
+      for (let y = 1; y <= span; y++) accumulateRow(horizontalRow(Math.min(y, height - 1)), sums, 1);
 
       for (let row = 0; row < height; row++) {
         sharpenRow(data, sums, row, width, taps, factor, strip);
@@ -458,8 +472,8 @@ export const sharpen =
         // Slide the window one row down: `row - span` leaves it, `row + span + 1` joins.
         // Replicating rather than renormalising is what keeps the divisor a constant `taps`
         // and the accumulator O(1) per row.
-        accumulateRow(horizontal, sums, Math.max(0, row - span), width, -1);
-        accumulateRow(horizontal, sums, Math.min(height - 1, row + span + 1), width, 1);
+        accumulateRow(horizontalRow(Math.max(0, row - span)), sums, -1);
+        accumulateRow(horizontalRow(Math.min(height - 1, row + span + 1)), sums, 1);
       }
 
       return [canvas];
