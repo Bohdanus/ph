@@ -19,7 +19,7 @@ import { createHistoryCommands, type HistoryCommandEnd, type HistoryCommandPorts
 import type { HistoryItem } from '../history-types.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { MaterializedLayer } from '../materialization.ts';
-import { pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
+import { beginHeavyResource, pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { StoreProvider, useStore, type HistoryPlan, type StoreData } from '../StoreContext.tsx';
 
 const created = vi.hoisted(() => ({ authorities: [] as unknown[] }));
@@ -68,6 +68,8 @@ type Intent = Readonly<{ historyId: string }>;
 const toBaseline: Intent = { historyId: 'baseline' };
 
 type Mounted = {
+  /** Whether the Store of this mount is still mounted: what the wiring's `stillPlanned` asks beside the accepted state. */
+  live: () => boolean;
   store: () => StoreData;
   rendered: () => ReturnType<typeof useStore>[0];
   authority: EditorAuthority;
@@ -124,11 +126,16 @@ function mountOpen(documentId = 'command-doc'): Mounted {
       },
     });
   });
+  let live = true;
   return {
+    live: () => live,
     store: () => ref.current![0].getCurrentState(),
     rendered: () => ref.current![0],
     authority: created.authorities[before] as EditorAuthority,
-    unmount,
+    unmount: () => {
+      live = false;
+      unmount();
+    },
   };
 }
 
@@ -231,12 +238,14 @@ function harness(overrides: Partial<HistoryCommandPorts<Intent>> = {}, canvas?: 
     stillPlanned: (plan) => {
       const now = mounted.store();
       return (
+        mounted.live() &&
         now.documentId === plan.base.documentId &&
         now.documentRevision === plan.base.documentRevision &&
         now.branchRevision === plan.base.branchRevision &&
         now.historyIndex === plan.base.historyIndex
       );
     },
+    attach: (operation) => beginHeavyResource(operation.owner),
     publish: (plan, operation, paint) => mounted.rendered().publishHistoryPlan(plan, operation, paint),
     paint: { canvas: () => visible, devicePixelRatio: () => 1 },
     showWaiting: calls.showWaiting,
@@ -339,7 +348,7 @@ describe('a command the Store refuses after the paint', () => {
     h.mounted.unmount();
   });
 
-  it('leaves the canvas alone and asks for one redraw when the command ended inside the drawing', async () => {
+  it('puts the canvas back, from the rollback authority alone, when the command ended inside the drawing', async () => {
     const h = harness({
       publish: (plan, operation, paint) =>
         h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
@@ -351,11 +360,38 @@ describe('a command the Store refuses after the paint', () => {
 
     const end = await h.press();
 
-    expect(end).toMatchObject({ status: 'refused', reason: 'operation', paint: { state: 'left' } });
+    // The command's own authority ended, the page did not: the child keeps the way back, and nothing forward is done.
+    expect(end).toMatchObject({ status: 'refused', reason: 'operation', paint: { state: 'restored' } });
+    expect([h.visible.width, h.visible.height], 'the old pixels are back').toEqual([cropped.width, cropped.height]);
+    expect(h.calls.requestRedraw, 'nothing to draw again').not.toHaveBeenCalled();
+    expect(h.calls.retryDisplayBacking).toHaveBeenCalledTimes(1);
+    expect(h.calls.notify).toHaveBeenCalledWith('operation');
+    expect(pageView().operationHeld(), 'the page is free').toBe(false);
+    h.mounted.unmount();
+  });
+
+  it('leaves the canvas alone and asks for one redraw when the accepted state moved on inside the drawing', async () => {
+    let moved = false;
+    const h = harness({
+      stillPlanned: () => !moved,
+      publish: (plan, operation, paint) =>
+        h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
+          const drawn = paint(layers, shown);
+          // After the host's own look: the command ended and the Store lifetime, the activation or the state the plan was made
+          // against is gone, so the Store refuses and the way back has nothing left to put back on.
+          operation.release();
+          moved = true;
+          return drawn;
+        }),
+    });
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', paint: { state: 'left', restore: 'not-current' } });
     expect([h.visible.width, h.visible.height], 'not written over').toEqual([frame.width, frame.height]);
     expect(h.calls.requestRedraw, 'the accepted state is drawn again, once').toHaveBeenCalledTimes(1);
     expect(h.calls.retryDisplayBacking).toHaveBeenCalledTimes(1);
-    expect(h.calls.notify).toHaveBeenCalledWith('operation');
+    expect(pageView().operationHeld(), 'the page is free').toBe(false);
     h.mounted.unmount();
   });
 
@@ -861,8 +897,10 @@ describe('a port that throws does not leave the page or the command stuck', () =
     h.mounted.unmount();
   });
 
-  it('ends a command that ended inside the drawing with its own answer when the redraw mark cannot be made', async () => {
+  it('ends a command that lost the canvas inside the drawing with its own answer when the redraw mark cannot be made', async () => {
+    let moved = false;
     const h = harness({
+      stillPlanned: () => !moved,
       requestRedraw: () => {
         throw new Error('the mark could not be made');
       },
@@ -870,13 +908,14 @@ describe('a port that throws does not leave the page or the command stuck', () =
         h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
           const drawn = paint(layers, shown);
           operation.release();
+          moved = true;
           return drawn;
         }),
     });
 
     const end = await h.press();
 
-    expect(end).toMatchObject({ status: 'refused', reason: 'operation', paint: { state: 'left' } });
+    expect(end).toMatchObject({ status: 'refused', paint: { state: 'left' } });
     expect(console.error).toHaveBeenCalledWith(
       'A History command could not mark the accepted state to be drawn again',
       expect.any(Error)
@@ -981,6 +1020,467 @@ describe('a paint that has nowhere to go, or nothing left to go for, is refused 
     expect([h.visible.width, h.visible.height], 'the canvas was never written').toEqual(untouched);
     expect(h.mounted.store()).toBe(before);
     expect(pageView().operationHeld()).toBe(false);
+    h.mounted.unmount();
+  });
+});
+
+describe('the way back outlives the command that made the paint', () => {
+  /**
+   * A command whose paint the Store then refuses (memory is owed after the drawing) and whose putting back cannot be confirmed: the
+   * width of the canvas takes the paint's write and no other, until the fault is lifted.
+   */
+  function kept(overrides: Partial<HistoryCommandPorts<Intent>> = {}) {
+    const { canvas, fault } = canvasWithWidthFault();
+    const state = {
+      canvas,
+      operation: undefined as EditorOperation | undefined,
+      debt: undefined as ReturnType<typeof oweMemory> | undefined,
+      armed: true,
+      moved: false,
+    };
+    const h = harness(
+      {
+        paint: { canvas: () => state.canvas, devicePixelRatio: () => 1 },
+        stillPlanned: (plan) =>
+          !state.moved &&
+          h.mounted.live() &&
+          h.mounted.store().documentId === plan.base.documentId &&
+          h.mounted.store().historyIndex === plan.base.historyIndex,
+        publish: (plan, operation, paint) => {
+          state.operation = operation;
+          return h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
+            if (state.armed) fault.after = 1;
+            const drawn = paint(layers, shown);
+            if (state.armed) state.debt = oweMemory();
+            return drawn;
+          });
+        },
+        ...overrides,
+      },
+      canvas
+    );
+    const geometry = (target: HTMLCanvasElement) => [target.width, target.height];
+    return { h, fault, state, geometry };
+  }
+
+  it('ends its own operation when the canvas cannot be put back, and the child alone keeps the page', async () => {
+    const { h, state } = kept();
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'recovery-required', paint: { state: 'kept' } });
+    expect(state.operation?.isHeld(), 'the command has no authority left').toBe(false);
+    expect(state.operation?.admits()).toBe(false);
+    expect(state.operation?.ready()).toBe(false);
+    expect(pageView().operationHeld(), 'but the page is not free').toBe(true);
+    expect(h.mounted.authority.holdOperation('another')).toMatchObject({ refused: 'operation' });
+    expect(h.commands.recovering()).toBe(true);
+    expect(await h.commands.run('Undo', toBaseline).done).toMatchObject({ reason: 'recovery-required' });
+    expect(replayProbe.calls, 'nothing else started').toBe(1);
+    state.debt?.settle();
+    h.mounted.unmount();
+  });
+
+  it('retries from the rollback authority alone: no new surface, the command never admitted again, and the page let go once', async () => {
+    const { h, fault, state, geometry } = kept();
+    await h.press();
+    const made = vi.spyOn(document, 'createElement');
+
+    expect(h.commands.recover(), 'still refused').toEqual({ state: 'kept' });
+    expect(h.commands.recovering()).toBe(true);
+    expect(pageView().operationHeld()).toBe(true);
+    fault.after = Infinity;
+    expect(h.commands.recover()).toEqual({ state: 'restored' });
+
+    expect(
+      made.mock.calls.filter(([tag]) => tag === 'canvas'),
+      'nothing was allocated to put it back'
+    ).toHaveLength(0);
+    expect(geometry(state.canvas)).toEqual([cropped.width, cropped.height]);
+    expect(state.operation?.admits(), 'the ended command was never asked to write again').toBe(false);
+    expect(pageView().operationHeld()).toBe(false);
+    expect(h.commands.recovering()).toBe(false);
+    expect(h.calls.retryDisplayBacking).toHaveBeenCalledTimes(1);
+    expect(h.calls.requestRedraw, 'the old pixels are back: nothing to draw').not.toHaveBeenCalled();
+    expect(h.commands.recover(), 'nothing left to recover').toBeNull();
+    state.debt?.settle();
+    h.mounted.unmount();
+  });
+
+  it('lets a fresh command run after the recovery, with its own owner', async () => {
+    const { h, fault, state } = kept();
+    await h.press();
+    fault.after = Infinity;
+    expect(h.commands.recover()).toEqual({ state: 'restored' });
+    state.debt?.settle();
+    state.armed = false;
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'published' });
+    expect(pageView().operationHeld()).toBe(false);
+    expect(h.mounted.store().historyIndex).toBe(0);
+    h.mounted.unmount();
+  });
+
+  it.each([
+    ['its Store was unmounted', (k: ReturnType<typeof kept>) => k.h.mounted.unmount()],
+    [
+      'the page was reset',
+      () => {
+        resetOpenPhysicalScopeForTests();
+      },
+    ],
+    [
+      'the accepted state moved on',
+      (k: ReturnType<typeof kept>) => {
+        k.state.moved = true;
+      },
+    ],
+    [
+      'the visible canvas is another one',
+      (k: ReturnType<typeof kept>) => {
+        const other = document.createElement('canvas');
+        other.width = 7;
+        other.height = 5;
+        k.state.canvas = other;
+      },
+    ],
+  ])("never writes over what is no longer the command's: %s", async (_name, end) => {
+    const k = kept();
+    const { h, fault, state, geometry } = k;
+    const original = state.canvas;
+    await h.press();
+    const after = geometry(original);
+    end(k);
+    fault.after = Infinity;
+
+    expect(h.commands.recover(), 'a write would have succeeded, and none is made').toEqual({
+      state: 'left',
+      restore: 'not-current',
+    });
+
+    expect(geometry(original), 'the canvas of the command is as the failed paint left it').toEqual(after);
+    if (state.canvas !== original) expect(geometry(state.canvas), 'the other canvas is untouched').toEqual([7, 5]);
+    expect(h.calls.requestRedraw, 'the accepted state is drawn again, once').toHaveBeenCalledTimes(1);
+    expect(pageView().operationHeld()).toBe(false);
+    expect(h.commands.recovering()).toBe(false);
+    expect(h.calls.retryDisplayBacking).toHaveBeenCalledTimes(1);
+    state.debt?.settle();
+  });
+
+  it('allows one attempt at a time: a report made during the attempt that asks again is told it is kept', async () => {
+    const { h, state } = kept();
+    await h.press();
+    const inner: unknown[] = [];
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      inner.push(h.commands.recover());
+    });
+
+    expect(h.commands.recover()).toEqual({ state: 'kept' });
+
+    expect(inner.length, 'the attempt reported').toBeGreaterThan(0);
+    expect(inner.every((answer) => JSON.stringify(answer) === JSON.stringify({ state: 'kept' }))).toBe(true);
+    expect(inner.length, 'and the reports did not cascade').toBeLessThan(4);
+    expect(h.commands.recovering()).toBe(true);
+    state.debt?.settle();
+    h.commands.dispose();
+    h.mounted.unmount();
+  });
+
+  describe('dispose', () => {
+    it('gives up what cannot be put back, marks the canvas to be drawn again, and lets the page go once', async () => {
+      // The one private copy of what the canvas showed: every surface the native port makes is seen here.
+      const copies: { width: number; height: number }[] = [];
+      const Native = globalThis.OffscreenCanvas;
+      vi.stubGlobal(
+        'OffscreenCanvas',
+        class extends Native {
+          constructor(width: number, height: number) {
+            super(width, height);
+            copies.push(this);
+          }
+        }
+      );
+      try {
+        const { h, state } = kept();
+        await h.press();
+        expect(
+          copies.some((copy) => copy.width > 0),
+          'the copy is held until the owner goes'
+        ).toBe(true);
+
+        h.commands.dispose();
+
+        expect(
+          copies.every((copy) => copy.width === 0 && copy.height === 0),
+          'the copy of the canvas is retired'
+        ).toBe(true);
+        expect(h.commands.recovering()).toBe(false);
+        expect(h.commands.recover(), 'the copy is given up: nothing to recover').toBeNull();
+        expect(pageView().operationHeld()).toBe(false);
+        expect(h.calls.requestRedraw).toHaveBeenCalledTimes(1);
+        expect(h.calls.retryDisplayBacking).toHaveBeenCalledTimes(1);
+        h.commands.dispose();
+        expect(h.calls.requestRedraw, 'idempotent').toHaveBeenCalledTimes(1);
+        state.debt?.settle();
+        h.mounted.unmount();
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    });
+
+    it('puts the canvas back for the last time when its owner is still here and the fault is gone, and asks for nothing to be drawn', async () => {
+      const { h, fault, state, geometry } = kept();
+      await h.press();
+      fault.after = Infinity;
+
+      h.commands.dispose();
+
+      expect(geometry(state.canvas)).toEqual([cropped.width, cropped.height]);
+      expect(h.calls.requestRedraw).not.toHaveBeenCalled();
+      expect(pageView().operationHeld()).toBe(false);
+      state.debt?.settle();
+      h.mounted.unmount();
+    });
+
+    it('writes nothing once the Store has gone, and lets the page go', async () => {
+      const { h, fault, state, geometry } = kept();
+      await h.press();
+      const after = geometry(state.canvas);
+      h.mounted.unmount();
+      fault.after = Infinity;
+
+      h.commands.dispose();
+
+      expect(geometry(state.canvas)).toEqual(after);
+      expect(h.calls.requestRedraw).toHaveBeenCalledTimes(1);
+      expect(pageView().operationHeld()).toBe(false);
+      state.debt?.settle();
+    });
+
+    it('does nothing without a recovery, and lets a throwing notice or mark change nothing', async () => {
+      const { h } = kept({
+        requestRedraw: () => {
+          throw new Error('the mark could not be made');
+        },
+        retryDisplayBacking: () => {
+          throw new Error('the page could not retry');
+        },
+      });
+      h.commands.dispose();
+      expect(pageView().operationHeld()).toBe(false);
+      await h.press();
+
+      expect(() => h.commands.dispose()).not.toThrow();
+
+      expect(h.commands.recovering()).toBe(false);
+      expect(pageView().operationHeld(), 'the page is let go whatever the notices did').toBe(false);
+      h.mounted.unmount();
+    });
+  });
+});
+
+describe('the command attaches its child before anything is written, and lets go of it on every ending', () => {
+  it('ends with "heavy" when the page admits no child, before anything is painted or published', async () => {
+    const h = harness({ attach: () => null });
+    const made = vi.spyOn(document, 'createElement');
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'heavy', paint: { state: 'nothing-painted' } });
+    expect(made.mock.calls.filter(([tag]) => tag === 'canvas')).toHaveLength(0);
+    expect(replayProbe.calls).toBe(0);
+    expect(h.calls.notify).toHaveBeenCalledWith('heavy');
+    expect(pageView().operationHeld()).toBe(false);
+    h.mounted.unmount();
+  });
+
+  it('ends with "debt" when memory is owed at the moment of the attachment', async () => {
+    let debt: ReturnType<typeof oweMemory> | undefined;
+    const h = harness({
+      attach: (operation) => {
+        debt = oweMemory();
+        return beginHeavyResource(operation.owner);
+      },
+    });
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'debt' });
+    expect(replayProbe.calls).toBe(0);
+    expect(pageView().operationHeld()).toBe(false);
+    debt?.settle();
+    h.mounted.unmount();
+  });
+
+  it('lets go of a child that could not start, and ends before anything is painted', async () => {
+    const finish = vi.fn();
+    const h = harness({
+      attach: () => ({
+        start: () => {
+          throw new Error('no authority');
+        },
+        current: () => false,
+        settlementCurrent: () => false,
+        finish,
+      }),
+    });
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'heavy' });
+    expect(finish, 'the child is let go of once').toHaveBeenCalledTimes(1);
+    expect(replayProbe.calls).toBe(0);
+    expect(pageView().operationHeld()).toBe(false);
+    h.mounted.unmount();
+  });
+
+  it('starts nothing native when memory is owed at the paint, or when the operation ended, and the command ends with "paint"', async () => {
+    for (const spoil of ['debt', 'release'] as const) {
+      let debt: ReturnType<typeof oweMemory> | undefined;
+      const h = harness({
+        publish: (plan, operation, paint) =>
+          h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
+            if (spoil === 'debt') debt = oweMemory();
+            else operation.release();
+            return paint(layers, shown);
+          }),
+      });
+      const made = vi.spyOn(document, 'createElement');
+
+      const end = await h.press();
+
+      expect(end, spoil).toMatchObject({ status: 'refused' });
+      expect(
+        made.mock.calls.filter(([tag]) => tag === 'canvas'),
+        spoil
+      ).toHaveLength(0);
+      expect([h.visible.width, h.visible.height], spoil).toEqual([cropped.width, cropped.height]);
+      expect(pageView().operationHeld(), spoil).toBe(false);
+      made.mockRestore();
+      debt?.settle();
+      h.mounted.unmount();
+      cleanup();
+    }
+  });
+
+  it('asks the operation itself before every start, whatever its child says', async () => {
+    const h = harness({
+      attach: () => ({ start() {}, current: () => true, settlementCurrent: () => true, finish() {} }),
+      publish: (plan, operation, paint) =>
+        h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
+          operation.release();
+          return paint(layers, shown);
+        }),
+    });
+    const made = vi.spyOn(document, 'createElement');
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused' });
+    expect(
+      made.mock.calls.filter(([tag]) => tag === 'canvas'),
+      'nothing was made'
+    ).toHaveLength(0);
+    expect([h.visible.width, h.visible.height]).toEqual([cropped.width, cropped.height]);
+    h.mounted.unmount();
+  });
+
+  it('lets the page go after a published command and after a publication that threw', async () => {
+    const published = harness();
+    expect(await published.press()).toMatchObject({ status: 'published' });
+    expect(pageView().heavyHeld()).toBe(false);
+    expect(pageView().operationHeld()).toBe(false);
+    published.mounted.unmount();
+    cleanup();
+
+    const threw = harness({
+      publish: async (_plan, _operation, paint) => {
+        paint({ [layerId]: layer() }, frame);
+        throw new Error('the publication failed');
+      },
+    });
+    await act(async () => {
+      await threw.commands.run('Undo', toBaseline).done.catch(() => undefined);
+    });
+    expect(pageView().heavyHeld()).toBe(false);
+    threw.mounted.unmount();
+  });
+});
+
+describe('the owner going inside an attempt, and a release that fails', () => {
+  it('carries out a dispose asked by a report made during the attempt, once the attempt is over, and only that one', async () => {
+    const first = canvasWithWidthFault();
+    const target = { canvas: first.canvas, fault: first.fault };
+    const debts: ReturnType<typeof oweMemory>[] = [];
+    const h = harness(
+      {
+        paint: { canvas: () => target.canvas, devicePixelRatio: () => 1 },
+        publish: (plan, operation, paint) =>
+          h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
+            target.fault.after = 1;
+            const drawn = paint(layers, shown);
+            debts.push(oweMemory());
+            return drawn;
+          }),
+      },
+      first.canvas
+    );
+    await h.press();
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {
+      h.commands.dispose();
+    });
+
+    expect(h.commands.recover(), 'the attempt itself was still refused').toEqual({ state: 'kept' });
+
+    expect(h.commands.recovering(), 'but the owner had gone').toBe(false);
+    expect(pageView().operationHeld(), 'and the page is not held for ever').toBe(false);
+    expect(h.calls.requestRedraw).toHaveBeenCalledTimes(1);
+    expect(h.calls.retryDisplayBacking).toHaveBeenCalledTimes(1);
+    report.mockImplementation(() => undefined);
+    for (const debt of debts.splice(0)) debt.settle();
+
+    // A later command that is kept too is its own recovery: the earlier dispose does not follow it.
+    const second = canvasWithWidthFault();
+    target.canvas = second.canvas;
+    target.fault = second.fault;
+    expect(await h.press()).toMatchObject({ reason: 'recovery-required' });
+    expect(h.commands.recover(), 'still refused').toEqual({ state: 'kept' });
+    expect(h.commands.recovering(), 'not disposed by the flag of the earlier one').toBe(true);
+    for (const debt of debts.splice(0)) debt.settle();
+    h.commands.dispose();
+    h.mounted.unmount();
+  });
+
+  it("lets go of the child when the operation's release throws after it took effect, and reports it", async () => {
+    let issued: EditorOperation | undefined;
+    const h = harness({
+      // The Store knows the operation it issued; the command is handed one whose release reports a failure after it took effect.
+      publish: (plan, _operation, paint) => h.mounted.rendered().publishHistoryPlan(plan, issued!, paint),
+      hold: (label) => {
+        const result = h.mounted.authority.holdOperation(label);
+        if (!('held' in result)) return result;
+        const real = result.held;
+        issued = real;
+        return {
+          held: {
+            ...real,
+            release: () => {
+              real.release();
+              throw new Error('the release threw');
+            },
+          },
+        };
+      },
+    });
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'published' });
+    expect(console.error).toHaveBeenCalledWith('A History command could not release the page', expect.any(Error));
+    expect(pageView().heavyHeld(), 'the child does not keep the page').toBe(false);
+    expect(h.calls.retryDisplayBacking).toHaveBeenCalledTimes(1);
     h.mounted.unmount();
   });
 });

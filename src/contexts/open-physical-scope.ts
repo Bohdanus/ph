@@ -59,6 +59,13 @@ export type HeavyRelease = (() => void) & { readonly [heavyReleaseBrand]: true }
 export type HeavyResource = Readonly<{
   start(): void;
   current(): boolean;
+  /**
+   * Whether this child, once started, is still attached to a live entry of the page: the one question a way back asks. It is
+   * read-only, permits nothing forward (no reservation, surface, draw or write starts under it), and ignores everything `current`
+   * refuses for: owed memory, a topology command, a reservation. A command whose own authority has ended (it was released) keeps
+   * the page draining through such a child, and the child is what lets the old pixels be put back without a second authority.
+   */
+  settlementCurrent(): boolean;
   finish(): void;
 }>;
 /** What a pending or active operation (a semantic command that owns the page) keeps in its heavy entry. */
@@ -658,6 +665,7 @@ export class OpenPhysicalScope {
         if (started || !current()) throw new Error('Resource producer has no live operation authority');
         started = true;
       },
+      settlementCurrent: () => started && this.#heavy.has(entry) && entry.children.has(child),
       finish: () => {
         if (entry.children.delete(child)) this.#finishHeavy(entry);
       },
