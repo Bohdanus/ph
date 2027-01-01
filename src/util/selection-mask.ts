@@ -234,6 +234,17 @@ export function readRasterSelectionMask(mask: RasterSelectionMask): ((x: number,
 }
 
 /** Read one pixel from the packed row-major mask. Out-of-bounds pixels are unselected. */
+/** Read-only two-sided boundary queries over the private decoded cache. */
+export function readRasterSelectionBoundary(mask: RasterSelectionMask): ((x: number, y: number) => boolean) | null {
+  // Validate the descriptor even on a warm cache hit: a malformed object must not
+  // borrow a previously decoded entry merely because its text and dimensions match.
+  if (!isCanonicalRasterSelectionMask(mask)) return null;
+  const packed = cachedRasterSelectionBytes(mask);
+  if (!packed) return null;
+  const size = { width: mask.width, height: mask.height, data: mask.data };
+  return (x, y) => isRasterSelectionBoundaryPixel(size, packed, x, y);
+}
+
 export function isRasterSelectionPixelSelected(mask: RasterSelectionMask, packed: Uint8Array, x: number, y: number) {
   if (!Number.isSafeInteger(x) || !Number.isSafeInteger(y) || x < 0 || y < 0 || x >= mask.width || y >= mask.height) {
     return false;
