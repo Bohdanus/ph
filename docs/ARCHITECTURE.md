@@ -358,6 +358,23 @@ not; the Store's first answer is the answer, so a refused paint is never accepte
 empty stays owed to the page without changing an accepted result. It allocates nothing after
 the paint and never draws twice.
 
+**The History command of the host.** `history-command.ts` (dormant) is the flow around that
+paint, as one command: `run()` admits through `authority.holdOperation` synchronously, waits for
+an earlier holder (`operation-wait.ts`; Cancel and the 30 s bound only while it waits), looks
+at owed memory again before the Text flush and before the plan (a ready notice is a judgement,
+not a grant), flushes Text once, plans from the accepted state, and makes exactly one
+publication attempt with the host's paint. Whatever happened, in this order: the canvas is put
+back (`settle`) while the page is still held, the page is released, then
+`retryDisplayBacking()` (the display backing grows only once nothing holds the page). A
+refusal, a debt seen at any point or a cancelled wait ends that intent with one truthful
+notice, and nothing is retried or resumed under the old owner: the next command is a fresh
+intent with a fresh owner. A second command while one runs is dropped, not queued. When the
+canvas cannot be put back the command keeps the page and the copy (`recovering()`), refuses
+new commands with `recovery-required`, and `recover()` tries once per call; a canvas the
+command no longer held asks for one coalesced redraw of the accepted state. It has no
+production caller yet, and the ledger admission of the paint's own backing is the `admit` its
+caller passes.
+
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
 `ctx.filter = getLayerFilter(layer.operations)` before the draw, the string itself
