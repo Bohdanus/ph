@@ -1138,6 +1138,10 @@ const MODULE_CONTAINERS: Readonly<Record<string, readonly [ModuleStateVerdict, s
     'app-global',
     'a WeakSet of the errors failed database reopens threw, keyed by object identity; not session data, retains nothing once an error is dropped (PEWORK-1955)',
   ],
+  'src/contexts/layer-renderer.ts paintShown': [
+    'app-global',
+    'a WeakMap keyed by canvas element identity; the identity of the paint the canvas shows, so a receipt never puts an older presentation over a later paint',
+  ],
   'src/contexts/layer-renderer.ts rasterPreviewCanvases': [
     'app-global',
     'a WeakSet keyed by canvas object identity, not by session',

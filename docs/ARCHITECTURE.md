@@ -312,6 +312,21 @@ source or processor that throws leaves the visible canvas exactly as it was —
 `useHistory.ts`'s `resetHistoryTo()` throws rather
 than dispatching a transition whose pixels were never produced.
 
+**A paint an owner judges afterwards.** `prepareLayersPaint()` makes the same paint but
+returns a `PreparedPaint` instead of giving back the one private copy of the previous
+presentation. `accept()` gives the copy back; `restore()` puts the previous pixels, backing
+size, ratio and paint mark back from that same copy, so undoing a paint draws nothing and
+allocates nothing, a failed restore keeps the copy for another ask, and a receipt writes nothing once
+another paint has replaced its own. A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
+layer left out for a filter the browser cannot apply refuses it before the target is touched, and a best-effort
+paint's receipt says it is not `complete`. A copy that will not
+empty stays owed to the page as an exact receipt. The caller may state what the paint and its
+way back need before anything is allocated (`admit`) and whether the target still belongs to
+it (`stillCurrent`); `backing-resize.ts` states the axis order `resizeCanvas` writes in and
+what backing that passes through, for the forward resize and the way back alike. It has no
+production caller yet: `drawLayersToCanvas()` is `prepareLayersPaint()` followed at once by
+`accept()`.
+
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
 `ctx.filter = getLayerFilter(layer.operations)` before the draw, the string itself

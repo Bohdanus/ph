@@ -14,6 +14,7 @@ import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from '
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import { retireCanvas } from './retire-canvas.ts';
 import { retireScratch } from './retire-scratch.ts';
+import { resizeBackingPeakBytes, resizeHeightFirst, type BackingSize } from './backing-resize.ts';
 import {
   CanvasFilterUnsupportedError,
   FilterArgumentUnrenderableError,
@@ -647,9 +648,15 @@ function restoreVisibleCanvas(
     if (!snapshot) return false;
     const context = canvas.getContext('2d');
     if (!context) return false;
-    // Check the source and destination before resizing, which clears the visible canvas.
-    canvas.width = backingSize.width;
-    canvas.height = backingSize.height;
+    // Check the source and destination before resizing, which clears the visible canvas. The order is resizeCanvas's own: a
+    // crop or a rotation that changes the aspect must not go back through a backing larger than both ends.
+    if (resizeHeightFirst({ width: canvas.width, height: canvas.height }, backingSize)) {
+      canvas.height = backingSize.height;
+      canvas.width = backingSize.width;
+    } else {
+      canvas.width = backingSize.width;
+      canvas.height = backingSize.height;
+    }
     if (backingScale !== 1) {
       canvas.setAttribute('data-hidpi-ratio', String(backingScale));
     } else {
@@ -665,7 +672,128 @@ function restoreVisibleCanvas(
   }
 }
 
-function drawLayersToCanvasAttempt(
+/** What a paint needs in native backing, asked of the caller before anything is allocated or touched. */
+export type PaintAdmission = Readonly<{
+  /** The composition surface, at the new backing size. */
+  staging: number;
+  /** The private copy of what the target shows now, kept until the paint is accepted or put back. */
+  snapshot: number;
+  /** The largest target backing a resize passes through, the larger of going to the new size and coming back. */
+  resizePeak: number;
+}>;
+
+export type PaintPreparation = Readonly<{
+  /** Called once, before the first allocation, with what the paint and its way back need; a refusal touches nothing. */
+  admit?: (needed: PaintAdmission) => boolean;
+  /** Whether the target still belongs to the paint's owner: asked before the first destructive write and before putting back. */
+  stillCurrent?: () => boolean;
+  /**
+   * Every visible layer must be drawn: one that would be left out (no bitmap, a filter this browser cannot apply, arguments that
+   * cannot be rendered) refuses the paint before the target is touched. Without it the paint is best effort, and the receipt
+   * says whether it was complete.
+   */
+  requireComplete?: boolean;
+}>;
+
+/**
+ * 'restored': the previous pixels, geometry, ratio and paint mark are back. 'kept': putting back failed and the private copy is
+ * still held, so it can be asked again. 'gone': nothing was written, because the target is no longer the owner's or the copy
+ * was already given back.
+ */
+export type PaintRestore = 'restored' | 'kept' | 'gone';
+
+/**
+ * A paint the target shows but its owner has not yet accepted. It holds the ONE private copy the renderer made of the previous
+ * presentation, so that the owner can put the old pixels back without drawing or copying anything again, and gives that copy up
+ * only when the paint stays or the old pixels are back.
+ */
+export type PreparedPaint = Readonly<{
+  readonly target: HTMLCanvasElement;
+  /** Every visible layer was drawn. Known without telemetry; a partial paint is never an accepted presentation. */
+  readonly complete: boolean;
+  /** Whether the private copy is still held. */
+  readonly held: boolean;
+  /** The paint stays: gives the copy back. True when it is empty, false when it stays owed to the page. Never throws. */
+  accept(): boolean;
+  /** Puts the previous presentation back from the held copy; see `PaintRestore`. Never throws. */
+  restore(): PaintRestore;
+}>;
+
+const backingOf = (size: Size, scale: number): BackingSize => ({
+  width: Math.round(size.width * scale),
+  height: Math.round(size.height * scale),
+});
+const backingBytes = ({ width, height }: BackingSize): number => width * height * 4;
+
+/** A question put to the owner; an answer that throws is a no. */
+function answers(ask: () => boolean): boolean {
+  try {
+    return ask();
+  } catch {
+    return false;
+  }
+}
+const holdsTarget = (stillCurrent: (() => boolean) | undefined): boolean => !stillCurrent || answers(stillCurrent);
+
+/**
+ * Which paint a target shows now: every paint written to it is a fresh object, so an id is never reused. A receipt puts its old pixels back
+ * only while the target still shows the paint the receipt was made with, so a later paint, or a second receipt restored out of
+ * order, is never overwritten by an older presentation. What a paint that failed and put the old pixels back, or a receipt that
+ * put them back, leaves is the paint that was shown before it, so receipts unwind in order.
+ */
+const paintShown = new WeakMap<HTMLCanvasElement, object>();
+
+function showPaint(canvas: HTMLCanvasElement, id: object | undefined): void {
+  if (id === undefined) paintShown.delete(canvas);
+  else paintShown.set(canvas, id);
+}
+
+function holdPaint(
+  canvas: HTMLCanvasElement,
+  snapshot: SnapshotSurface,
+  previousSize: BackingSize,
+  previousBackingScale: number,
+  previousPaint: ReturnType<typeof paintedDocument>,
+  stillCurrent: (() => boolean) | undefined,
+  complete: boolean,
+  mine: object,
+  shownBefore: object | undefined
+): PreparedPaint {
+  let held: SnapshotSurface | null = snapshot;
+  let given: boolean | null = null;
+  return {
+    target: canvas,
+    complete,
+    get held() {
+      return held !== null;
+    },
+    accept() {
+      // Asked again, it says what it said: a copy that would not empty is owed to the page, not emptied by asking twice.
+      if (given !== null) return given;
+      const surface = held;
+      held = null;
+      given = retireRenderSurface(surface);
+      return given;
+    },
+    restore() {
+      const surface = held;
+      if (!surface) return 'gone';
+      if (!holdsTarget(stillCurrent) || paintShown.get(canvas) !== mine) {
+        held = null;
+        retireRenderSurface(surface);
+        return 'gone';
+      }
+      if (!restoreVisibleCanvas(canvas, previousSize, previousBackingScale, surface)) return 'kept';
+      restorePaintedDocument(canvas, previousPaint);
+      showPaint(canvas, shownBefore);
+      held = null;
+      retireRenderSurface(surface);
+      return 'restored';
+    },
+  };
+}
+
+function prepareLayersPaintAttempt(
   canvas: HTMLCanvasElement,
   layers: readonly Layer[],
   documentFrame: DocumentFrame,
@@ -673,12 +801,27 @@ function drawLayersToCanvasAttempt(
   backingScale: number,
   requireVisibleLayerBitmaps: boolean,
   purpose: 'display' | 'export',
-  telemetry: MutableLayerRenderTelemetry | null
-): boolean {
+  telemetry: MutableLayerRenderTelemetry | null,
+  preparation: PaintPreparation
+): PreparedPaint | null {
   const size = documentFrameSize(documentFrame);
   if (telemetry) {
     telemetry.documentWidth = size.width;
     telemetry.documentHeight = size.height;
+  }
+  const previousSize = { width: canvas.width, height: canvas.height };
+  if (preparation.admit) {
+    const next = backingOf(size, backingScale);
+    const needed: PaintAdmission = {
+      staging: backingBytes(next),
+      snapshot: backingBytes(previousSize),
+      resizePeak: Math.max(resizeBackingPeakBytes(previousSize, next), resizeBackingPeakBytes(next, previousSize)),
+    };
+    // A size that is not a number cannot be reserved: refuse it rather than let the owner compare against NaN.
+    if (!Object.values(needed).every(Number.isFinite) || !answers(() => preparation.admit!(needed))) {
+      if (telemetry) telemetry.outcome = 'admission-refused';
+      return null;
+    }
   }
   const stagingCanvas = document.createElement('canvas');
   let snapshot: SnapshotSurface | null = null;
@@ -687,9 +830,10 @@ function drawLayersToCanvasAttempt(
     const stagingContext = stagingCanvas.getContext('2d');
     if (!stagingContext) {
       if (telemetry) telemetry.outcome = 'staging-context-missing';
-      return false;
+      return null;
     }
 
+    let skippedLayers = 0;
     try {
       for (const layer of layers) {
         if (!layer.visible) continue;
@@ -702,13 +846,18 @@ function drawLayersToCanvasAttempt(
           const hasRasterPreview = layer.tmpCanvas !== null && rasterPreviewCanvases.has(layer.tmpCanvas as object);
           if (!drawLayer(stagingContext, layer, documentFrame, isPreview || hasRasterPreview, backingScale)) {
             // A file must not be written without pixels the document holds. The display keeps what it can.
-            if (requireVisibleLayerBitmaps || (purpose === 'export' && hasLostRaster(layer))) {
+            if (
+              requireVisibleLayerBitmaps ||
+              preparation.requireComplete ||
+              (purpose === 'export' && hasLostRaster(layer))
+            ) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;
                 telemetry.outcome = 'required-layer-bitmap-missing';
               }
-              return false;
+              return null;
             }
+            skippedLayers += 1;
             if (telemetry) telemetry.skippedLayerCount += 1;
             if (!isPreview) {
               console.error('skipped layer without bitmap', layer.id);
@@ -721,7 +870,24 @@ function drawLayersToCanvasAttempt(
             if (telemetry) telemetry.failedLayerId = layer.id;
             throw error;
           }
+          if (
+            preparation.requireComplete &&
+            (error instanceof FilterArgumentUnrenderableError || error instanceof CanvasFilterUnsupportedError)
+          ) {
+            // A presentation that leaves a visible layer out is not the document: nothing is written to the target.
+            if (telemetry) {
+              telemetry.failedLayerId = layer.id;
+              telemetry.outcome = 'required-layer-unrenderable';
+            }
+            console.error(
+              'refused a paint that would leave out a layer whose filter cannot be applied',
+              layer.id,
+              error
+            );
+            return null;
+          }
           if (error instanceof FilterArgumentUnrenderableError) {
+            skippedLayers += 1;
             if (telemetry) telemetry.skippedLayerCount += 1;
             console.error('skipped layer whose filter arguments cannot be rendered', layer.id, error);
             continue;
@@ -730,6 +896,7 @@ function drawLayersToCanvasAttempt(
             if (telemetry) telemetry.failedLayerId = layer.id;
             throw error;
           }
+          skippedLayers += 1;
           if (telemetry) telemetry.skippedLayerCount += 1;
           console.error('skipped layer whose filter this browser cannot apply', layer.id, error);
         }
@@ -743,41 +910,52 @@ function drawLayersToCanvasAttempt(
         throw error;
       }
       console.error('Unable to compose runtime layer presentation', error);
-      return false;
+      return null;
     }
 
     const previousPaint = paintedDocument(canvas);
-    const previousSize = { width: canvas.width, height: canvas.height };
     const previousBackingScale = Number(canvas.getAttribute('data-hidpi-ratio')) || 1;
     // Publish resizes and clears the target before blitting. Keep the old pixels aside in every
     // case so a failure midway through the write can restore the last complete presentation.
     // The canvas publication sequence is covered by the publish and restore expectations in
     // useHistory.test.tsx; changing it belongs with that owning contract.
     let needsRestore = false;
+    let shownBefore: object | undefined;
+    const mine = {};
     let targetPhase: 'validate' | 'snapshot' = 'validate';
     try {
       // Validate the target before any work so a missing context fails without resizing it.
       const validationContext = canvas.getContext('2d');
       if (!validationContext) {
         if (telemetry) telemetry.outcome = 'target-context-missing';
-        return false;
+        return null;
       }
       targetPhase = 'snapshot';
       snapshot = snapshotVisibleCanvas(canvas, previousSize);
       if (!snapshot) {
         if (telemetry) telemetry.outcome = 'snapshot-failed';
-        return false;
+        return null;
+      }
+      if (!holdsTarget(preparation.stillCurrent)) {
+        // Nothing was written: the snapshot is given back below and the target is left as it is.
+        if (telemetry) telemetry.outcome = 'target-stale';
+        return null;
       }
       needsRestore = true;
       forgetPaintedDocument(canvas);
+      shownBefore = paintShown.get(canvas);
+      paintShown.set(canvas, mine);
       resizeCanvas(canvas, size.width, size.height, backingScale);
       const context = canvas.getContext('2d');
       if (!context) {
         // Resizing reset the old pixels, so attempt to restore them even though publish cannot proceed.
         const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
-        if (restored) restorePaintedDocument(canvas, previousPaint);
+        if (restored) {
+          restorePaintedDocument(canvas, previousPaint);
+          showPaint(canvas, shownBefore);
+        }
         if (telemetry) telemetry.outcome = restored ? 'target-context-missing-restored' : 'restore-failed';
-        return false;
+        return null;
       }
       clearCanvasBackingStore(context);
       // Staging already contains device pixels. Reset the target transform so the blit copies them
@@ -787,23 +965,95 @@ function drawLayersToCanvasAttempt(
       if (telemetry) {
         telemetry.outcome = telemetry.skippedLayerCount > 0 ? 'published-with-skips' : 'published';
       }
-      return true;
+      // The private copy now belongs to the receipt; the staging surface is still given back below, on its own.
+      const receipt = holdPaint(
+        canvas,
+        snapshot,
+        previousSize,
+        previousBackingScale,
+        previousPaint,
+        preparation.stillCurrent,
+        skippedLayers === 0,
+        mine,
+        shownBefore
+      );
+      snapshot = null;
+      return receipt;
     } catch (error) {
       if (needsRestore) {
         const restored = restoreVisibleCanvas(canvas, previousSize, previousBackingScale, snapshot);
-        if (restored) restorePaintedDocument(canvas, previousPaint);
+        if (restored) {
+          restorePaintedDocument(canvas, previousPaint);
+          showPaint(canvas, shownBefore);
+        }
         if (telemetry) telemetry.outcome = restored ? 'publish-failed-restored' : 'restore-failed';
       } else if (telemetry) {
         telemetry.outcome = targetPhase === 'snapshot' ? 'snapshot-failed' : 'target-context-missing';
       }
       console.error('Unable to publish runtime layer presentation', error);
-      return false;
+      return null;
     }
   } finally {
-    // The target and layer sources are borrowed. Only these two local surfaces are owned.
+    // The target and layer sources are borrowed. Only these two local surfaces are owned; a snapshot handed to a receipt is no longer here.
     retireRenderSurface(snapshot);
     retireRenderSurface(stagingCanvas);
   }
+}
+
+function drawLayersToCanvasAttempt(
+  canvas: HTMLCanvasElement,
+  layers: readonly Layer[],
+  documentFrame: DocumentFrame,
+  previewLayerIds: ReadonlySet<string> | undefined,
+  backingScale: number,
+  requireVisibleLayerBitmaps: boolean,
+  purpose: 'display' | 'export',
+  telemetry: MutableLayerRenderTelemetry | null
+): boolean {
+  const prepared = prepareLayersPaintAttempt(
+    canvas,
+    layers,
+    documentFrame,
+    previewLayerIds,
+    backingScale,
+    requireVisibleLayerBitmaps,
+    purpose,
+    telemetry,
+    {}
+  );
+  if (!prepared) return false;
+  // The ordinary draw has no later owner to ask: what it painted stays, and giving the copy back cannot change that.
+  prepared.accept();
+  return true;
+}
+
+/**
+ * Paints like `drawLayersToCanvas` but keeps the one private copy of the previous presentation in the returned receipt instead of
+ * giving it back, so an owner that judges the paint afterwards (the History switch) can accept it or put the old pixels back
+ * without drawing again. Null when nothing was painted: the target is then as it was. Dormant: no production caller yet.
+ */
+export function prepareLayersPaint(
+  canvas: HTMLCanvasElement,
+  layers: readonly Layer[],
+  documentFrame: DocumentFrame,
+  previewLayerIds: ReadonlySet<string> | undefined,
+  backingScale: number,
+  requireVisibleLayerBitmaps: boolean,
+  preparation: PaintPreparation = {}
+): PreparedPaint | null {
+  if (typeof document === 'undefined') return null;
+  return prepareLayersPaintAttempt(
+    canvas,
+    layers,
+    documentFrame,
+    previewLayerIds,
+    backingScale,
+    requireVisibleLayerBitmaps,
+    'display',
+    null,
+    // A strict paint (the History switch) is a complete one: the skip a best-effort display may accept is not one it may.
+    { ...preparation, requireComplete: preparation.requireComplete ?? requireVisibleLayerBitmaps }
+  );
 }
 
 /**
