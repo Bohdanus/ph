@@ -99,8 +99,13 @@ import {
   durableAppendDiagnostic,
   type SourceBackedEntryContext,
 } from './history-append.ts';
-import { replayDurableAtCursor, replayDurableDocument, type DurableReplayLayer } from './durable-replay.ts';
-import { composeDurableDocument, DurableCompositionRefusal } from './durable-compositor.ts';
+import {
+  replayDurableAtCursor,
+  replayDurableDocument,
+  type DurableReplayLayer,
+  type DurableReplayResult,
+} from './durable-replay.ts';
+import { composeDurableDocument, DurableCompositionRefusal, type DurableComposite } from './durable-compositor.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 import {
   durableLayerPresentationMismatch,
@@ -562,7 +567,29 @@ type InternalAction =
         projection: DurableRenderProjection | null;
         runtimeLayers?: LayersRecord;
       };
-    };
+    }
+  | HistoryPlanCommit;
+
+/**
+ * What the private History command writes (PEWORK-1672): the published timeline and, when its target has one, the presentation of
+ * that target, as ONE transition. It is not the public `APPLY_HISTORY_REPLAY`, which arms a selector that a later record resolves,
+ * and it is permit-only while a command holds the page, so nothing but the command that holds it can write it. `replay` is the same
+ * committed payload as that action's, without a selector of its own: the reducer arms the pending one only for a presentation that can
+ * resolve it. `presentation` is null when the target is shown through the legacy layers (the durable sidecar is not current).
+ * Accepted whole or refused whole: the state comes back as it was when either half is refused.
+ */
+export type HistoryPlanCommit = {
+  type: 'COMMIT_HISTORY_PLAN';
+  payload: {
+    replay: Omit<ApplyHistoryReplayCommittedPayload, 'renderSelector'>;
+    presentation: {
+      record: DurablePresentationRecord;
+      projection: DurableRenderProjection | null;
+      /** The runtime layers as the plan leaves them, with the composed bitmaps laid over them. */
+      runtimeLayers?: LayersRecord;
+    } | null;
+  };
+};
 
 type StoreAction = Action | InternalAction;
 
@@ -690,6 +717,7 @@ export const SHELL_ACTION_POLICY = {
   PUBLISH_RUNTIME_PRESENTATION: 'refused',
   ADOPT_LAYER_BITMAPS: 'allowed',
   SET_DURABLE_PRESENTATION: 'refused',
+  COMMIT_HISTORY_PLAN: 'refused',
 } as const satisfies Record<StoreAction['type'], 'allowed' | 'refused'>;
 
 /**
@@ -745,6 +773,7 @@ export const FOREGROUND_ACTION_POLICY = {
   PUBLISH_RUNTIME_PRESENTATION: 'owner',
   ADOPT_LAYER_BITMAPS: 'settle',
   SET_DURABLE_PRESENTATION: 'settle',
+  COMMIT_HISTORY_PLAN: 'owner',
 } as const satisfies Record<StoreAction['type'], 'owner' | 'settle'>;
 
 /**
@@ -805,6 +834,7 @@ export const OPERATION_ACTION_POLICY = {
   PUBLISH_RUNTIME_PRESENTATION: 'refused',
   ADOPT_LAYER_BITMAPS: 'leased',
   SET_DURABLE_PRESENTATION: 'allowed',
+  COMMIT_HISTORY_PLAN: 'refused',
 } as const satisfies Record<StoreAction['type'], 'refused' | 'allowed' | 'leased'>;
 
 type UninterceptedActionType = Exclude<StoreAction['type'], (typeof INTERCEPTED_STORE_ACTION_TYPES)[number]>;
@@ -1386,6 +1416,30 @@ function reducer(state: StoreData, action: StoreAction): StoreData {
         renderSelector,
       };
     }
+    case 'COMMIT_HISTORY_PLAN': {
+      const { replay, presentation } = action.payload;
+      const published = projectPublishedTimeline(state, replay);
+      if (!presentation) return published;
+      // The pending selector is armed only when a durable document stands to resolve it; the publication then has to name exactly the
+      // state the timeline produced, and its projection has to be the one of that document.
+      if (published.durableStatus !== 'current' || !published.durableDocument) return state;
+      const armed = { ...published, renderSelector: pendingRenderSelector(published) };
+      const presented = reducer(armed, {
+        type: 'SET_DURABLE_PRESENTATION',
+        payload: {
+          documentId: armed.documentId,
+          documentRevision: armed.documentRevision,
+          branchRevision: armed.branchRevision,
+          historyIndex: armed.historyIndex,
+          durableRevision: armed.durableDocument!.durableRevision,
+          allowLegacySelector: false,
+          record: presentation.record,
+          projection: presentation.projection,
+          runtimeLayers: presentation.runtimeLayers,
+        },
+      });
+      return presented === armed ? state : presented;
+    }
     case 'PROMOTE_LAYER_PRESENTATIONS': {
       // One transition for every promotion a commit produced. The dispatcher
       // already filtered out superseded canvases; the identity re-check keeps the
@@ -1692,6 +1746,75 @@ function imageSourceBitmap(value: unknown): BitmapSource | null {
   if (!value || typeof value !== 'object') return null;
   const candidate = value as { kind?: unknown; bitmap?: BitmapSource };
   return candidate.kind === 'image' && candidate.bitmap ? candidate.bitmap : null;
+}
+
+/**
+ * The runtime layers with the composed bitmaps laid over them: each visible replay layer takes its materialized bitmap as its
+ * presentation cache and its bounds, and nothing else of it changes. Refused with the composition's own typed refusal when the layer
+ * sequence differs from the replay's, when the materialization does not cover exactly the visible layers, or when a layer is not
+ * renderer-identical to what the replay says it is. Pure: it reads, and allocates no resource.
+ */
+function presentComposedLayers(
+  replay: DurableReplayResult,
+  runtimeLayers: LayersRecord,
+  materialized: DurableComposite['layers']
+): LayersRecord {
+  const nextLayers = { ...runtimeLayers };
+  const visibleLayerIds = Object.values(replay.layers)
+    .filter(({ snapshot }) => snapshot.visible)
+    .sort((left, right) => left.snapshot.order - right.snapshot.order)
+    .map(({ snapshot }) => snapshot.id);
+  const replayLayerIds = Object.values(replay.layers)
+    .sort((left, right) => left.snapshot.order - right.snapshot.order)
+    .map(({ snapshot }) => snapshot.id);
+  const runtimeLayerIds = Object.values(runtimeLayers)
+    .sort((left, right) => left.order - right.order)
+    .map(({ id }) => id);
+  if (!isEqual(runtimeLayerIds, replayLayerIds)) {
+    throw new DurableCompositionRefusal(
+      'renderer-incompatible',
+      'Durable presentation layer sequence or set differs from the runtime layer set'
+    );
+  }
+  const materializedLayerIds = Object.keys(materialized);
+  if (
+    materializedLayerIds.length !== visibleLayerIds.length ||
+    visibleLayerIds.some((layerId) => !materialized[layerId])
+  ) {
+    throw new DurableCompositionRefusal(
+      'layer-coverage',
+      'Durable presentation did not cover every visible replay layer'
+    );
+  }
+  for (const layerId of visibleLayerIds) {
+    const layer = materialized[layerId];
+    if (!layer || !layer.bitmap) {
+      throw new DurableCompositionRefusal('layer-coverage', `Durable presentation layer ${layerId} is missing`);
+    }
+    const existing = nextLayers[layerId];
+    if (!existing) {
+      throw new DurableCompositionRefusal(
+        'layer-coverage',
+        `Durable presentation layer ${layerId} is absent from legacy replay`
+      );
+    }
+    const rendererMismatch = durablePresentationMismatch(replay.layers[layerId], existing, layer.bounds);
+    if (rendererMismatch) {
+      throw new DurableCompositionRefusal(
+        'renderer-incompatible',
+        `Durable presentation layer ${layerId} is not renderer-identical: ${rendererMismatch}`
+      );
+    }
+    nextLayers[layerId] = { ...existing, tmpCanvas: layer.bitmap, presentationBounds: layer.bounds };
+  }
+  return nextLayers;
+}
+
+/** A presentation may change only how a layer is presented, never its logical state. */
+function assertPresentationOnly(current: LayersRecord, next: LayersRecord): void {
+  if (!layersDifferOnlyByPresentation(current, next)) {
+    throw new DurableCompositionRefusal('renderer-incompatible', 'Durable presentation changed logical layer state');
+  }
 }
 
 function durablePresentationGateReason(
@@ -2249,72 +2372,9 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       assertFresh();
       detached = composite.takeLayers();
       const latest = latestStateRef.current;
-      const nextLayers = { ...latest.layers };
-      const visibleLayerIds = Object.values(replay.layers)
-        .filter(({ snapshot }) => snapshot.visible)
-        .sort((left, right) => left.snapshot.order - right.snapshot.order)
-        .map(({ snapshot }) => snapshot.id);
-      const replayLayerIds = Object.values(replay.layers)
-        .sort((left, right) => left.snapshot.order - right.snapshot.order)
-        .map(({ snapshot }) => snapshot.id);
-      const runtimeLayerIds = Object.values(latest.layers)
-        .sort((left, right) => left.order - right.order)
-        .map(({ id }) => id);
-      if (!isEqual(runtimeLayerIds, replayLayerIds)) {
-        failureReason = 'renderer-incompatible';
-        throw new DurableCompositionRefusal(
-          'renderer-incompatible',
-          'Durable presentation layer sequence or set differs from the runtime layer set'
-        );
-      }
-      const materializedLayerIds = Object.keys(detached.layers);
-      if (
-        materializedLayerIds.length !== visibleLayerIds.length ||
-        visibleLayerIds.some((layerId) => !detached?.layers[layerId])
-      ) {
-        failureReason = 'layer-coverage';
-        throw new DurableCompositionRefusal(
-          'layer-coverage',
-          'Durable presentation did not cover every visible replay layer'
-        );
-      }
-      for (const layerId of visibleLayerIds) {
-        const materialized = detached.layers[layerId];
-        if (!materialized || !materialized.bitmap) {
-          failureReason = 'layer-coverage';
-          throw new DurableCompositionRefusal('layer-coverage', `Durable presentation layer ${layerId} is missing`);
-        }
-        const existing = nextLayers[layerId];
-        if (!existing) {
-          failureReason = 'layer-coverage';
-          throw new DurableCompositionRefusal(
-            'layer-coverage',
-            `Durable presentation layer ${layerId} is absent from legacy replay`
-          );
-        }
-        const replayLayer = replay.layers[layerId];
-        const rendererMismatch = durablePresentationMismatch(replayLayer, existing, materialized.bounds);
-        if (rendererMismatch) {
-          failureReason = 'renderer-incompatible';
-          throw new DurableCompositionRefusal(
-            'renderer-incompatible',
-            `Durable presentation layer ${layerId} is not renderer-identical: ${rendererMismatch}`
-          );
-        }
-        nextLayers[layerId] = {
-          ...existing,
-          tmpCanvas: materialized.bitmap,
-          presentationBounds: materialized.bounds,
-        };
-      }
+      const nextLayers = presentComposedLayers(replay, latest.layers, detached.layers);
       assertFresh();
-      if (!layersDifferOnlyByPresentation(latest.layers, nextLayers)) {
-        failureReason = 'renderer-incompatible';
-        throw new DurableCompositionRefusal(
-          'renderer-incompatible',
-          'Durable presentation changed logical layer state'
-        );
-      }
+      assertPresentationOnly(latest.layers, nextLayers);
       const projection = projectDurableRender(replay, {
         status: 'durable',
         materializedLayers: detached.layers,
