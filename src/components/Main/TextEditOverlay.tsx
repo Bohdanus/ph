@@ -169,6 +169,11 @@ export const TextEditOverlay = () => {
 
   const hostRef = useRef<HTMLDivElement>(null);
   const caretOffsetRef = useRef<number | null>(null);
+  /**
+   * A composition one of whose updates was refused while a command held the page. What it finally spells is not an edit the user was
+   * allowed to make, so it is not adopted when it ends, even when the page is free by then.
+   */
+  const refusedCompositionRef = useRef(false);
   const handledFocusRequestIdRef = useRef(0);
 
   /**
@@ -434,13 +439,17 @@ export const TextEditOverlay = () => {
   /**
    * While a command holds the page the element takes no input: it is refused before the browser changes the element, which is
    * before anything is measured or published, and the user is told once (the page's own notice). A composition's updates cannot be
-   * cancelled, so those are left to `showAccepted` when the composition ends.
+   * cancelled, so those are left to `showAccepted` when the composition ends, and the composition is remembered as refused: one
+   * that finishes after the command is over must not bring its refused candidate back.
    */
   useEffect(() => {
     const host = hostRef.current;
     if (!editing || !host) return;
     const refuse = (event: Event) => {
-      if (refuseWhilePageOperationHeld() && event.cancelable) event.preventDefault();
+      if (!refuseWhilePageOperationHeld()) return;
+      const { inputType, isComposing } = event as InputEvent;
+      if (isComposing || inputType === 'insertCompositionText') refusedCompositionRef.current = true;
+      if (event.cancelable) event.preventDefault();
     };
     host.addEventListener('beforeinput', refuse);
     return () => host.removeEventListener('beforeinput', refuse);
@@ -502,7 +511,10 @@ export const TextEditOverlay = () => {
 
   const handleInput = useCallback(
     (event: FormEvent<HTMLDivElement>) => {
-      if ((event.nativeEvent as InputEvent).isComposing) return;
+      if ((event.nativeEvent as InputEvent).isComposing) {
+        if (refuseWhilePageOperationHeld()) refusedCompositionRef.current = true;
+        return;
+      }
       const host = hostRef.current;
       if (!host) return;
       // A command holds the page: the draft is frozen at the text it had, and what the browser has put in the element since is not kept.
@@ -515,19 +527,26 @@ export const TextEditOverlay = () => {
     [adoptContent, showAccepted]
   );
 
+  /** A new composition starts clean: only its own updates decide whether it was refused. */
+  const handleCompositionStart = useCallback(() => {
+    refusedCompositionRef.current = false;
+  }, []);
+
   /**
    * The end of an IME composition.
    *
    * Chrome sends the last `input` of a composition with `isComposing` still true, and only then `compositionend`, so `handleInput`
    * has ignored every update of it: the text that was composed is in the element and in no draft. It is adopted here, as an input
    * would have adopted it, unless the composition changed nothing (one that was cancelled is not an edit, and must not
-   * turn an untouched placeholder into text the user typed, with or without markup left behind). While a command holds the page the
-   * element is made to show the draft instead.
+   * turn an untouched placeholder into text the user typed, with or without markup left behind). While a command holds the page, and
+   * after it when an update of the composition was refused meanwhile, the element is made to show the draft instead.
    */
   const handleCompositionEnd = useCallback(
     (event: React.CompositionEvent<HTMLDivElement>) => {
       const host = event.currentTarget;
-      if (refuseWhilePageOperationHeld()) {
+      const refused = refusedCompositionRef.current;
+      refusedCompositionRef.current = false;
+      if (refused || refuseWhilePageOperationHeld()) {
         showAccepted(host);
         return;
       }
@@ -751,6 +770,7 @@ export const TextEditOverlay = () => {
       spellCheck={false}
       className={lift < 0 ? "before:block before:content-[''] before:mb-[var(--text-lift)]" : undefined}
       onInput={handleInput}
+      onCompositionStart={handleCompositionStart}
       onCompositionEnd={handleCompositionEnd}
       onPaste={handlePaste}
       onKeyDown={handleKeyDown}
