@@ -106,7 +106,7 @@ const measure = (
 };
 
 describe('Color Replacement allocation footprint (measured in the test)', () => {
-  it('contiguous, smoothness 0: the flood queue reuses the coverage buffer (PEWORK-2240)', () => {
+  it('contiguous, smoothness 0: the flood queue reuses the strength buffer (PEWORK-2240)', () => {
     const result = measure('contiguous', 0);
 
     expect(result.changed).toBeGreaterThan(0);
@@ -133,14 +133,12 @@ describe('Color Replacement allocation footprint (measured in the test)', () => 
     expect(result.bytesPerPixel * PIXELS).toBe(5 * PIXELS + RING_BYTES);
   });
 
-  it('contiguous, nothing under the brush matches the sample: the flood queue is never allocated', () => {
+  it('contiguous, nothing under the brush matches the sample: only the eligibility bytes are allocated', () => {
     const result = measure('contiguous', 0, { r: 255, g: 255, b: 255, a: 255 });
 
     expect(result.changed).toBe(0);
-    expect(result.allocations.map((allocation) => allocation.constructor).sort()).toEqual(
-      ['Float32Array', 'Uint8Array'].sort()
-    );
-    expect(result.bytesPerPixel).toBe(5);
+    expect(result.allocations.map((allocation) => allocation.constructor)).toEqual(['Uint8Array']);
+    expect(result.bytesPerPixel).toBe(1);
   });
 
   it('discontinuous, smoothness 25: Float32 coverage + Uint8 eligibility + the blur’s ring of rows', () => {

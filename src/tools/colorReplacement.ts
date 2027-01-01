@@ -361,18 +361,18 @@ const rasterIndex = (window: PlanWindow, rasterWidth: number, index: number): nu
   (window.y + Math.floor(index / window.width)) * rasterWidth + window.x + (index % window.width);
 
 /**
- * `createStrokeCoverage`, stored for one window only. The window must hold every pixel of the `width` x `height` raster
- * that the stroke reaches.
+ * Walks the drag's stroke over one window, which must hold every pixel of the `width` x `height` raster that the stroke
+ * reaches. It fills `coverage`, or marks with 4 in `seeds` each pixel whose stored coverage would be positive.
  */
-const strokeCoverageWithin = (
+const stampStroke = (
   window: PlanWindow,
   width: number,
   height: number,
   points: Point[],
-  lineWidth: number
-): Float32Array => {
-  const coverage = new Float32Array(window.width * window.height);
-
+  lineWidth: number,
+  coverage: Float32Array | null,
+  seeds: Uint8Array | null
+): void => {
   const radius = strokeRadius(lineWidth);
   const core = radius * COVERAGE_CORE_RATIO;
   const coreSquared = core * core;
@@ -392,13 +392,16 @@ const strokeCoverageWithin = (
 
         const strength = distanceSquared <= coreSquared ? 1 : 1 - (Math.sqrt(distanceSquared) - core) / (falloff || 1);
         const index = (y - window.y) * window.width + (x - window.x);
-        if (strength > coverage[index]) coverage[index] = strength;
+        if (seeds) {
+          // Rounded first: a strength too small for the Float32 field would have been stored as 0.
+          if (Math.fround(strength) > 0) seeds[index] = 4;
+        } else if (coverage && strength > coverage[index]) coverage[index] = strength;
       }
     }
   };
 
   const [first, ...rest] = points;
-  if (!first) return coverage;
+  if (!first) return;
 
   let previous = first;
   stamp(previous.x, previous.y, previous.x, previous.y);
@@ -406,7 +409,18 @@ const strokeCoverageWithin = (
     stamp(previous.x, previous.y, point.x, point.y);
     previous = point;
   }
+};
 
+/** `createStrokeCoverage`, stored for one window only. */
+const strokeCoverageWithin = (
+  window: PlanWindow,
+  width: number,
+  height: number,
+  points: Point[],
+  lineWidth: number
+): Float32Array => {
+  const coverage = new Float32Array(window.width * window.height);
+  stampStroke(window, width, height, points, lineWidth, coverage, null);
   return coverage;
 };
 
@@ -506,7 +520,6 @@ const planColorReplacement = (
   const radius = smoothnessRadius(args.smoothness);
   const window =
     bounded && !contiguous ? brushWindow(width, height, points, args.lineWidth, radius) : { x: 0, y: 0, width, height };
-  const coverage = strokeCoverageWithin(window, width, height, points, args.lineWidth);
   const distanceSquared = toleranceDistanceSquared(args.tolerance);
   /**
    * Which pixels are ELIGIBLE to be substituted at all: a colour match, and for Discontinuous also
@@ -517,13 +530,17 @@ const planColorReplacement = (
    */
   const eligible = new Uint8Array(window.width * window.height);
   let hasSeed = false;
+  // The field the blur and the blend read: the brush's falloff under Discontinuous, the matched region under Contiguous.
+  let coverage: Float32Array | null = null;
 
   if (!contiguous) {
     // Discontinuous: exactly the matching pixels under the brush, at the brush's own falloff.
-    for (let index = 0; index < coverage.length; index++) {
-      if (coverage[index] <= 0) continue;
+    const field = strokeCoverageWithin(window, width, height, points, args.lineWidth);
+    coverage = field;
+    for (let index = 0; index < field.length; index++) {
+      if (field[index] <= 0) continue;
       if (!matchesSampleColor(data, rasterIndex(window, width, index), sampleColor, distanceSquared)) {
-        coverage[index] = 0;
+        field[index] = 0;
         continue;
       }
       eligible[index] = 1;
@@ -535,12 +552,10 @@ const planColorReplacement = (
     // 3 = queued, 4 = under the brush and not yet visited. This uses the same RGB metric and
     // four-connected topology as the shared fill.
     //
-    // The brush coverage only says where to start: every connected match ends at strength 1 and all
-    // else at 0. So the seeds are marked first, its buffer then serves as the queue, and the field
-    // is rebuilt after the last search (PEWORK-2240). It must not be read in between.
-    for (let index = 0; index < coverage.length; index++) {
-      if (coverage[index] > 0) eligible[index] = 4;
-    }
+    // The brush only says where to start, and every connected match ends at strength 1 and all else at 0. So the stroke
+    // marks the seeds in `eligible`, and the field, allocated at the first match, serves as the queue until the last
+    // search ends (PEWORK-2240).
+    stampStroke(window, width, height, points, args.lineWidth, null, eligible);
     let queue: Int32Array | null = null;
     for (let seedIndex = 0; seedIndex < eligible.length; seedIndex++) {
       if (eligible[seedIndex] !== 4) continue;
@@ -549,7 +564,10 @@ const planColorReplacement = (
         continue;
       }
 
-      queue ??= new Int32Array(coverage.buffer, coverage.byteOffset, coverage.length);
+      if (!queue) {
+        coverage = new Float32Array(width * height);
+        queue = new Int32Array(coverage.buffer);
+      }
       hasSeed = true;
       let queueStart = 0;
       let queueEnd = 1;
@@ -588,11 +606,11 @@ const planColorReplacement = (
     // The blur's input is the region alone. Brush pixels outside it are left out: their coverage would
     // make the same connected island change differently depending on how much non-matching surface
     // the brush happened to cover.
-    if (hasSeed) {
+    if (coverage) {
       for (let index = 0; index < coverage.length; index++) coverage[index] = eligible[index] === 1 ? 1 : 0;
     }
   }
-  if (!hasSeed) return null;
+  if (!hasSeed || !coverage) return null;
 
   // Smoothness over whatever each mode produced, so it feathers the edge the user can actually
   // see: the brush's rim under Discontinuous, the region's boundary under Contiguous.
