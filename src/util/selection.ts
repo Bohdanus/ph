@@ -1386,13 +1386,15 @@ function copyMaskedRegionToCanvas(
 
       const imageData = ctx.getImageData(0, 0, width, height);
       const mask = rasterize();
-      const alphaMask = createFeatheredAlphaMask(
+      // Every caller rasterizes a mask of its own for this copy and keeps none, so the alpha is written into it.
+      const alphaMask = featherAlphaMask(
         mask.values,
         width,
         height,
         featherRadius,
         antiAlias,
-        mask.preservesCoverage
+        mask.preservesCoverage,
+        true
       );
 
       for (let i = 0; i < alphaMask.length; i++) {
