@@ -200,10 +200,11 @@ describe('a blur stroke on a layer whose size is not whole', () => {
 });
 
 describe('Focus strokes blend the read box row by row (PEWORK-2130)', () => {
-  const size = { width: 64, height: 48 };
+  const size = { width: 96, height: 80 };
+  // Far enough from the top left that the read box does not start there, for either kernel's reach.
   const points = [
-    { x: 9, y: 7 },
-    { x: 41, y: 30 },
+    { x: 30, y: 25 },
+    { x: 55, y: 44 },
   ];
   const extra = { points, size: 10, hardness: 40, strength: 70 };
 
@@ -232,13 +233,14 @@ describe('Focus strokes blend the read box row by row (PEWORK-2130)', () => {
       const index = (region.top + row) * size.width + region.left;
       expected.set(source.subarray(row * region.width * 4, (row + 1) * region.width * 4), index * 4);
     }
-    return { expected, area: region.width * region.height };
+    return { expected, region, area: region.width * region.height };
   };
 
   it.each(['blur', 'sharpen'] as const)('%s gives the same bytes and makes no box-sized coverage', (tool) => {
     const pixels = field(size.width, size.height);
-    const { expected, area } = wholeBox(tool, pixels);
-    // Smaller than the frame, so the row offsets matter.
+    const { expected, region, area } = wholeBox(tool, pixels);
+    // Inside the frame on every offset the rows are addressed by.
+    expect(Math.min(region.left, region.top)).toBeGreaterThan(0);
     expect(area).toBeLessThan(size.width * size.height);
     expect(Array.from(expected)).not.toEqual(Array.from(pixels));
 
