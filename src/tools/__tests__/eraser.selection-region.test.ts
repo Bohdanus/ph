@@ -26,14 +26,18 @@ class PixelCanvas {
   readonly height: number;
 
   constructor(width: number, height: number) {
-    this.width = width;
-    this.height = height;
-    this.pixels = new Uint8ClampedArray(width * height * 4);
+    // A canvas holds whole pixels.
+    this.width = Math.floor(width);
+    this.height = Math.floor(height);
+    this.pixels = new Uint8ClampedArray(this.width * this.height * 4);
     const ctx = createPixelCanvasContext(this);
     vi.mocked(ctx.drawImage).mockImplementation(((source: { pixels: Uint8ClampedArray }) => {
       this.pixels.set(source.pixels);
     }) as unknown as CanvasRenderingContext2D['drawImage']);
-    vi.mocked(ctx.getImageData).mockImplementation(((x: number, y: number, columns: number, rows: number) => {
+    vi.mocked(ctx.getImageData).mockImplementation(((x: number, y: number, wide: number, high: number) => {
+      // A canvas truncates a fractional read.
+      const columns = Math.trunc(wide);
+      const rows = Math.trunc(high);
       const data = new Uint8ClampedArray(columns * rows * 4);
       for (let row = 0; row < rows; row++) {
         const from = ((y + row) * this.width + x) * 4;
@@ -87,7 +91,7 @@ const packed = (x: number, y: number, width: number, height: number) => {
   return { ...encodeRasterSelectionMask(data, width, height, { x: 0, y: 0, width, height })!, x, y };
 };
 
-const selectionOf = (rasterMask: ReturnType<typeof packed>, featherRadius: number) => ({
+const selectionOf = (rasterMask: ReturnType<typeof packed>, featherRadius: number, antiAlias = true) => ({
   points: [
     [
       { x: rasterMask.x, y: rasterMask.y },
@@ -97,14 +101,15 @@ const selectionOf = (rasterMask: ReturnType<typeof packed>, featherRadius: numbe
   ],
   rasterMask,
   featherRadius,
-  antiAlias: true,
+  antiAlias,
 });
 
 const stroke = (extra: Partial<EraserToolArgs>): ToolArgs =>
   ({
     toolName: 'eraser',
     mode: 'brush',
-    size: 60,
+    // A tip wider than the raster, so every pixel is erased some and coverage shows wherever it is.
+    lineWidth: 320,
     alpha: 0.8,
     hardness: 40,
     spacing: 25,
@@ -117,8 +122,8 @@ const stroke = (extra: Partial<EraserToolArgs>): ToolArgs =>
     ...extra,
   }) as unknown as ToolArgs;
 
-const run = (bitmap: PixelCanvas, args: ToolArgs) => {
-  const result = eraser({ bitmap: bitmap as unknown as ImageBitmap, size: SIZE })(args);
+const run = (bitmap: PixelCanvas, args: ToolArgs, size = SIZE) => {
+  const result = eraser({ bitmap: bitmap as unknown as ImageBitmap, size })(args);
   return (result as unknown as [PixelCanvas])[0].pixels;
 };
 
@@ -165,10 +170,13 @@ describe('Eraser coverage over a packed selection', () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  const cases: [string, ReturnType<typeof packed>, number][] = [
+  const cases: [string, ReturnType<typeof packed>, number, boolean?][] = [
     ['inside, hard', packed(20, 18, 30, 24), 0],
     ['inside, feathered', packed(30, 25, 22, 16), 6],
     ['fractional origin', packed(20.5, 17.25, 25, 20), 3],
+    ['fractional origin, hard', packed(20.3, 17.7, 25, 20), 0],
+    ['aliased', packed(20.3, 17.5, 25, 20), 4, false],
+    ['negative fractional origin', packed(-7.6, -3.5, 30, 24), 2],
     ['clipped by the top left corner', packed(-12, -9, 30, 24), 4],
     ['clipped by the bottom right corner', packed(80, 60, 30, 24), 4],
     ['wholly outside the raster', packed(300, 300, 20, 20), 2],
@@ -178,9 +186,9 @@ describe('Eraser coverage over a packed selection', () => {
     ['erasing to transparency', undefined],
     ['painting the Background colour', '#0ac85a'],
   ])('%s', (_name, paint) => {
-    it.each(cases)('matches the whole-raster mask: %s', (_case, rasterMask, featherRadius) => {
+    it.each(cases)('matches the whole-raster mask: %s', (_case, rasterMask, featherRadius, antiAlias) => {
       const bitmap = source();
-      const selection = selectionOf(rasterMask, featherRadius);
+      const selection = selectionOf(rasterMask, featherRadius, antiAlias);
       const expected = reference(bitmap, selection, paint);
       vi.mocked(createSelectionAlphaMask).mockClear();
 
@@ -204,7 +212,49 @@ describe('Eraser coverage over a packed selection', () => {
     expect(Array.from(actual)).not.toEqual(Array.from(bitmap.pixels));
   });
 
+  it('does not read the outline of a packed selection', () => {
+    const bitmap = source();
+    const selection = selectionOf(packed(20, 18, 30, 24), 2);
+    const expected = reference(bitmap, selection);
+
+    const actual = run(bitmap, stroke({ selection: { ...selection, points: undefined } as never }));
+
+    expect(Array.from(actual)).toEqual(Array.from(expected));
+  });
+
+  it.each<[string, EraserToolArgs['selection']]>([
+    ['a packed mask', selectionOf(packed(20, 18, 30, 24), 2)],
+    [
+      'an outline',
+      {
+        points: [
+          [
+            { x: 5, y: 5 },
+            { x: 80, y: 5 },
+            { x: 80, y: 60 },
+          ],
+        ],
+        featherRadius: 0,
+        antiAlias: true,
+      },
+    ],
+  ])('erases a raster given a fractional size as the whole pixels of it: %s', (_case, selection) => {
+    const bitmap = source();
+    const expected = run(bitmap, stroke({ selection }));
+
+    const actual = run(bitmap, stroke({ selection }), { width: SIZE.width + 0.5, height: SIZE.height + 0.5 });
+
+    expect(Array.from(actual)).toEqual(Array.from(expected));
+  });
+
   it.each([
+    [
+      'a packed mask whose data cannot be read',
+      {
+        ...selectionOf(packed(10, 10, 8, 8), 0),
+        rasterMask: { x: 10, y: 10, width: 8, height: 8, data: 'not base64!=' },
+      },
+    ],
     [
       'no packed mask',
       {

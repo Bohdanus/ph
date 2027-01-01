@@ -12,12 +12,8 @@ import {
 } from '../util/brush-engine.ts';
 import { pixelIndex } from '../util/pixels.ts';
 import { parseHexColorBytes } from '../util/smudge-linear-color.ts';
-import {
-  createSelectionAlphaMask,
-  createSelectionRegionMask,
-  selectionPointPathsToContours,
-} from '../util/selection.ts';
-import { MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
+import { createSelectionAlphaMask, createSelectionRegionMask } from '../util/selection.ts';
+import { MAX_RASTER_SELECTION_PIXELS, readRasterSelectionMask } from '../util/selection-mask.ts';
 import { advanceFlowCoverage, FLOW_COVERAGE_SCALE } from '../util/flow-coverage.ts';
 import type { ToolArgs } from '../contexts/tool-types.ts';
 import type {
@@ -373,30 +369,34 @@ interface EraserCoverage {
 }
 
 /**
- * A packed selection smaller than the raster is covered over its own rectangle and feather halo only. Every other
- * selection keeps the whole-raster mask.
+ * A readable packed selection smaller than the raster is covered over its own rectangle and feather halo only. Every
+ * other selection keeps the whole-raster mask.
  */
 const selectionCoverage = (selection: NonNullable<EraserToolArgs['selection']>, size: Size): EraserCoverage => {
+  // The raster as the masks measure it: whole pixels.
+  const raster = { width: Math.max(0, Math.floor(size.width)), height: Math.max(0, Math.floor(size.height)) };
   const { rasterMask, featherRadius } = selection;
-  if (rasterMask && Number.isFinite(featherRadius)) {
+  if (
+    rasterMask &&
+    Number.isFinite(featherRadius) &&
+    readRasterSelectionMask({ width: rasterMask.width, height: rasterMask.height, data: rasterMask.data })
+  ) {
     // The halo on both sides, and what a fractional origin can add. It must not fall short: the region is refused
     // above the limit, where the whole-raster mask is not.
     const margin = 2 * Math.ceil(Math.max(0, featherRadius)) + 2;
     const reach = (rasterMask.width + margin) * (rasterMask.height + margin);
-    if (reach <= MAX_RASTER_SELECTION_PIXELS && reach < size.width * size.height) {
-      // A region the selection does not reach is still a selection: it covers nothing.
+    if (reach <= MAX_RASTER_SELECTION_PIXELS && reach < raster.width * raster.height) {
+      // A region the selection does not reach is still a selection: it covers nothing. The mask decides the region,
+      // so the outline is not read.
       return (
-        createSelectionRegionMask({ ...selection, points: selectionPointPathsToContours(selection.points) }, size) ?? {
+        createSelectionRegionMask({ ...selection, points: [] }, raster) ?? {
           alpha: new Uint8Array(0),
           bounds: { x: 0, y: 0, width: 0, height: 0 },
         }
       );
     }
   }
-  return {
-    alpha: createSelectionAlphaMask(selection, size, selection),
-    bounds: { x: 0, y: 0, width: size.width, height: size.height },
-  };
+  return { alpha: createSelectionAlphaMask(selection, raster, selection), bounds: { x: 0, y: 0, ...raster } };
 };
 
 const coverageAt = ({ alpha, bounds }: EraserCoverage, x: number, y: number): number => {
