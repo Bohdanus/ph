@@ -9,6 +9,10 @@ import type { Point, Pos } from '../contexts/general-types.ts';
  */
 const MAX_COLOR_DISTANCE = Math.sqrt(255 * 255 * 4);
 
+/** Bytes of the one-shot mask while it is being filled. A queued pixel that is never selected goes back to 0. */
+const SELECTED = 1;
+const QUEUED = 2;
+
 export type RgbaColor = {
   r: number;
   g: number;
@@ -185,12 +189,9 @@ export function createAllMatchingMask(imageData: ImageData, sampleColor: RgbaCol
  * the mask itself, and a Quick Selection needs to re-seed the same growth along a stroke, and
  * neither can express its result as a single closed outline.
  *
- * Two invariants are load-bearing and were verified rather than assumed. The queue is an
- * `Int32Array` of exactly `width * height` entries, so `visited` is not an optimisation but
- * the only thing keeping the queue from overflowing: a pixel is enqueued the first time it is
- * reached and never again, which also bounds the fill at one visit per pixel. And the
- * out-of-tolerance check runs on dequeue rather than on enqueue, so a mismatching seed pixel
- * expands to nothing at all instead of poisoning its whole neighbourhood.
+ * The returned mask is fresh and private, so it doubles as the visited map: `QUEUED` on
+ * enqueue, `SELECTED` once matched. Never hand a borrowed mask to the traversal this way,
+ * since any byte it already held as 1 or 2 would read as visited.
  */
 export function createContiguousMask(
   imageData: ImageData,
@@ -206,24 +207,27 @@ export function createContiguousMask(
   let minY = Number.POSITIVE_INFINITY;
   let maxX = Number.NEGATIVE_INFINITY;
   let maxY = Number.NEGATIVE_INFINITY;
-  const workspace = createContiguousFloodFillWorkspace(pixelCount);
-  const selectedPixelCount = visitContiguousMaskPixels(
-    imageData,
-    seedX,
-    seedY,
-    sampleColor,
-    tolerance,
-    workspace,
-    (index) => {
-      const x = index % width;
-      const y = Math.floor(index / width);
-      mask[index] = 1;
-      minX = Math.min(minX, x);
-      minY = Math.min(minY, y);
-      maxX = Math.max(maxX, x);
-      maxY = Math.max(maxY, y);
-    }
-  );
+  const selectedPixelCount = isSeedPixel(seedX, seedY, width, height)
+    ? traverseContiguousRegion(
+        imageData,
+        getIndex(seedX, seedY, width),
+        sampleColor,
+        tolerance,
+        mask,
+        new Int32Array(pixelCount),
+        QUEUED,
+        SELECTED,
+        (index) => {
+          const x = index % width;
+          const y = Math.floor(index / width);
+          mask[index] = SELECTED;
+          minX = Math.min(minX, x);
+          minY = Math.min(minY, y);
+          maxX = Math.max(maxX, x);
+          maxY = Math.max(maxY, y);
+        }
+      )
+    : 0;
 
   return { mask, selectedPixelCount, sampleColor, bounds: finalizeBounds(minX, minY, maxX, maxY) };
 }
@@ -243,22 +247,11 @@ export function visitContiguousMaskPixels(
   workspace: ContiguousFloodFillWorkspace,
   visit: (pixelIndex: number) => void
 ): number {
-  const { data, width, height } = imageData;
+  const { width, height } = imageData;
   const pixelCount = width * height;
   if (width <= 0 || height <= 0 || workspace.visited.length < pixelCount || workspace.queue.length < pixelCount)
     return 0;
-  // The queue is an Int32Array but `visited` is a Uint8Array: a fractional index would truncate in the queue and be
-  // silently dropped by `visited`, so the pixel could be enqueued again and overrun the queue. Callers own rounding.
-  if (
-    !Number.isInteger(seedX) ||
-    !Number.isInteger(seedY) ||
-    seedX < 0 ||
-    seedY < 0 ||
-    seedX >= width ||
-    seedY >= height
-  ) {
-    return 0;
-  }
+  if (!isSeedPixel(seedX, seedY, width, height)) return 0;
 
   let generation = workspace.generation + 1;
   if (generation > 255) {
@@ -267,25 +260,73 @@ export function visitContiguousMaskPixels(
   }
   workspace.generation = generation;
 
+  return traverseContiguousRegion(
+    imageData,
+    getIndex(seedX, seedY, width),
+    sampleColor,
+    tolerance,
+    workspace.visited,
+    workspace.queue,
+    generation,
+    generation,
+    visit
+  );
+}
+
+/**
+ * The queue is an Int32Array but the visited map is a Uint8Array: a fractional index would truncate in the queue and be
+ * silently dropped by the map, so the pixel could be enqueued again and overrun the queue. Callers own rounding.
+ */
+function isSeedPixel(seedX: number, seedY: number, width: number, height: number): boolean {
+  return (
+    Number.isInteger(seedX) && Number.isInteger(seedY) && seedX >= 0 && seedY >= 0 && seedX < width && seedY < height
+  );
+}
+
+/**
+ * The 4-neighbour BFS. A pixel is enqueued only when its `visited` byte is neither `queuedMark` nor `selectedMark`,
+ * so each is queued once and a queue of `width * height` entries cannot overflow. Tolerance is tested on dequeue, so a
+ * mismatching seed expands to nothing. Returns the number of pixels handed to `visit`.
+ *
+ * With one generation passed as both marks, `visited` is left marked. With two different marks, `visit` must write
+ * `selectedMark`, and every queued pixel still holding `queuedMark` is reset to 0 at the end.
+ */
+function traverseContiguousRegion(
+  imageData: ImageData,
+  seedIndex: number,
+  sampleColor: RgbaColor,
+  tolerance: number,
+  visited: Uint8Array,
+  queue: Int32Array,
+  queuedMark: number,
+  selectedMark: number,
+  visit: (pixelIndex: number) => void
+): number {
+  const { data, width, height } = imageData;
   let queueStart = 0;
   let queueEnd = 0;
-  const seedIndex = getIndex(seedX, seedY, width);
-  workspace.queue[queueEnd++] = seedIndex;
-  workspace.visited[seedIndex] = generation;
+  queue[queueEnd++] = seedIndex;
+  visited[seedIndex] = queuedMark;
   let selectedPixelCount = 0;
 
   while (queueStart < queueEnd) {
-    const index = workspace.queue[queueStart++];
+    const index = queue[queueStart++];
     if (!isPixelWithinTolerance(data, index, sampleColor, tolerance)) continue;
 
     selectedPixelCount += 1;
     visit(index);
     const x = index % width;
     const y = Math.floor(index / width);
-    if (x > 0) queueEnd = enqueuePixel(index - 1, workspace, generation, queueEnd);
-    if (x < width - 1) queueEnd = enqueuePixel(index + 1, workspace, generation, queueEnd);
-    if (y > 0) queueEnd = enqueuePixel(index - width, workspace, generation, queueEnd);
-    if (y < height - 1) queueEnd = enqueuePixel(index + width, workspace, generation, queueEnd);
+    if (x > 0) queueEnd = enqueuePixel(index - 1, visited, queue, queuedMark, selectedMark, queueEnd);
+    if (x < width - 1) queueEnd = enqueuePixel(index + 1, visited, queue, queuedMark, selectedMark, queueEnd);
+    if (y > 0) queueEnd = enqueuePixel(index - width, visited, queue, queuedMark, selectedMark, queueEnd);
+    if (y < height - 1) queueEnd = enqueuePixel(index + width, visited, queue, queuedMark, selectedMark, queueEnd);
+  }
+
+  if (queuedMark !== selectedMark) {
+    for (let i = 0; i < queueEnd; i++) {
+      if (visited[queue[i]] === queuedMark) visited[queue[i]] = 0;
+    }
   }
 
   return selectedPixelCount;
@@ -293,14 +334,17 @@ export function visitContiguousMaskPixels(
 
 function enqueuePixel(
   index: number,
-  workspace: ContiguousFloodFillWorkspace,
-  generation: number,
+  visited: Uint8Array,
+  queue: Int32Array,
+  queuedMark: number,
+  selectedMark: number,
   queueEnd: number
 ): number {
-  if (workspace.visited[index] === generation) return queueEnd;
+  const mark = visited[index];
+  if (mark === queuedMark || mark === selectedMark) return queueEnd;
 
-  workspace.visited[index] = generation;
-  workspace.queue[queueEnd] = index;
+  visited[index] = queuedMark;
+  queue[queueEnd] = index;
   return queueEnd + 1;
 }
 
