@@ -12,11 +12,12 @@
  * a 0-255 tolerance maps onto a maximum RGBA distance of `255 * 2`, so a pixel at distance `d` is
  * selected at tolerance `d / 2`.
  */
-import { describe, expect, it } from 'vitest';
-import { createFloodFillMask } from '../floodFill.ts';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Point } from '../../contexts/general-types.ts';
+import { createFloodFillMask, type FloodFillOptions, type FloodFillResult } from '../floodFill.ts';
 import { createMagicWandSelectionFromImageData } from '../magicWand.ts';
 import { createSelectionAlphaMask } from '../selection.ts';
-import { MAX_RASTER_SELECTION_PIXELS } from '../selection-mask.ts';
+import { isRasterSelectionSizeWithinBudget, MAX_RASTER_SELECTION_PIXELS } from '../selection-mask.ts';
 
 function createImageData(width: number, height: number, fill: [number, number, number, number]): ImageData {
   const imageData = {
@@ -485,4 +486,242 @@ describe('large images', () => {
     expect(countSelectedBytes(result.mask)).toBe(LARGE * LARGE);
     expect(result.bounds).toEqual({ left: 0, top: 0, right: LARGE - 1, bottom: LARGE - 1 });
   }, 30_000);
+});
+
+/**
+ * The implementation this module had when the contiguous search kept a `visited` array beside the
+ * returned mask. It is the oracle for PEWORK-2084: the one-buffer search must return the same bytes,
+ * count, bounds, sample colour and nulls. Keep it as it was; do not share code with the module.
+ */
+function referenceFloodFill(imageData: ImageData, seed: Point, options: FloodFillOptions = {}): FloodFillResult | null {
+  const { data, width, height } = imageData;
+  if (width <= 0 || height <= 0 || !isRasterSelectionSizeWithinBudget(width, height)) return null;
+
+  const seedX = Math.floor(seed.x);
+  const seedY = Math.floor(seed.y);
+  if (!(seedX >= 0 && seedY >= 0 && seedX < width && seedY < height)) return null;
+
+  const seedIndex = seedY * width + seedX;
+  const sampleColor = {
+    r: data[seedIndex * 4],
+    g: data[seedIndex * 4 + 1],
+    b: data[seedIndex * 4 + 2],
+    a: data[seedIndex * 4 + 3],
+  };
+  const requested = options.tolerance ?? 32;
+  const resolved = Number.isFinite(requested) ? requested : 32;
+  const tolerance = (Math.max(0, Math.min(255, resolved)) / 255) * Math.sqrt(255 * 255 * 4);
+
+  const pixelCount = width * height;
+  const mask = new Uint8Array(pixelCount);
+  let selectedPixelCount = 0;
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+  const isMatch = (index: number) => {
+    const dr = data[index * 4] - sampleColor.r;
+    const dg = data[index * 4 + 1] - sampleColor.g;
+    const db = data[index * 4 + 2] - sampleColor.b;
+    const da = data[index * 4 + 3] - sampleColor.a;
+    return dr * dr + dg * dg + db * db + da * da <= tolerance * tolerance;
+  };
+  const select = (index: number) => {
+    const y = (index / width) | 0;
+    const x = index - y * width;
+    mask[index] = 1;
+    selectedPixelCount += 1;
+    minX = Math.min(minX, x);
+    minY = Math.min(minY, y);
+    maxX = Math.max(maxX, x);
+    maxY = Math.max(maxY, y);
+  };
+
+  if (options.contiguous === false) {
+    for (let index = 0; index < pixelCount; index++) {
+      if (isMatch(index)) select(index);
+    }
+  } else {
+    const visited = new Uint8Array(pixelCount);
+    const stack = [seedIndex];
+    visited[seedIndex] = 1;
+    const visit = (neighbor: number) => {
+      if (visited[neighbor]) return;
+      visited[neighbor] = 1;
+      stack.push(neighbor);
+    };
+
+    while (stack.length > 0) {
+      const index = stack.pop()!;
+      if (!isMatch(index)) continue;
+      select(index);
+
+      const y = (index / width) | 0;
+      const x = index - y * width;
+      if (x > 0) visit(index - 1);
+      if (x < width - 1) visit(index + 1);
+      if (y > 0) visit(index - width);
+      if (y < height - 1) visit(index + width);
+    }
+  }
+
+  if (selectedPixelCount === 0) return null;
+
+  return { mask, sampleColor, selectedPixelCount, bounds: { left: minX, top: minY, right: maxX, bottom: maxY } };
+}
+
+type Rgba = [number, number, number, number];
+
+const RED: Rgba = [255, 0, 0, 255];
+const BLUE: Rgba = [0, 0, 255, 255];
+
+/** Builds an image from rows of text: `#` is red, every other character is blue. */
+function createPattern(rows: string[]): ImageData {
+  const imageData = createImageData(rows[0].length, rows.length, BLUE);
+  rows.forEach((row, y) => {
+    [...row].forEach((cell, x) => {
+      if (cell === '#') setPixel(imageData, x, y, RED);
+    });
+  });
+
+  return imageData;
+}
+
+/** A 300x300 red image with a blue obstacle every few pixels: rejects everywhere and a deep worklist. */
+function createLargeObstacleField(): ImageData {
+  const size = 300;
+  const imageData = createImageData(size, size, RED);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      if ((x * 7 + y * 13) % 23 === 0) setPixel(imageData, x, y, BLUE);
+    }
+  }
+
+  return imageData;
+}
+
+function createSeededRandom(seed: number): () => number {
+  let state = seed >>> 0;
+
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe('parity with the two-buffer contiguous search (PEWORK-2084)', () => {
+  const REJECT_CASES: Array<[string, string[], Point]> = [
+    ['every pixel matching, so nothing is rejected', ['###', '###', '###'], { x: 1, y: 1 }],
+    ['one matched pixel rejected against on all four sides', ['...', '.#.', '...'], { x: 1, y: 1 }],
+    ['one matched pixel in the top-left corner', ['#..', '...', '...'], { x: 0, y: 0 }],
+    ['one matched pixel in the bottom-right corner', ['...', '...', '..#'], { x: 2, y: 2 }],
+    ['a rejected column on the left only', ['.###', '.###', '.###'], { x: 2, y: 1 }],
+    ['a rejected column on the right only', ['###.', '###.', '###.'], { x: 1, y: 1 }],
+    ['a rejected row above only', ['....', '####', '####'], { x: 1, y: 2 }],
+    ['a rejected row below only', ['####', '####', '....'], { x: 1, y: 0 }],
+    ['a full border of rejected pixels', ['.....', '.###.', '.###.', '.###.', '.....'], { x: 2, y: 2 }],
+    ['disjoint regions', ['##..##', '##..##', '......', '##..##'], { x: 0, y: 0 }],
+    ['interior holes', ['#####', '#.#.#', '#####', '#.#.#', '#####'], { x: 0, y: 0 }],
+    ['a diagonal barrier', ['####.', '###.#', '##.##', '#.###', '.####'], { x: 0, y: 0 }],
+    ['a ragged region', ['..#...', '.###..', '..#.#.', '#.###.', '......'], { x: 2, y: 2 }],
+  ];
+
+  it.each(REJECT_CASES)('returns the same binary result for %s', (_label, rows, seed) => {
+    const imageData = createPattern(rows);
+
+    expect(createFloodFillMask(imageData, seed, { tolerance: 0 })).toEqual(
+      referenceFloodFill(imageData, seed, { tolerance: 0 })
+    );
+  });
+
+  it('returns the same result when the pixel buffer stops short of the raster', () => {
+    const whole = createImageData(4, 4, RED);
+    const truncated = { ...whole, width: 4, height: 4, data: whole.data.slice(0, 10 * 4) } as ImageData;
+    const result = createFloodFillMask(truncated, { x: 0, y: 0 });
+
+    expect(result?.selectedPixelCount).toBe(10);
+    expect(result).toEqual(referenceFloodFill(truncated, { x: 0, y: 0 }));
+  });
+
+  it('returns the same result while the worklist grows past its first allocation', () => {
+    const imageData = createLargeObstacleField();
+    const result = createFloodFillMask(imageData, { x: 150, y: 150 }, { tolerance: 0 });
+
+    expect(result).toEqual(referenceFloodFill(imageData, { x: 150, y: 150 }, { tolerance: 0 }));
+  });
+
+  it('matches over 1500 seeded images, seeds and options', () => {
+    const random = createSeededRandom(2084);
+    const pick = <T>(values: T[]): T => values[Math.floor(random() * values.length)];
+    const palette: Rgba[] = [RED, [250, 6, 0, 255], BLUE, [0, 0, 0, 255], [0, 0, 0, 128], [0, 0, 0, 0], [255, 0, 0, 0]];
+    const tolerances = [undefined, Number.NaN, -1, 0, 1, 4, 32, 64, 128, 255, 9999];
+    let contiguousWithRejects = 0;
+    let nulls = 0;
+
+    for (let run = 0; run < 1500; run++) {
+      const width = 1 + Math.floor(random() * 24);
+      const height = 1 + Math.floor(random() * 24);
+      // A dominant colour gives large regions with holes; without one the regions are mostly tiny.
+      const dominant = pick(palette);
+      const dominance = pick([0, 0.6, 0.9]);
+      const imageData = createImageData(width, height, dominant);
+      for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+          if (random() >= dominance) setPixel(imageData, x, y, pick(palette));
+        }
+      }
+
+      const inside = { x: random() * width, y: random() * height };
+      const seed = pick([inside, inside, inside, inside, { x: -0.5, y: inside.y }, { x: inside.x, y: height }]);
+      const options = { tolerance: pick(tolerances), contiguous: random() < 0.75 };
+      const expected = referenceFloodFill(imageData, seed, options);
+      const label = `run ${run}: ${width}x${height} at ${seed.x},${seed.y} with ${JSON.stringify(options)}`;
+
+      expect(createFloodFillMask(imageData, seed, options), label).toEqual(expected);
+      if (!expected) nulls += 1;
+      else if (options.contiguous && expected.selectedPixelCount < width * height) contiguousWithRejects += 1;
+    }
+
+    // Guards the generator itself: a run of all-matching or all-null cases would prove nothing.
+    expect(contiguousWithRejects).toBeGreaterThan(500);
+    expect(nulls).toBeGreaterThan(100);
+  });
+});
+
+describe('contiguous search memory', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('allocates one pixel-sized byte array, the returned mask, while the worklist grows', () => {
+    const imageData = createLargeObstacleField();
+    const byteLengths: number[] = [];
+    let worklists = 0;
+    vi.stubGlobal(
+      'Uint8Array',
+      class extends Uint8Array {
+        constructor(length: number) {
+          super(length);
+          byteLengths.push(length);
+        }
+      }
+    );
+    vi.stubGlobal(
+      'Int32Array',
+      class extends Int32Array {
+        constructor(length: number) {
+          super(length);
+          worklists += 1;
+        }
+      }
+    );
+
+    const result = createFloodFillMask(imageData, { x: 150, y: 150 }, { tolerance: 0 });
+
+    expect(result).not.toBeNull();
+    expect(byteLengths).toEqual([300 * 300]);
+    expect(worklists).toBeGreaterThan(1);
+  });
 });
