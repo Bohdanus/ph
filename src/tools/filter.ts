@@ -1,4 +1,5 @@
 import { createSelectionAlphaMask } from '../util/selection.ts';
+import { regionalSelectionMask } from '../util/selection-coverage.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import {
   applyFilterStackV2InPlace,
@@ -56,6 +57,9 @@ export const validateFilterToolArgs = (args: ToolArgs): void => {
   readStoredFilterStack((args as unknown as FilterToolArgs).stack);
 };
 
+/** A selection that reaches no pixel of the raster: an empty region, not the absence of a selection. */
+const NOTHING_SELECTED = { alpha: new Uint8Array(0), bounds: { x: 0, y: 0, width: 0, height: 0 } };
+
 /**
  * Synchronous, as every tool processor must be: preview (`tempUpdateLayer`), commit and history
  * replay all destructure the returned tuple immediately.
@@ -94,9 +98,9 @@ export const filter =
       if (!stack.filters.some((entry) => entry.enabled)) return [canvas];
 
       const imageData = ctx.getImageData(0, 0, size.width, size.height);
-      const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
-
       if (stack.version === 2) {
+        // Only where the selection can reach (PEWORK-2070); the filters below still read the whole raster.
+        const selected = selection ? (regionalSelectionMask(selection, size) ?? NOTHING_SELECTED) : null;
         const backends = new Set<FilterBackend>();
         const run: FilterAlgorithmRun = (algorithm, raster, filterParams, edge) => {
           // A result the filter's dialog computed ahead, in slices, for exactly this algorithm,
@@ -110,12 +114,14 @@ export const filter =
           backends.add(backend);
           return pixels;
         };
-        applyFilterStackV2InPlace(imageData.data, size.width, size.height, stack, selectionMask, run);
+        const mask = selected?.alpha ?? null;
+        applyFilterStackV2InPlace(imageData.data, size.width, size.height, stack, mask, run, selected?.bounds);
         lastBackend = backends.size === 1 && backends.has('webgl2') ? 'webgl2' : 'cpu';
         ctx.putImageData(imageData, 0, 0);
         return [canvas];
       }
 
+      const selectionMask = selection ? createSelectionAlphaMask(selection, size, selection) : null;
       imageData.data.set(runFilterStackV1OnGpu(imageData.data, size.width, size.height, stack, selectionMask));
       lastBackend = 'webgl2';
 
