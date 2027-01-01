@@ -389,13 +389,13 @@ async function cloneAcrossSelectionEdge(page: Page, documentSize: DocumentSize, 
   await dragDocument(page, documentSize, CLONE_FROM, CLONE_TO, 16, midway);
 }
 
-async function fillAtPoint(page: Page, documentSize: DocumentSize): Promise<void> {
+async function fillAtPoint(page: Page, documentSize: DocumentSize, maxDistance = '0'): Promise<void> {
   await clickToolButton(page, 'paint-bucket');
   await expectToolSelected(page, 'paint-bucket');
   await setForegroundColor(page, FILL_COLOR, true);
   const tolerance = page.getByRole('slider', { name: /^Tolerance/ });
-  await tolerance.fill('0');
-  await expect(tolerance).toHaveValue('0');
+  await tolerance.fill(maxDistance);
+  await expect(tolerance).toHaveValue(maxDistance);
   const click = await documentPointToClient(page, documentSize, BUCKET_CLICK);
   await page.mouse.click(click.x, click.y);
 }
@@ -431,7 +431,8 @@ test.describe('Clone Stamp and Paint Bucket with an active selection', () => {
     {
       tool: 'paint-bucket',
       select: BUCKET_CLICK,
-      apply: fillAtPoint,
+      // At the top tolerance the bucket alone would fill the whole layer, so only the selection keeps it to the slab.
+      apply: (page: Page, documentSize: DocumentSize) => fillAtPoint(page, documentSize, '255'),
       zone: { left: 100, top: 250, right: 500, bottom: 350 },
       core: shrink(BUCKET_SELECTION, EDGE_MARGIN),
       color: FILL_RGB,
