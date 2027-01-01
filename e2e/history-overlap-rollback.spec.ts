@@ -19,6 +19,9 @@ import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
  * input can do that. The second block replaces the opening history state with an "open document" state over the same
  * kind of blank layers, through the store, which no shipped route does. Everything after that is real input, the real
  * compositor and real `ImageBitmap`s, and the restore is then truly in flight across separate key presses.
+ *
+ * One durable composition holds the page at a time (`holdHeavy`). A navigation made while one is in flight is not made
+ * to wait and requests no composition of its own: it paints the store's layer records and is accepted at once.
  */
 
 const INJECTED_FAULT = 'Injected fault: history replay draw';
@@ -240,6 +243,24 @@ const undoTwiceInOneTask = (page: Page) =>
     return [press(), press()];
   });
 
+/** No composition holds the page: a released one has run to its end, so whatever it would repaint, it has. */
+const pageIdle = (page: Page) =>
+  expect
+    .poll(() =>
+      page.evaluate(async (moduleUrl) => {
+        const { pageView } = (await import(
+          /* @vite-ignore */ moduleUrl
+        )) as typeof import('../src/contexts/open-physical-scope.ts');
+        await new Promise<void>((resolve) => {
+          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+        });
+        return pageView().heavyHeld();
+      }, '/src/contexts/open-physical-scope.ts')
+    )
+    .toBe(false);
+
+const commandNotice = (page: Page) => page.getByTestId('footer-command-status');
+
 /** Keeps the console errors the page logs, so each test can require exactly the ones it provoked. */
 function consoleErrors(page: Page): string[] {
   const errors: string[] = [];
@@ -433,17 +454,18 @@ test.describe('history navigation held in the compositor, seeded opening state',
     await threeSeededFills(page);
     await holdUndoAndSwitchTool(page);
 
-    await page.keyboard.press('ControlOrMeta+z');
-    await expect.poll(() => parked(page)).toEqual(['compose', 'compose']);
-    expect(await readState(page)).toMatchObject({ cursor: 1, pending: true });
+    // The older composition still holds the page: the newer Undo asks for none, so nothing of it is ever parked.
     await failNextDraw(page);
-    await hold(page, false);
-    await release(page, 'compose', 'newest');
+    await page.keyboard.press('ControlOrMeta+z');
     await expectAccepted(page, 3, 4, BLUE, 'the newer Undo rolled back to the accepted state');
     expect(await failedDraws(page)).toBe(1);
+    expect(await parked(page)).toEqual(['compose']);
 
+    await hold(page, false);
     await release(page, 'compose', 'all');
+    await pageIdle(page);
     await expectAccepted(page, 3, 4, BLUE, 'the older Undo completed late and changed nothing');
+    await expect(commandNotice(page)).toHaveCount(0);
     await expectLayersDrawable(page, 3, 5, BLUE);
     expect(errors).toEqual([REFUSED_LOG]);
   });
@@ -461,7 +483,9 @@ test.describe('history navigation held in the compositor, seeded opening state',
     expect(errors).toEqual([]);
   });
 
-  test('a background presentation landing during a held Redo keeps the rollback pixels drawable', async ({ page }) => {
+  test('a Redo during a held background presentation is accepted at once, and its late landing spares the layers', async ({
+    page,
+  }) => {
     const errors = consoleErrors(page);
     // States: 0 opened with a red top layer, 1 that layer hidden (white).
     await seedDocument(page, '#ff0000');
@@ -473,33 +497,37 @@ test.describe('history navigation held in the compositor, seeded opening state',
     await hold(page, true);
     await page.getByTitle('Drag to reorder').first().getByRole('button', { name: 'Hide layer' }).click();
     await expect.poll(() => parked(page)).toEqual(['compose']);
-    await hold(page, false);
     await expect.poll(() => canvasColour(page)).toBe(WHITE);
 
-    // A refused Undo first: without it the held presentation is stale by its durable revision and retires nothing.
+    // Still holding: a navigation that asked for a composition would park here and stay pending.
+    // A refused Undo first, as it leaves the durable revisions where the held presentation is still accepted.
     await failNextDraw(page);
     await page.keyboard.press('ControlOrMeta+z');
     await expectAccepted(page, 1, 2, WHITE, 'the refused Undo');
     await page.keyboard.press('ControlOrMeta+z');
     await expectAccepted(page, 0, 2, RED, 'the accepted Undo');
-    await page.keyboard.press('z');
-    await settled(page);
-
-    await hold(page, true);
     await page.keyboard.press('ControlOrMeta+Shift+z');
-    await expect.poll(() => parked(page)).toEqual(['compose', 'compose']);
+    await expectAccepted(page, 1, 2, WHITE, 'the accepted Redo');
+    expect(await parked(page)).toEqual(['compose']);
+
+    // The background presentation lands late, on the history position it was composed for.
     await hold(page, false);
-    await release(page, 'compose', 'oldest');
-    // The late presentation was accepted while the Redo is still held, which is when bitmaps get retired.
-    await expect.poll(() => presentationStatus(page)).toBe('durable');
-    expect(await readState(page)).toMatchObject({ cursor: 1, pending: true, closedRasters: 0 });
-    await failNextDraw(page);
     await release(page, 'compose', 'all');
-    await expectAccepted(page, 0, 2, RED, 'the held Redo rolled back');
+    await pageIdle(page);
+    // It was accepted, which is when departed bitmaps are retired.
+    await expect.poll(() => presentationStatus(page)).toBe('durable');
+    await expectAccepted(page, 1, 2, WHITE, 'after the background presentation landed');
+
+    await page.keyboard.press('ControlOrMeta+z');
+    await expectAccepted(page, 0, 2, RED, 'Undo after the late landing');
+    await failNextDraw(page);
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expectAccepted(page, 0, 2, RED, 'the refused Redo rolled back');
     expect(await failedDraws(page)).toBe(2);
 
     // Editing at state 0 drops the redo state, so the hide takes its place.
     await expectLayersDrawable(page, 0, 2, RED);
+    await expect(commandNotice(page)).toHaveCount(0);
     expect(errors).toEqual([REFUSED_LOG, REFUSED_LOG]);
   });
 });
