@@ -321,6 +321,98 @@ describe('clipCoverageToSelection with a packed selection', () => {
     });
   });
 
+  // PEWORK-2116: the ordinary marquee, one rectangle on whole pixels, is read only where it can reach.
+  describe('with one rectangle on whole pixels', () => {
+    const rectangle = (x: number, y: number, featherRadius = 0, antiAlias = true): SelectionProcessorSnapshot => ({
+      points: [
+        [
+          { x, y },
+          { x: x + 128, y },
+          { x: x + 128, y: y + 128 },
+          { x, y: y + 128 },
+        ],
+      ],
+      featherRadius,
+      antiAlias,
+    });
+
+    /** Weights over the rectangle, its halo and beyond, on some rows, and in two corners of the raster. */
+    const strokeNear = (size: Size, x: number, y: number, reach: number) => {
+      const field = new Float32Array(size.width * size.height);
+      const clamp = (value: number, extent: number) => Math.min(extent - 1, Math.max(0, Math.floor(value)));
+      for (let row = clamp(y - reach, size.height); row <= clamp(y + 128 + reach, size.height); row += 17) {
+        for (let column = clamp(x - reach, size.width); column <= clamp(x + 128 + reach, size.width); column += 1) {
+          field[row * size.width + column] = 0.75;
+        }
+      }
+      field[0] = field[field.length - 1] = 1;
+      return field;
+    };
+
+    const photo = { width: 4000, height: 3000 };
+    const overTheLimit = { width: 4100, height: 4100 };
+
+    it.each([
+      ['inside, hard', photo, 1200, 900, 0, true],
+      ['inside, aliased', photo, 1200, 900, 0, false],
+      ['inside, feathered by 250', photo, 1200, 900, 250, true],
+      ['over the near edge', photo, -6, -4, 250, true],
+      ['over the far edge', photo, 3940, 2950, 7, false],
+      ['reaching no pixel', photo, 4600, 200, 7, true],
+      ['on a raster over the selection pixel limit', overTheLimit, 1200, 900, 250, true],
+    ])(
+      '%s: allocates by the reach and clips as the whole-raster mask does',
+      (label, size, x, y, feather, antiAlias) => {
+        const selection = rectangle(x, y, feather, antiAlias);
+        const field = strokeNear(size, x, y, feather + 20);
+        const expectedField = field.slice();
+        const expected = clipOverWholeRaster(expectedField, size, selection);
+        let actual: Float32Array | null = null;
+
+        const lengths = allocatedDuring(() => {
+          actual = clipCoverageToSelection(field, size, selection);
+        });
+
+        expect(actual === null, label).toBe(expected === null);
+        expect(firstDifferingByte(field, expectedField), label).toBe(-1);
+        expect(Math.max(0, ...lengths), label).toBeLessThanOrEqual((128 + 2 * feather + 2) ** 2);
+      }
+    );
+
+    const small = { width: 640, height: 480 };
+    const fractionalCorner = (): SelectionProcessorSnapshot => rectangle(100.5, 90, 2);
+    const slanted = (): SelectionProcessorSnapshot => {
+      const selection = rectangle(100, 90, 2);
+      selection.points[0]![2] = { x: 240, y: 230 };
+      return selection;
+    };
+    const without = (field: 'antiAlias' | 'featherRadius') => (): SelectionProcessorSnapshot => {
+      const selection = rectangle(100, 90, 2);
+      delete (selection as unknown as Record<string, unknown>)[field];
+      return selection;
+    };
+
+    it.each([
+      ['a corner between pixels', small, fractionalCorner],
+      ['an outline that is not a rectangle', small, slanted],
+      ['a snapshot without `antiAlias`', small, without('antiAlias')],
+      ['a snapshot without `featherRadius`', small, without('featherRadius')],
+      ['a negative feather', small, () => rectangle(100, 90, -3)],
+      ['a feather the distance transform reads as unbounded', small, () => rectangle(100, 90, 1_000_000)],
+      ['a size that is not a whole number of pixels', { width: 640.5, height: 480 }, () => rectangle(100, 90, 2)],
+    ])('%s keeps the whole-raster mask', (label, size, make) => {
+      const field = new Float32Array(Math.floor(size.width) * Math.floor(size.height));
+      field.fill(0.5);
+      const expectedField = field.slice();
+      clipOverWholeRaster(expectedField, size, make());
+
+      const lengths = allocatedDuring(() => clipCoverageToSelection(field, size, make()));
+
+      expect(firstDifferingByte(field, expectedField), label).toBe(-1);
+      expect(Math.max(...lengths), label).toBeGreaterThanOrEqual(Math.floor(size.width) * Math.floor(size.height));
+    });
+  });
+
   it('would see a whole-raster allocation if one were made', () => {
     const size = { width: 4000, height: 3000 };
     const field = new Float32Array(size.width * size.height);
