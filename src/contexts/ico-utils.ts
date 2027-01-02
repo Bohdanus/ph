@@ -210,9 +210,32 @@ function decodeBmpIcon(data: Uint8Array): ReturnType<typeof decodeBmp> {
   return decoded;
 }
 
-export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
+export async function loadIcoFile(file: Blob, checkWanted?: () => void): Promise<HTMLImageElement> {
+  const read = async (blob: Blob, start: number, end: number) => {
+    checkWanted?.();
+    try {
+      return await blob.slice(start, end).arrayBuffer();
+    } finally {
+      checkWanted?.();
+    }
+  };
+
+  const takeDecoded = async (pending: Promise<HTMLImageElement>) => {
+    const image = await pending.catch((error: unknown) => {
+      checkWanted?.();
+      throw error;
+    });
+    try {
+      checkWanted?.();
+    } catch (error) {
+      image.removeAttribute('src');
+      throw error;
+    }
+    return image;
+  };
+
   if (file.size < ICO_HEADER_SIZE + ICO_DIRECTORY_ENTRY_SIZE) throw new Error('Invalid ICO file');
-  const header = new DataView(await file.slice(0, ICO_HEADER_SIZE).arrayBuffer());
+  const header = new DataView(await read(file, 0, ICO_HEADER_SIZE));
   ensureRange(header, 0, ICO_HEADER_SIZE);
   if (header.getUint16(0, true) !== 0 || header.getUint16(2, true) !== 1 || header.getUint16(4, true) < 1) {
     throw new Error('Invalid ICO header');
@@ -222,7 +245,7 @@ export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
   const directorySize = imageCount * ICO_DIRECTORY_ENTRY_SIZE;
   const directoryEnd = ICO_HEADER_SIZE + directorySize;
   if (!Number.isSafeInteger(directoryEnd) || directoryEnd > file.size) throw new Error('Invalid ICO file');
-  const directory = new DataView(await file.slice(ICO_HEADER_SIZE, directoryEnd).arrayBuffer());
+  const directory = new DataView(await read(file, ICO_HEADER_SIZE, directoryEnd));
   ensureRange(directory, 0, directorySize);
   // Only entries whose payload is a nonempty range inside the file take part in the ranking. A file
   // cut short breaks the directory's promise for the entries at its tail and for nothing else, so
@@ -250,16 +273,16 @@ export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
   const imageSize = directory.getUint32(bestEntryOffset + 8, true);
   const imageOffset = directory.getUint32(bestEntryOffset + 12, true);
   const selected = file.slice(imageOffset, imageOffset + imageSize);
-  const prefix = new Uint8Array(await selected.slice(0, 24).arrayBuffer());
+  const prefix = new Uint8Array(await read(selected, 0, 24));
   if (!isPng(prefix)) {
     // Refuse malformed metadata before reading pixels or allocating a BMP/canvas buffer. A valid
     // ICO DIB is at most 256×256 and uses one of BMP's supported colour depths, so the checked
     // header + palette + XOR + AND range is bounded independently of the directory's file size.
-    const dibHeader = new Uint8Array(await selected.slice(0, 40).arrayBuffer());
+    const dibHeader = new Uint8Array(await read(selected, 0, 40));
     const layout = inspectDibLayout(dibHeader, imageSize);
-    const image = new Uint8Array(await selected.slice(0, layout.requiredEntrySize).arrayBuffer());
+    const image = new Uint8Array(await read(selected, 0, layout.requiredEntrySize));
     if (image.byteLength !== layout.requiredEntrySize) throw new Error('Invalid ICO file');
-    return imageDataToImage(decodeBmpIcon(image), 'Failed to decode ICO image');
+    return takeDecoded(imageDataToImage(decodeBmpIcon(image), 'Failed to decode ICO image'));
   }
 
   // Before the blob URL, so before the browser's decode. A 4096×4096 PNG entry is a ~2-6 MB file
@@ -272,12 +295,14 @@ export async function loadIcoFile(file: Blob): Promise<HTMLImageElement> {
   const png = selected.slice(0, selected.size, 'image/png');
   const url = URL.createObjectURL(png);
   try {
-    const decoded = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const imageElement = new Image();
-      imageElement.onload = () => resolve(imageElement);
-      imageElement.onerror = () => reject(new Error('Failed to decode ICO image'));
-      imageElement.src = url;
-    });
+    const decoded = await takeDecoded(
+      new Promise<HTMLImageElement>((resolve, reject) => {
+        const imageElement = new Image();
+        imageElement.onload = () => resolve(imageElement);
+        imageElement.onerror = () => reject(new Error('Failed to decode ICO image'));
+        imageElement.src = url;
+      })
+    );
     // The authority, and the only one that can see a PNG whose IHDR was unreadable. It cannot be
     // the only one: the check above is what stops the raster being allocated at all.
     assertWithinMaxEdge(decoded.naturalWidth, decoded.naturalHeight, 'open');

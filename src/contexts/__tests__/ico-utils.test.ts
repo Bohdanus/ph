@@ -235,7 +235,7 @@ function buildIco(
   return bytes;
 }
 
-function trackedBlob(bytes: Uint8Array<ArrayBuffer>) {
+function trackedBlob(bytes: Uint8Array<ArrayBuffer>, beforeRead?: (readNumber: number) => Promise<void> | void) {
   const reads: { start: number; end: number }[] = [];
 
   function instrument(blob: Blob, start: number, end: number): Blob {
@@ -254,6 +254,7 @@ function trackedBlob(bytes: Uint8Array<ArrayBuffer>) {
       configurable: true,
       value: async () => {
         reads.push({ start, end });
+        if (beforeRead) await beforeRead(reads.length);
         return nativeArrayBuffer();
       },
     });
@@ -1778,5 +1779,77 @@ describe('ICO decoding of DIB entries with a DWORD-aligned AND mask', () => {
     const [source] = vi.mocked(URL.createObjectURL).mock.calls[0] as [Blob];
     expect(source.type).toBe('image/png');
     expect(new Uint8Array(await source.arrayBuffer())).toEqual(png);
+  });
+});
+
+describe('ICO load lifetime', () => {
+  const smallDib = () => buildDib({ width: 1, height: 1, rows: [{ rgba: [21, 43, 65, 255] }] });
+
+  it.each([
+    { format: 'PNG', readNumber: 1, range: { start: 0, end: 6 } },
+    { format: 'PNG', readNumber: 2, range: { start: 6, end: 22 } },
+    { format: 'PNG', readNumber: 3, range: { start: 22, end: 46 } },
+    { format: 'DIB', readNumber: 4, range: { start: 22, end: 62 } },
+    { format: 'DIB', readNumber: 5, range: { start: 22, end: 70 } },
+  ])('stops $format work after read $readNumber settles stale', async ({ format, readNumber, range }) => {
+    let settleRead!: () => void;
+    const heldRead = new Promise<void>((resolve) => {
+      settleRead = resolve;
+    });
+    let enterRead!: () => void;
+    const readStarted = new Promise<void>((resolve) => {
+      enterRead = resolve;
+    });
+    const input = trackedBlob(icon(format === 'PNG' ? pngOf(1, 1) : smallDib(), 1, 1), (number) => {
+      if (number === readNumber) {
+        enterRead();
+        return heldRead;
+      }
+    });
+    const stale = new Error('superseded');
+    let wanted = true;
+    installImageHarness();
+    // Fail fast if an unchecked continuation reaches conversion.
+    vi.mocked(URL.createObjectURL).mockImplementation(() => {
+      throw new Error('unexpected native decode');
+    });
+    vi.mocked(HTMLCanvasElement.prototype.getContext).mockImplementation(() => {
+      throw new Error('unexpected raster work');
+    });
+    const pending = loadIcoFile(input.blob, () => {
+      if (!wanted) throw stale;
+    });
+    const rejected = expect(pending).rejects.toBe(stale);
+    await Promise.race([readStarted, pending]);
+    wanted = false;
+    settleRead();
+
+    await rejected;
+    expect(input.reads).toHaveLength(readNumber);
+    expect(input.reads.at(-1)).toEqual(range);
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(HTMLCanvasElement.prototype.getContext).not.toHaveBeenCalled();
+  });
+
+  it.each(['PNG', 'DIB'])('releases the late %s image only after completion', async (format) => {
+    installImageHarness();
+    const stale = new Error('superseded');
+    let wanted = true;
+    const pending = loadIcoFile(new Blob([icon(format === 'PNG' ? pngOf(1, 1) : smallDib(), 1, 1)]), () => {
+      if (!wanted) throw stale;
+    });
+    const rejected = expect(pending).rejects.toBe(stale);
+    await vi.waitFor(() => expect(imageStub).not.toBeNull());
+    const removeAttribute = vi.fn();
+    Object.assign(imageStub!, { removeAttribute });
+    wanted = false;
+    expect(removeAttribute).not.toHaveBeenCalled();
+    expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+    imageStub!.onload!.call(imageStub!, new Event('load'));
+
+    await rejected;
+    expect(removeAttribute).toHaveBeenCalledExactlyOnceWith('src');
+    expect(URL.revokeObjectURL).toHaveBeenCalledTimes(format === 'PNG' ? 1 : 0);
+    if (format === 'PNG') expect(URL.revokeObjectURL).toHaveBeenCalledWith('blob:mock-url');
   });
 });
