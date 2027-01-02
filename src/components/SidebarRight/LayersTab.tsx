@@ -32,6 +32,8 @@ import { useLayerPercentGesture } from './useLayerPercentGesture.ts';
 type UpdateLayer = ReturnType<typeof useLayers>['updateLayer'];
 /** A layer as a row showed it: the exact object, its document and that document's replacement revision. */
 type AcceptedRow = { documentId: string; documentRevision: number; layer: Layer };
+/** A name being typed: the row it was opened on and the label that holds the text. */
+type RenameDraft = AcceptedRow & { label: HTMLElement };
 
 const ARRANGE_LAYER_COMMANDS = [
   ['bring-to-front', 'Bring to Front'],
@@ -469,9 +471,31 @@ export default function LayersTab() {
   const dragImageRef = useRef<HTMLDivElement>(null);
   const dragImageNameRef = useRef<HTMLSpanElement>(null);
 
+  /** Who may still submit a typed name. A ref, so that a callback arriving before the next render sees it end. */
+  const renameDraftRef = useRef<RenameDraft | null>(null);
+  /** Ends the draft `label` holds. A callback from another label, or from an ended draft, ends nothing. */
+  const takeRenameDraft = (label: HTMLElement) => {
+    const draft = renameDraftRef.current;
+    if (draft?.label !== label) return null;
+    renameDraftRef.current = null;
+    setEditingLayerId(null);
+    return draft;
+  };
+  // A layer replaced or removed under a draft ends it for good, so that neither a late blur nor the layer coming back
+  // can bring the typed name back. React leaves the typed text where the name did not change, so it is written back.
+  useLayoutEffect(() => {
+    const draft = renameDraftRef.current;
+    if (!draft) return;
+    const { layer, label } = draft;
+    if (draft.documentId === documentId && draft.documentRevision === documentRevision && layers[layer.id] === layer) {
+      return;
+    }
+    renameDraftRef.current = null;
+    label.textContent = layers[layer.id]?.name ?? layer.name;
+    setEditingLayerId(null);
+  }, [documentId, documentRevision, layers]);
+
   // The photo stays on screen while a name is being typed: leaving would drop the draft.
-  // A removed layer takes its unfinished name edit with it, so an undo cannot bring back an edit with nothing focused.
-  if (editingLayerId !== null && layers[editingLayerId] === undefined) setEditingLayerId(null);
   const isRenaming = editingLayerId !== null && layers[editingLayerId] !== undefined;
   useLayoutEffect(() => (isRenaming ? beginLayerWork(documentId) : undefined), [documentId, isRenaming]);
 
@@ -631,19 +655,34 @@ export default function LayersTab() {
     if (request && canRemoveRow(request)) removeLayer(request.layer.id);
   }
 
-  function handleNameChange(layerId: LayerId, newName: string, labelNode: HTMLElement) {
-    const trimmed = newName.trim();
-    if (trimmed && trimmed !== layers[layerId]?.name) {
-      updateLayer(layerId, { name: trimmed }, RENAME_LAYER_ACTION);
+  function startRename(layer: Layer, label: HTMLElement) {
+    const row = { documentId, documentRevision, layer };
+    // A row older than the accepted layer opens no edit: its name is not the one a submit would replace.
+    if (!isAcceptedRow(row)) return;
+    renameDraftRef.current = { ...row, label };
+    focusNameOnEditRef.current = true;
+    setEditingLayerId(layer.id);
+  }
+
+  /**
+   * Writes the accepted name back into a label. A rename that was not made, blank or refused by this panel, the writer or
+   * the Store, leaves the stored name untouched, so React re-renders with the very same text child and writes nothing: the
+   * text the browser left behind would survive and the row would show a name the document does not have. Read live,
+   * because an accepted rename has not rendered yet. This must happen before edit mode ends.
+   */
+  function showAcceptedName(layer: Layer, label: HTMLElement) {
+    const stored = liveRowLayer(layer.id)?.name ?? layer.name;
+    if (label.textContent !== stored) label.textContent = stored;
+  }
+
+  function handleNameBlur(layer: Layer, label: HTMLElement) {
+    // The draft ends before the write, so nothing the write sets off can submit it twice.
+    const draft = takeRenameDraft(label);
+    const trimmed = (label.textContent || '').trim();
+    if (draft && trimmed && trimmed !== draft.layer.name && isAcceptedRow(draft)) {
+      updateLayer(draft.layer.id, { name: trimmed }, RENAME_LAYER_ACTION);
     }
-    // A rename that was not made, blank or refused by the writer or the Store, leaves the stored name untouched, so React
-    // re-renders with the very same text child and writes nothing: the text the browser left behind would survive and the
-    // row would show a name the document does not have. Writing the stored name back, the way the Escape branch does, has
-    // to happen before edit mode ends. Read live, because an accepted rename has not rendered yet.
-    const stored = getCurrentState().layers[layerId]?.name ?? '';
-    if (labelNode.textContent !== stored) labelNode.textContent = stored;
-    // Ending edit mode re-renders with the same text child, so the write-back must land first.
-    setEditingLayerId(null);
+    showAcceptedName(layer, label);
   }
 
   function clearPointerDrag(event?: React.PointerEvent<HTMLDivElement>) {
@@ -951,14 +990,9 @@ export default function LayersTab() {
                       }}
                       onDoubleClick={(e: React.MouseEvent<HTMLSpanElement>) => {
                         e.stopPropagation();
-                        if (!isEditable) {
-                          focusNameOnEditRef.current = true;
-                          setEditingLayerId(layer.id);
-                        }
+                        if (!isEditable) startRename(layer, e.currentTarget);
                       }}
-                      onBlur={(e) => {
-                        handleNameChange(layer.id, e.currentTarget.textContent || '', e.currentTarget);
-                      }}
+                      onBlur={(e) => handleNameBlur(layer, e.currentTarget)}
                       onKeyDown={(e) => {
                         if (!isEditable && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
@@ -973,8 +1007,9 @@ export default function LayersTab() {
                             e.preventDefault();
                             e.stopPropagation();
                           }
-                          e.currentTarget.textContent = layer.name;
-                          setEditingLayerId(null);
+                          // Ended first: the blur below must find nothing to submit.
+                          takeRenameDraft(e.currentTarget);
+                          showAcceptedName(layer, e.currentTarget);
                           e.currentTarget.blur();
                         }
                       }}
