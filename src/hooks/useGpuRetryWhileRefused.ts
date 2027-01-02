@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GpuRunnerState } from '../filters/gpu-runner-lifecycle.ts';
 import { getGpuState, getWebGL2FilterRunner, gpuRetryDueInMs } from '../filters/webgl2-filter-runner.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
 import { useGpuState } from './useGpuState.ts';
 
 /**
@@ -26,6 +27,16 @@ export const GPU_RETRY_MARGIN_MS = 50;
  *   allowed, and an allowed attempt always changes the snapshot.
  * - No timer while not `active`, nor in `unknown`, `available`, `restoring` (the restore event and the
  *   caller's preview drive that) or `blocked`. The timer is cleared on every change and on unmount.
+ *
+ * PEWORK-2312: the probe starts a context and a vertex array, which is native work no timer may start
+ * on its own authority. When the timer is due it takes the page for heavy work (`holdHeavy`: no file
+ * opening, no reservation, no command, no other heavy producer, no memory still owed) and holds it for
+ * the probe alone. A page that is held refuses the probe before it starts anything: nothing is
+ * created, the lifecycle counts no failure and moves no backoff, and the hook stops asking. It waits
+ * for the page's own notice that a custody ended (`watchIdle`), never for the clock, so a long hold is
+ * not polled; that notice brings the hook back to the same check, which asks the page again. Memory
+ * that stays owed has no notice of its own: the page settles it on the next ask, and whoever next
+ * takes the page and lets it go ends the wait.
  */
 export function useGpuRetryWhileRefused(active: boolean): void {
   const { state, lastAttemptAt, failedCreations } = useGpuState();
@@ -36,14 +47,30 @@ export function useGpuRetryWhileRefused(active: boolean): void {
     const due = gpuRetryDueInMs();
     if (due === null) return undefined;
     let live = true;
+    let stopWaiting: (() => void) | null = null;
     const timer = setTimeout(() => {
+      const page = pageView().holdHeavy('GPU retry');
+      if (!page) {
+        // Not ours to start: wait for whatever holds the page to let go, then ask again from the top.
+        // Ended by the cleanup that the re-check below causes, or by the one that closes the dialog.
+        stopWaiting = pageView().watchIdle({}, () => {
+          if (live) setRecheck((count) => count + 1);
+        });
+        return;
+      }
       const before = getGpuState();
-      getWebGL2FilterRunner();
+      try {
+        getWebGL2FilterRunner();
+      } finally {
+        page();
+      }
       if (live && getGpuState() === before) setRecheck((count) => count + 1);
     }, due + GPU_RETRY_MARGIN_MS);
     return () => {
       live = false;
       clearTimeout(timer);
+      stopWaiting?.();
+      stopWaiting = null;
     };
   }, [active, state, lastAttemptAt, failedCreations, recheck]);
 }
