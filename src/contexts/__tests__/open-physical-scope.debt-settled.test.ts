@@ -6,6 +6,8 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 
+import type { ImageUploadResponse } from '../useFile.tsx';
+import { createOpenDecodeLane } from '../open-decode-lane.ts';
 import {
   createOpenPhysicalScope,
   resetOpenPhysicalScopeForTests,
@@ -159,6 +161,49 @@ describe('the notice that what was owed is settled', () => {
 
     await settleMicrotasks();
     expect(told).toEqual([]);
+  });
+
+  it('tells the watchers once when the page is left with nothing owed twice in one turn', async () => {
+    const { scope, told } = page();
+    const first = owed(scope);
+    first.settle();
+    expect(scope.retryUnsettledMemory()).toBe(false);
+    const second = owed(scope);
+    second.settle();
+    expect(scope.retryUnsettledMemory()).toBe(false);
+
+    await settleMicrotasks();
+    expect(told).toEqual(['idle']);
+  });
+
+  it('does not tell a watcher that came after a reset about a settlement from before it', async () => {
+    const { scope, told } = page();
+    const debt = owed(scope);
+    debt.settle();
+    expect(scope.retryUnsettledMemory()).toBe(false);
+    resetOpenPhysicalScopeForTests(scope);
+    // The notice queued before the reset is still to run: a watcher installed now is not the one it was meant for.
+    const later: string[] = [];
+    scope.watchIdle({}, () => later.push('idle'));
+
+    await settleMicrotasks();
+    expect({ told, later }).toEqual({ told: [], later: [] });
+  });
+
+  it('tells a watcher after a reset once, by the settlement that came after it, not also by the old notice', async () => {
+    const { scope } = page();
+    const before = owed(scope);
+    before.settle();
+    expect(scope.retryUnsettledMemory()).toBe(false);
+    resetOpenPhysicalScopeForTests(scope);
+    const later: string[] = [];
+    scope.watchIdle({}, () => later.push('idle'));
+    const next = owed(scope);
+    next.settle();
+    expect(scope.retryUnsettledMemory()).toBe(false);
+
+    await settleMicrotasks();
+    expect(later).toEqual(['idle']);
   });
 
   it('lets a watcher take the page from its notice, and is told again only by what its own release ends', async () => {
@@ -383,5 +428,43 @@ describe('the notice that what was owed is settled', () => {
     expect(release).not.toBeNull();
     expect(scope.holdHeavy('second')).toBeNull();
     release!();
+  });
+
+  // The page's own Open lane, not a raw release of a token: the lane tells the page when its custody really ends, which is what wakes a
+  // producer that was refused while an Open decoded and while memory was owed, after the debt's own notice had nothing to tell.
+  it('is woken once by the real Open lane ending, when the debt settled while it decoded', async () => {
+    const { scope, told } = page();
+    let settle!: (response: ImageUploadResponse) => void;
+    const decode = vi.fn(
+      () =>
+        new Promise<ImageUploadResponse>((resolve) => {
+          settle = resolve;
+        })
+    );
+    const lane = createOpenDecodeLane(
+      decode,
+      { dropped: vi.fn(), busy: vi.fn(), started: vi.fn(), idle: vi.fn(), unconfirmed: vi.fn() },
+      scope
+    );
+    lane.mount();
+    const pending = lane.enter(new File(['pending'], 'external.png'), () => true);
+    try {
+      expect(scope.decoding()).toBe('external.png');
+      // The debt comes while the decode holds the page (an Open is refused for want of memory it is already owed).
+      const debt = owed(scope);
+      debt.settle();
+      expect(scope.retryUnsettledMemory()).toBe(false);
+      await settleMicrotasks();
+      expect(told, 'the decode still holds the page: the settlement has nobody to wake').toEqual([]);
+
+      settle({ image: { removeAttribute: vi.fn() } } as unknown as ImageUploadResponse);
+      const claim = await pending;
+      claim?.release('refused');
+      await settleMicrotasks();
+      expect(scope.decoding()).toBeNull();
+      expect(told, "the lane's own end wakes it, once").toEqual(['idle']);
+    } finally {
+      lane.unmount();
+    }
   });
 });

@@ -161,8 +161,11 @@ export class OpenPhysicalScope {
   #checkingMemory = false;
   /** A receipt's attempt has failed since the page last heard that what was owed is settled: only then is its settlement news. */
   #debtWasOwed = false;
-  /** A notice that the last debt is settled is already queued for the end of this turn. */
-  #drainNoticeQueued = false;
+  /**
+   * The notice that the last debt is settled, while one is queued for the end of this turn; null when none is. It is this notice's own
+   * identity that the microtask carries, so a reset between the settlement and the turn's end leaves it with nothing to tell.
+   */
+  #drainNotice: object | null = null;
   /**
    * The release phases that are open right now: a release callback is executing, whoever runs it (the scope's own retirement
    * attempts, a Store releasing an accepted transition, a disposal list). One page, one set: a phase opened by one provider is seen
@@ -203,7 +206,7 @@ export class OpenPhysicalScope {
       scope.#heavy.clear();
       scope.#phases.clear();
       scope.#releaseEndWatchers.clear();
-      scope.#drainNoticeQueued = false;
+      scope.#drainNotice = null;
     };
     delegateAsDecoder = (scope, fn) => {
       const [token] = scope.#decoding.keys();
@@ -843,21 +846,24 @@ export class OpenPhysicalScope {
    */
   #announceDebtSettled(): void {
     this.#debtWasOwed = false;
-    if (this.#drainNoticeQueued) return;
-    this.#drainNoticeQueued = true;
-    queueMicrotask(() => this.#tellDebtSettled());
+    // A settlement in the same turn as one already queued supersedes it: only the newest notice tells, so the watchers hear once.
+    const notice = {};
+    this.#drainNotice = notice;
+    queueMicrotask(() => this.#tellDebtSettled(notice));
   }
 
-  #tellDebtSettled(): void {
+  #tellDebtSettled(notice: object): void {
+    // A reset since the settlement took this notice away, and a watcher that came after it is not the one it was for.
+    if (this.#drainNotice !== notice) return;
     if (this.releaseExecuting()) {
       // A release callback runs: ask again when the page says it is over.
       const stop = this.watchReleaseEnd(() => {
         stop();
-        this.#tellDebtSettled();
+        this.#tellDebtSettled(notice);
       });
       return;
     }
-    this.#drainNoticeQueued = false;
+    this.#drainNotice = null;
     if (this.#pageHeldByAnyone()) return;
     this.notifyIdle({});
   }
