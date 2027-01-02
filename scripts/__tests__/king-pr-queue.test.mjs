@@ -135,6 +135,43 @@ describe('PR review queue lanes', () => {
       {},
       'needs-review:delta-review',
     ],
+    [
+      'finding about another scope',
+      { handoff: handoff(), finding: { headSha: head, scope: 's2', receipt: 'r' } },
+      {},
+      'needs-review:review',
+    ],
+    [
+      'finding tied to another base',
+      { handoff: handoff(), finding: { headSha: head, baseSha: sha(2), receipt: 'r' } },
+      {},
+      'needs-review:review',
+    ],
+    [
+      'attributable red of an old base is stale',
+      { handoff: handoff(), ci: green({ state: 'attributable-red', baseSha: sha(2) }) },
+      {},
+      'needs-review:review',
+    ],
+    [
+      'old red after review only needs a new run',
+      { ...ready, ci: green({ state: 'attributable-red', baseSha: sha(2) }) },
+      {},
+      'ci-waiting:ci-receipt-for-another-base',
+    ],
+    [
+      'an author asking for changes is not an independent review',
+      { handoff: handoff(), review: pass({ verdict: 'changes', reviewer: 'author-1' }) },
+      {},
+      'needs-review:delta-review',
+    ],
+    [
+      'changes asked against another base',
+      { handoff: handoff(), review: pass({ verdict: 'changes', baseSha: sha(2) }) },
+      {},
+      'needs-review:review',
+    ],
+    ['scope that is not a scope id', { handoff: handoff({ scope: 'a\nb' }) }, {}, 'unknown:handoff-incomplete'],
     ['review of another scope', { handoff: handoff({ scope: 's1' }), review: pass() }, {}, 'needs-review:review'],
     [
       'review against another base',
@@ -205,6 +242,24 @@ describe('PR review queue lanes', () => {
     assert.equal(lane({ ...ready, delivery }), 'superseded-delivered:delivered');
     assert.equal(lane({ ...ready, delivery: { ...delivery, ciReceipt: '' } }), 'unknown:delivery-proof-incomplete');
     assert.equal(lane({ ...ready, delivery: { ...delivery, headSha: sha(2) } }), 'publish-ready:reviewed-and-green');
+  });
+
+  it('is publish-ready only on the current base of two equal mains', () => {
+    const behind = { originTip: sha(9), mirrorTip: sha(9) };
+    assert.equal(lane(ready, {}, behind), 'ci-waiting:base-behind-main');
+    assert.equal(lane(ready, {}, { originTip: null, mirrorTip: null }), 'unknown:main-tip-unavailable');
+    assert.equal(lane(ready, {}, { mirrorTip: undefined }), 'unknown:main-tip-unavailable');
+    assert.equal(lane(ready, {}, { mirrorTip: sha(9) }), 'unknown:main-tips-differ');
+    for (const tips of [{ originTip: null }, { mirrorTip: sha(9) }]) {
+      const rows = project(input({ evidence: [{ number: 1, ...ready }], ...tips })).rows;
+      const advice = chooseNextWork({ reviews: rows, implementations: [], inventoryComplete: true });
+      assert.equal(advice.next, 'idle');
+    }
+  });
+
+  it('refuses a card list that repeats a card', () => {
+    const twice = [marker('Review', 'x'), marker('Review', 'x')];
+    assert.throws(() => project(input({ cards: twice, cardTotal: 2 })));
   });
 
   it('keeps one row per PR, and never counts an incomplete acquisition', () => {
@@ -319,11 +374,26 @@ describe('demand rule pressure and unknown queues', () => {
     const reviews = [review('P1', 5), review('P2', 500)];
     assert.equal(next({ reviews }), 'review');
     const turn = { reviews, lastLane: 'implementation', consecutive: 2, inventoryComplete: false };
-    assert.equal(next(turn), 'review');
+    assert.equal(next(turn), 'implementation');
     const both = [work('P1', 5), work('P2', 500)];
     const back = { reviews: [review('P1', 90)], implementations: both, lastLane: 'review', consecutive: 2 };
-    assert.equal(next(back), 'implementation');
+    assert.equal(next(back), 'review');
     assert.equal(next({ reviews: [review('P1', 30)] }), 'implementation');
+  });
+
+  it('gives a turn only for a wait in the chosen tier, and presses on any actionable wait', () => {
+    const turn = (lastLane, reviews, implementations) =>
+      chooseNextWork({ reviews, implementations, lastLane, consecutive: 2, inventoryComplete: false }).reason;
+    const aged = [review('P1', 40)];
+    const fresh = [work('P1', 5), work('P2', 500)];
+    assert.equal(turn('review', aged, fresh), 'normal-next-implementation');
+    assert.equal(turn('review', aged, [work('P1', 40)]), 'aged-implementation-turn');
+    assert.equal(
+      turn('implementation', [review('P1', 5), review('P2', 500)], [work('P1')]),
+      'normal-next-implementation'
+    );
+    assert.equal(turn('implementation', aged, [work('P1')]), 'aged-review-turn');
+    assert.equal(next({ reviews: [review('P1', 5), review('P2', 500)] }), 'review');
   });
 
   it('applies pressure when priority is unknown, keeps P0 first, and keeps known tiers in order', () => {
@@ -382,11 +452,42 @@ describe('demand rule pressure and unknown queues', () => {
     assert.deepEqual(pick([numbered(3, 'P3', 1), numbered(8, null, 900)], 'P2'), {
       next: 'review',
       reason: 'oldest-review-aged',
-      number: 8,
+      item: { number: 8, lane: 'needs-review', priority: null },
     });
-    assert.equal(pick([numbered(3, 'P1', 5), numbered(8, 'P2', 500)], 'P1').number, 3);
-    assert.equal(pick([numbered(3, 'P3', 1), numbered(8, 'P1', 1)], 'P2').number, 8);
-    assert.equal(pick([numbered(3, 'P3', 1)], 'P1').number, undefined);
+    assert.equal(pick([numbered(3, 'P1', 5), numbered(8, 'P2', 500)], 'P1').item.number, 3);
+    assert.equal(pick([numbered(3, 'P3', 1), numbered(8, 'P1', 1)], 'P2').item.number, 8);
+    assert.equal(pick([numbered(3, 'P3', 1)], 'P1').item.number, undefined);
+  });
+
+  it('names the exact implementation, and an unstaffed root ahead of an older P0', () => {
+    const older = { ...work('P0', 50), code: 'PEWORK-7' };
+    const root = { ...work('P0', 5), code: 'PEWORK-8', attempt: 2, root: true };
+    const value = { reviews: [review('P0', 90)], implementations: [older, root], inventoryComplete: true };
+    assert.deepEqual(chooseNextWork({ ...value, rootUnstaffed: true }), {
+      next: 'implementation',
+      reason: 'root-unstaffed',
+      item: { code: 'PEWORK-8', attempt: 2, priority: 'P0' },
+    });
+    const staffed = chooseNextWork({ ...value, reviews: [] });
+    assert.equal(staffed.item.code, 'PEWORK-7');
+  });
+
+  it('picks the same item whatever order the input came in', () => {
+    const numbered = (number) => ({ ...review('P1', 60), number });
+    const coded = (number) => ({ ...work('P1', 60), code: 'PEWORK-' + number });
+    for (const reviews of [
+      [numbered(5), numbered(7)],
+      [numbered(7), numbered(5)],
+    ]) {
+      assert.equal(chooseNextWork({ reviews, implementations: [] }).item.number, 5);
+    }
+    for (const implementations of [
+      [coded(9), coded(10)],
+      [coded(10), coded(9)],
+    ]) {
+      const advice = chooseNextWork({ reviews: [], implementations, inventoryComplete: true });
+      assert.equal(advice.item.code, 'PEWORK-9');
+    }
   });
 
   it('is not idle while an implementation has unknown eligibility', () => {
@@ -415,15 +516,11 @@ describe('--queue', () => {
     });
     const table = invoke(['--queue', '-'], JSON.stringify(value));
     assert.equal(table.status, 0);
-    assert.match(table.stdout, /^next: review PR 1 \(no-eligible-implementation\)$/m);
-    assert.match(table.stdout, /^needs-review \| 1 \| bbbbbbbbbbbb \| P0 \| 60 \| passed \| review$/m);
+    assert.match(table.stdout, /^next: review \(no-eligible-implementation\)$/m);
+    const take = `take: PR 1 | needs-review | review | P0 | 60m | head ${head} | base ${tip} | scope -`;
+    assert.ok(table.stdout.split('\n').includes(take), table.stdout);
     const json = invoke(['--queue', '-', '--json'], JSON.stringify(value));
     assert.equal(JSON.parse(json.stdout).rows[0].lane, 'needs-review');
-    const waiting = input({ pullRequests: [pull(1), pull(2, { isDraft: true }), pull(3)] });
-    assert.match(
-      invoke(['--queue', '-'], JSON.stringify(waiting)).stdout,
-      /^blocked-draft \| no-handoff-record \| 2: 1 3\nblocked-draft \| draft-without-handoff \| 1: 2$/m
-    );
     const stale = input({ acquiredAt: '2027-01-02T11:29:00Z', demand: { implementations: [] } });
     assert.match(invoke(['--queue', '-'], JSON.stringify(stale)).stdout, /^next: unknown \(review-queue-unknown\)$/m);
     const partial = invoke(['--queue', '-'], JSON.stringify(input({ cards: undefined })));
@@ -433,5 +530,43 @@ describe('--queue', () => {
     assert.equal(bad.status, 2);
     assert.equal(bad.stdout, '');
     assert.equal(invoke(['--queue', '-', '--other'], '{}').status, 2);
+  });
+
+  it('keeps the worker text bounded on a large queue, with the whole of it in --json', () => {
+    const count = 160;
+    const pulls = Array.from({ length: count }, (_, i) => pull(i + 1, i >= 100 ? { isDraft: true } : {}));
+    // 1-6 are known P3 reviews, 7 is an aged review of unknown priority, 8-57 wait for CI, 58-60 are unknown.
+    const evidence = Array.from({ length: 60 }, (_, i) => {
+      const n = i + 1;
+      const own = { headSha: sha(n) };
+      const handed = handoff({ ...own, at: n === 7 ? '2027-01-02T00:00:00Z' : '2027-01-02T11:59:00Z' });
+      if (n <= 6) return { number: n, priority: 'P3', handoff: handed };
+      if (n === 7) return { number: n, handoff: handed };
+      if (n <= 57) return { number: n, handoff: handed, review: pass(own), ci: green({ ...own, state: 'pending' }) };
+      return { number: n, handoff: { ...handed, writer: 'unknown' } };
+    });
+    const implementations = [{ code: 'PEWORK-5', priority: 'P2', ageMinutes: 5, eligible: true }];
+    const value = input({ pullRequests: pulls, pullRequestLimit: 500, evidence, demand: { implementations } });
+    const text = invoke(['--queue', '-'], JSON.stringify(value)).stdout;
+    const json = JSON.parse(invoke(['--queue', '-', '--json'], JSON.stringify(value)).stdout);
+    assert.equal(json.rows.length, count);
+    assert.equal(json.next.item.number, 7);
+    assert.equal(json.next.item.headSha, sha(7));
+    assert.equal(json.next.item.baseSha, tip);
+    assert.equal(json.next.item.scope, null);
+    const lines = text.trimEnd().split('\n');
+    assert.ok(lines.length <= 12 && text.length < 1800, String(text.length));
+    assert.match(text, new RegExp(`^take: PR 7 \\| needs-review \\| review \\| \\? \\| 720m \\| head ${sha(7)} `, 'm'));
+    assert.equal(lines.filter((line) => line.startsWith('also: ')).length, 4);
+    assert.match(text, /^2 more actionable; --json lists every row$/m);
+    assert.match(text, /^rows seen: 160: .*ci-waiting\/ci-pending=50.*unknown\/writer-custody-unknown=3/m);
+    assert.doesNotMatch(text, /PR (8|58|101)\b/);
+  });
+
+  it('says there is nothing to take rather than naming a row', () => {
+    const value = input({ demand: { implementations: [] } });
+    const text = invoke(['--queue', '-'], JSON.stringify(value)).stdout;
+    assert.match(text, /^next: idle \(nothing-eligible\)$/m);
+    assert.doesNotMatch(text, /^(take|also|actionable): /m);
   });
 });

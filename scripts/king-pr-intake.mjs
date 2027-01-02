@@ -41,9 +41,9 @@ gh pr list -R Bohdanus/ph --state open --limit N --json
 ${PULL_REQUEST_FIELDS}
 cards and cardTotal from the query; see lib/king-pr-handoff.mjs. A truncated,
 incomplete or older than 30 minutes input plans nothing and exits 3.
-Queue (PEWORK-2250) lists one row per open PR: needs-repair, needs-review,
+Queue (PEWORK-2250) puts each open PR in one lane: needs-repair, needs-review,
 ci-waiting, publish-ready, unknown, blocked-draft or superseded-delivered.
-Read-only. INPUT is the --handoff input with pullRequests fields
+The text is a bounded summary; --json has one row per PR. Read-only. INPUT is the --handoff input with pullRequests fields
 ${QUEUE_PULL_REQUEST_FIELDS}
 and per-PR handoff, review, finding, ci, blocked and priority facts in
 evidence; see lib/king-pr-queue.mjs. Optional demand: {implementations,
