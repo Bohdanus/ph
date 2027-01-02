@@ -264,12 +264,16 @@ const loadPixels = (
     const bytes = layer.subarray(input, input + count * 4);
     state.source.set(bytes, output);
     state.encoded.set(bytes, output);
-    decodeSrgb8ToLinearPremul(bytes, state.raster.subarray(output, output + count * 4), count);
-    decodeSrgb8ToLinearPremul(
-      picked ? picked.subarray(input, input + count * 4) : bytes,
-      state.pickup.subarray(output, output + count * 4),
-      count
-    );
+    const raster = state.raster.subarray(output, output + count * 4);
+    decodeSrgb8ToLinearPremul(bytes, raster, count);
+    // On the current layer the pickup starts equal to the raster: copy it now, before any dab writes either.
+    if (picked)
+      decodeSrgb8ToLinearPremul(
+        picked.subarray(input, input + count * 4),
+        state.pickup.subarray(output, output + count * 4),
+        count
+      );
+    else state.pickup.set(raster, output);
   };
   const right = rect.x + rect.width;
   for (let y = rect.y; y < rect.y + rect.height; y++) {

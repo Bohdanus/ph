@@ -13,6 +13,18 @@ import {
 import type { SmudgeMode, SmudgeToolArgs } from '../smudge.ts';
 import { smudgeTool } from '../smudgeV2.ts';
 
+const decoded = vi.hoisted(() => ({ pixels: 0 }));
+vi.mock('../../util/smudge-linear-color.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/smudge-linear-color.ts')>();
+  return {
+    ...actual,
+    decodeSrgb8ToLinearPremul: (bytes: Uint8ClampedArray, out: Float32Array, pixelCount: number) => {
+      decoded.pixels += pixelCount;
+      actual.decodeSrgb8ToLinearPremul(bytes, out, pixelCount);
+    },
+  };
+});
+
 /**
  * PEWORK-1403: a live Smudge preview resumes from kept engine state. The one claim that matters is that
  * no preview differs from a full render of the same points, so every case here renders both and compares
@@ -350,6 +362,40 @@ describe('Smudge preview session', () => {
     }));
     feed(scene, spiral, { size: 9 }, session);
     expect(session.stats().rebuilt).toBe(1);
+  });
+
+  // PEWORK-2325: on the current layer the pickup starts as a copy of the raster, so it is not decoded a second time.
+  it('decodes a loaded pixel once on the current layer, and twice only when it picks up from a composite', () => {
+    const layer = noise(sized, 2325);
+    const bounds = { x: 0, y: 0, ...sized };
+    const points = zigzag(14);
+    const count = (sampleAllLayers: boolean) => {
+      const own = createSmudgePreviewSession();
+      const sample = { bitmap: noise(sized, 5) as unknown as ImageBitmap, x: 0, y: 0 };
+      const scene: Scene = { layer, ...(sampleAllLayers ? { sample } : {}) };
+      const extra = { sampleAllLayers, layerBounds: bounds, documentBounds: bounds };
+      let pixels = 0;
+      let loads = 0;
+      for (let length = 1; length <= points.length; length++) {
+        const before = own.stats().resumed + own.stats().rebuilt;
+        decoded.pixels = 0;
+        render(scene, stroke(points.slice(0, length), extra), own);
+        // Only the renders the session took: one it refuses is decoded by the full render.
+        if (own.stats().resumed + own.stats().rebuilt === before) continue;
+        pixels += decoded.pixels;
+        if (decoded.pixels > 0) loads += 1;
+      }
+      expect(own.stats().rebuilt).toBe(1);
+      own.release();
+      return { pixels, loads };
+    };
+
+    const current = count(false);
+    const composite = count(true);
+    // The first load and at least one extension, none of it reading a pixel twice.
+    expect(current.loads).toBeGreaterThan(1);
+    expect(current.pixels).toBeLessThanOrEqual(sized.width * sized.height);
+    expect(composite.pixels).toBe(2 * current.pixels);
   });
 
   it('starts again past the dab cap, where appending a point moves the early dabs', () => {
