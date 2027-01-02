@@ -5,6 +5,7 @@
  * twice; a freed copy is read; or the development double mount frees the copies it is about to show.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
 import { markPaintedDocument } from '../../../contexts/painted-document.ts';
 import { releaseCanvas } from '../../../util/release-canvas.ts';
 import { ThumbnailCache, type ThumbnailSource } from '../photoThumbnail.ts';
@@ -73,6 +74,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cache.dispose();
+  resetOpenPhysicalScopeForTests();
   vi.useRealTimers();
 });
 
@@ -179,5 +181,184 @@ describe('the life of a thumbnail copy', () => {
     await finish(0);
     expect(sizeOf(read)).toEqual([0, 0]);
     expect([read, idle].map(freed)).toEqual([1, 1]);
+  });
+});
+
+/** Each takes the page the way the editor does, and returns how it lets go. */
+const occupancies: [string, () => () => void][] = [
+  [
+    'a pending History operation',
+    () => {
+      const taken = openPhysicalScope().holdOperation('History');
+      if (!('held' in taken)) throw new Error(taken.refused);
+      return taken.held.release;
+    },
+  ],
+  [
+    'an Open decode',
+    () => {
+      const scope = openPhysicalScope();
+      const token = Symbol('open');
+      expect(scope.hold(token) && scope.startDecoding(token, 'photo.png')).toBe(true);
+      // The lane tells the page once its custody ends.
+      return () => {
+        scope.release(token);
+        scope.notifyIdle({});
+      };
+    },
+  ],
+  ['an executing release', () => pageView().beginRelease()],
+];
+
+describe('optional admission of thumbnail work (PEWORK-2228)', () => {
+  let refreshes: number;
+
+  /** The hook's part: what it does when a refused copy may be taken after all. */
+  beforeEach(() => {
+    refreshes = 0;
+    derivatives = new Derivatives(() => {
+      refreshes += 1;
+      derivatives.update([a, b], a, canvas, 'doc-a');
+      sync();
+    });
+  });
+
+  /** A published picture of `a`, and a newer paint of it whose encode timer has not fired yet. */
+  async function dueEncode(): Promise<HTMLCanvasElement> {
+    paint(a);
+    await finish(0);
+    return paint(a);
+  }
+
+  async function staysIdleAndResumesOnce(lift: () => void, held: HTMLCanvasElement): Promise<void> {
+    markPaintedDocument(canvas, 'doc-a');
+    derivatives.update([a, b], a, canvas, 'doc-a');
+    await vi.advanceTimersByTimeAsync(10);
+    expect(copyOf(a)).toBe(held);
+    expect(encodes).toHaveLength(1);
+    expect(cache.getSnapshot().get(thumbnailKey(a))).toBe('blob:1');
+    expect(revoked).toEqual([]);
+
+    lift();
+    await vi.advanceTimersByTimeAsync(10);
+
+    expect(refreshes).toBe(1);
+    expect(copyOf(a)).not.toBe(held);
+    // Only the newest paint is encoded: the copy that was due has been replaced.
+    expect(encodes).toHaveLength(2);
+    expect(encodes[1]!.source).toBe(copyOf(a));
+    await finish(1);
+    expect(cache.getSnapshot().get(thumbnailKey(a))).toBe('blob:2');
+    expect(revoked).toEqual(['blob:1']);
+    expect(refreshes).toBe(1);
+  }
+
+  it.each(occupancies)('starts no copy or encode during %s, and resumes once', async (_name, take) => {
+    const held = await dueEncode();
+    await staysIdleAndResumesOnce(take(), held);
+  });
+
+  it('starts nothing while memory is owed, and does not retry the debt itself', async () => {
+    const held = await dueEncode();
+    let settles = false;
+    const attempt = vi.fn(() => settles);
+    pageView().retire({}, attempt);
+
+    await staysIdleAndResumesOnce(() => {
+      expect(attempt).toHaveBeenCalledTimes(1);
+      settles = true;
+      pageView().retryUnsettledMemory();
+    }, held);
+  });
+
+  it('starts a due encode when its timer fires on a free page, and none on a held one', async () => {
+    await dueEncode();
+    const release = pageView().holdHeavy('export')!;
+
+    await vi.advanceTimersByTimeAsync(10);
+    expect(encodes).toHaveLength(1);
+
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encodes).toHaveLength(2);
+    expect(refreshes).toBe(0);
+  });
+
+  it('holds the page only to start an encode, so a switch or an Open is not refused meanwhile', () => {
+    paint(a);
+
+    expect(encodes).toHaveLength(1);
+    expect(pageView().heavyHeld()).toBe(false);
+  });
+});
+
+describe('the encoder turn against its own callbacks (PEWORK-2228)', () => {
+  const source = document.createElement('canvas');
+  const wish = (borrow: () => (() => void) | null, version = 1) => ({
+    id: 'one',
+    source,
+    width: 256,
+    height: 128,
+    version,
+    borrow,
+  });
+
+  it('starts one encode when the lender syncs the cache again', () => {
+    let reentered = false;
+    const request = wish(() => {
+      if (!reentered) {
+        reentered = true;
+        cache.sync([request]);
+      }
+      return () => {};
+    });
+
+    cache.sync([request]);
+
+    expect(encodes).toHaveLength(1);
+  });
+
+  it('encodes only the newer version the lender brought in', () => {
+    const newer = wish(() => () => {}, 2);
+    const giveBack = vi.fn();
+    const borrow = vi.fn(() => {
+      cache.sync([newer]);
+      return giveBack;
+    });
+
+    cache.sync([wish(borrow)]);
+
+    expect(encodes).toHaveLength(1);
+    expect(giveBack).toHaveBeenCalledTimes(1);
+  });
+
+  it('frees the turn when giving the source back throws', async () => {
+    const report = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const throwing = wish(() => () => {
+      throw new Error('cannot give back');
+    });
+    cache.sync([throwing]);
+    await finish(0);
+
+    cache.sync([wish(() => () => {}, 2)]);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(encodes).toHaveLength(2);
+    expect(report).toHaveBeenCalledTimes(1);
+    report.mockRestore();
+  });
+
+  it('retires a replaced copy also when a listener throws', () => {
+    // The encoder is on b, so nothing reads the copy of a.
+    paint(b);
+    const first = paint(a);
+    derivatives.subscribe(() => {
+      throw new Error('listener');
+    });
+    markPaintedDocument(canvas, 'doc-a');
+
+    expect(() => derivatives.update([a, b], a, canvas, 'doc-a')).toThrow('listener');
+
+    expect(sizeOf(first)).toEqual([0, 0]);
   });
 });
