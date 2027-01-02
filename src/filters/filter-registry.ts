@@ -30,6 +30,7 @@ import {
 import type { SlicedJob } from './sliced-runner.ts';
 import {
   createStudioFilterJob,
+  studioUnitTrackingBytes,
   studioFilterBytes,
   studioFilterEstimateMs,
   type StudioFilterSpec,
@@ -156,6 +157,8 @@ export type FilterSlicedForm = Readonly<{
    * machine: for the dialog's estimate, never for pixels.
    */
   estimateMs: (pixels: number, params: FilterParams) => number;
+  /** The bytes `plan`'s job holds to note which units have run, for the memory plan. */
+  trackingBytes: (width: number, height: number, params: FilterParams) => number;
 }>;
 
 export type FilterAlgorithm = Readonly<{
@@ -515,6 +518,7 @@ const studioAlgorithm = (spec: (params: FilterParams) => StudioFilterSpec): Filt
   sliced: {
     plan: ({ data, width, height }, params) => createStudioFilterJob({ width, height, data }, spec(params)),
     estimateMs: (pixels, params) => studioFilterEstimateMs(spec(params), pixels),
+    trackingBytes: (width, height, params) => studioUnitTrackingBytes(spec(params), width, height),
   },
 });
 
