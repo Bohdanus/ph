@@ -359,8 +359,30 @@ describe('pinnedRasterOrigin (PEWORK-2378)', () => {
     expect(pinnedRasterOrigin(scaled, { x1: 0, y1: 225, x2: 300, y2: 265 })).toEqual({ x: 130, y: 95 });
   });
 
+  it('stays put while point text shrinks or grows about its centre', () => {
+    // The box narrows to a third and then widens past where it was, on the same centre.
+    for (const typed of [
+      { x1: 70, y1: 230, x2: 170, y2: 270 },
+      { x1: -130, y1: 230, x2: 370, y2: 270 },
+    ]) {
+      expect(pinnedRasterOrigin(scaled, typed)).toEqual({ x: 100, y: 100 });
+    }
+  });
+
+  it('stays put while paragraph text grows down from its corner', () => {
+    const paragraph = makeAffineLayer('paragraph', { ...IDENTITY_AFFINE_TRANSFORM, a: 2, d: 2 }, local);
+    const source = paragraph.source as { args: TextToolArgs };
+    source.args = { ...source.args, kind: 'paragraph' };
+
+    expect(pinnedRasterOrigin(paragraph, { ...box, y2: 400 })).toEqual({ x: 100, y: 100 });
+  });
+
   it('is the box corner itself for an upright layer', () => {
-    const upright = makeAffineLayer('upright', { ...IDENTITY_AFFINE_TRANSFORM, a: 2, d: 2 });
+    const upright = makeAffineLayer(
+      'upright',
+      { ...IDENTITY_AFFINE_TRANSFORM, a: 2, d: 2 },
+      { x1: 0, y1: 0, x2: 300, y2: 40 }
+    );
 
     expect(pinnedRasterOrigin(upright, box)).toEqual({ x: -30, y: 230 });
   });
