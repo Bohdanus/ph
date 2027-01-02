@@ -418,6 +418,34 @@ describe('Crop retained-pixel preview charge (PEWORK-2347)', () => {
     view.unmount();
   });
 
+  it('does not copy a source composed for other layers than the ones shown', () => {
+    const view = mountAndPaint();
+    const context = contexts.get(view.preview()!)!;
+    const shownLayers = store.layers;
+    const compose = vi.mocked(drawLayersToCanvas).getMockImplementation()!;
+    let owed = true;
+    vi.mocked(drawLayersToCanvas).mockImplementationOnce((...args) => {
+      openPhysicalScope().retire({}, () => !owed);
+      return compose(...args);
+    });
+    const rerender = () => view.rerender(<CropToolArea className="crop" overlayCtxRef={{ current: null }} />);
+    store.layers = { retained: layer };
+    rerender();
+    owed = false;
+    openPhysicalScope().retryUnsettledMemory();
+    const copies = vi.mocked(context.drawImage).mock.calls.length;
+
+    // Back to the layers on screen, and their composition fails without touching the source.
+    vi.mocked(drawLayersToCanvas).mockImplementationOnce(() => false);
+    store.layers = shownLayers;
+    rerender();
+
+    // Nothing is copied over what is on screen, and it stays hidden until a composition succeeds.
+    expect(context.drawImage).toHaveBeenCalledTimes(copies);
+    expect(view.preview()!.style.visibility).toBe('hidden');
+    view.unmount();
+  });
+
   it('does not move the overlay to a frame whose pixels could not be presented', () => {
     const view = mountAndPaint();
     const shown = view.preview()!;

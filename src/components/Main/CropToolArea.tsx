@@ -252,6 +252,8 @@ type PreviewHold = {
   height: number;
   /** What the canvas on screen was last cut from and around; null until it has shown anything. */
   shownFor: { layers: unknown; currentFrame: DocumentFrame; frame: DocumentFrame; scale: number } | null;
+  /** What the source was last composed from, which can be newer than what is shown. */
+  composedFor: { layers: unknown; frame: DocumentFrame; scale: number } | null;
   ledger: WorkspaceMemoryLedger | null;
   lease: HolderLease | null;
   /** The reservation, while it has not become the lease. */
@@ -691,6 +693,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
           width,
           height,
           shownFor: null,
+          composedFor: null,
           ledger,
           lease: null,
           pending,
@@ -735,7 +738,10 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       );
       // The renderer forgets a canvas's mark before it writes and puts it back only with the old pixels, so the mark says
       // the source is whole.
-      if (composed) markPaintedDocument(sourceCanvas, 'crop retained preview');
+      if (composed) {
+        markPaintedDocument(sourceCanvas, 'crop retained preview');
+        next.composedFor = { layers, frame: recoveryPreviewFrame, scale: recoveryPreviewBackingScale };
+      }
       // A composition, succeeded or not, may leave staging surfaces owed: then nothing more is copied.
       if (page.hasUnsettledMemory()) {
         hideUnlessCurrent();
@@ -747,9 +753,15 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         previous.backingScale === recoveryPreviewBackingScale &&
         isEqual(previous.frame, recoveryPreviewFrame);
       if (next === held) {
-        // A failed composition recopies the source only while it still holds these layers whole.
+        // A failed composition recopies the source only while it still holds, whole, what is being asked for.
+        const composedFor = held.composedFor;
         const recopy =
-          composed || (samePreview && held.shownFor?.layers === layers && paintedDocument(sourceCanvas) !== null);
+          composed ||
+          (samePreview &&
+            composedFor?.layers === layers &&
+            composedFor.scale === recoveryPreviewBackingScale &&
+            isEqual(composedFor.frame, recoveryPreviewFrame) &&
+            paintedDocument(sourceCanvas) !== null);
         if (!recopy || !presentPreview()) {
           // A canvas that was already written to no longer shows what its marker says.
           if (presenting) dropHeld();
