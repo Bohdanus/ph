@@ -756,6 +756,59 @@ test.describe('Shape tools', () => {
     expect(bounds.height).toBeGreaterThan(0);
   });
 
+  test('a half-typed Sides entry keeps the accepted count for the preview and the next polygon', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await page.getByTestId('background-color-input').fill(BLUE);
+    await selectShape(page, 'Polygon Tool');
+    const sides = page.getByRole('spinbutton', { name: 'Sides' });
+    const rows = await historyRows(page).count();
+    const pentagon = await captureShapeThumbnail(page, testInfo, 'polygon-5');
+
+    await sides.fill('12');
+    await sides.press('Enter');
+    await sides.blur();
+    await expect(sides).toHaveValue('12');
+    const accepted = await captureShapeThumbnail(page, testInfo, 'polygon-12');
+    expect(accepted.equals(pentagon), 'the preview shows the accepted count').toBe(false);
+
+    for (const partial of ['-', '1e']) {
+      await sides.press('ControlOrMeta+a');
+      await sides.pressSequentially(partial);
+      expect(await sides.evaluate((node) => (node as HTMLInputElement).validity.badInput)).toBe(true);
+      await sides.blur();
+      await expect(sides, `${partial} is not a count`).toHaveValue('12');
+    }
+    await sides.fill('77');
+    await sides.press('Escape');
+    await expect(sides).toHaveValue('12');
+    expect((await captureShapeThumbnail(page, testInfo, 'polygon-kept')).equals(accepted)).toBe(true);
+
+    // A deliberately emptied field is still the default count.
+    await sides.fill('');
+    await sides.blur();
+    await expect(sides).toHaveValue('5');
+    await sides.fill('12');
+    await sides.press('Enter');
+
+    await selectShape(page, 'Rectangle Tool');
+    await expect(sides).toHaveCount(0);
+    await selectShape(page, 'Polygon Tool');
+    await expect(sides, 'the count is saved for the polygon figure').toHaveValue('12');
+    await expect(historyRows(page), 'settings edits add no History').toHaveCount(rows);
+
+    // Below the lowest point of a 12-gon and well outside a pentagon, whose flat base sits higher.
+    await filledToggle(page).check();
+    await dragShape(page, { from: { x: 200, y: 60 }, to: { x: 500, y: 360 } }, 'the 12-sided polygon');
+    await expect
+      .poll(async () => (await sampleDocumentPoint(page, 350, 348))?.red ?? 255, {
+        message: 'the created polygon has the accepted 12 sides',
+      })
+      .toBeLessThan(80);
+    await expect(historyRows(page)).toHaveCount(rows + 1);
+  });
+
   test('Rectangle Path mode thumbnail matches its rounded unfilled result', async ({ page }, testInfo) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
     // The fill is the background colour, and the default white one would leave a filled interior looking unfilled.
