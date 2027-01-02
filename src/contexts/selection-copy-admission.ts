@@ -11,13 +11,13 @@ import { selectionCopyBuildsMask } from '../util/selection.ts';
 import type { Selection, Size } from './general-types.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 
-/** RGBA surfaces count 4 bytes a pixel. A mask adds a readback and its private coverage plane, reused for the alpha result beside the snapshot. */
+/** RGBA surfaces count 4 bytes a pixel. A mask adds a readback and its private coverage plane beside the snapshot. */
 const SNAPSHOT = 4;
 const MASKED = SNAPSHOT + 4 + 1;
 /** The canvas a contour is filled on to find its coverage, and that canvas's readback. */
 const DRAWN_COVERAGE = 4 + 4;
-/** Two float distance planes. */
-const FEATHER = 8;
+/** One float distance plane, and an alpha result beside the coverage it is measured from. */
+const FEATHER = 5;
 
 /** The most bytes a pixel of the snapshot the copy of `selection` holds at once, the retained snapshot included. */
 export function selectionCopyBytesPerPixel(selection: Selection): number {

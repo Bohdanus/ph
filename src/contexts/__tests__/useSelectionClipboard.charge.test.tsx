@@ -42,10 +42,10 @@ const FRAME = documentFrameFromSize(SIZE);
 const CLIP = [11, 22, 33, 255, 44, 55, 66, 255, 77, 88, 99, 255, 111, 122, 133, 255];
 const DOC = 'charge-a';
 
-/** The 2x2 selection's snapshot, the 3x3 one's, and the most the feathered 2x2 holds while it is copied (3x3 x 25). */
+/** The 2x2 selection's snapshot, the 3x3 one's, and the most the feathered 2x2 holds while it is copied (3x3 x 22). */
 const A = 2 * 2 * 4;
 const B = 3 * 3 * 4;
-const FEATHERED_PEAK = 3 * 3 * 25;
+const FEATHERED_PEAK = 3 * 3 * 22;
 /** What a paste of A asks on top of the clipboard: the layer's copy and the surface that stands beside it. */
 const PASTE = 2 * A;
 

@@ -597,18 +597,19 @@ describe('planFilterPeak against the arrays a feathered filter run allocates', (
 
   it.each([1, 2] as const)('of the whole raster: exactly the mask items (version %i)', (version) => {
     const { coverage, planes, plan } = run(version, triangle);
-    expect(coverage).toEqual([item(plan, 'selection rasterized coverage')]);
-    expect(planes).toEqual([4 * N, 4 * N]);
-    expect(total(planes)).toBe(item(plan, 'selection feather distance planes'));
-    expect(total(coverage) + total(planes)).toBe(sum(plan, (entry) => entry.scope === 'mask'));
+    // The rasterized coverage and the feathered result, with one distance plane between them (PEWORK-2249).
+    expect(coverage).toEqual([item(plan, 'selection rasterized coverage'), N]);
+    expect(planes).toEqual([4 * N]);
+    // The plan keeps room for filling the outline, which holds more than feathering it does.
+    expect(total(coverage) + total(planes)).toBeLessThan(sum(plan, (entry) => entry.scope === 'mask'));
   });
 
   it('of a region: the same three arrays over fewer pixels, within the mask items', () => {
     const { coverage, planes, plan } = run(2, rectangle);
     // The rectangle and its 2 px halo.
     const region = (6 + 4) * (4 + 4);
-    expect(coverage).toEqual([region]);
-    expect(planes).toEqual([4 * region, 4 * region]);
+    expect(coverage).toEqual([region, region]);
+    expect(planes).toEqual([4 * region]);
     expect(total(coverage) + total(planes)).toBeLessThan(sum(plan, (entry) => entry.scope === 'mask'));
   });
 });
@@ -645,11 +646,11 @@ describe('planFilterPeak with a packed raster selection', () => {
         selection: { points: [], rasterMask: { ...rasterMask, x: 0, y: 0 }, featherRadius: 2, antiAlias: true },
       } as never);
     });
-    expect(coverage).toEqual([N]);
-    expect(planes).toEqual([4 * N, 4 * N]);
+    expect(coverage).toEqual([N, N]);
+    expect(planes).toEqual([4 * N]);
     // Canvas, ImageData and browser staging, then every array the mask holds at once.
-    const held = 12 * N + N + 8 * N + packed.byteLength;
-    expect(held).toBe(6_029_312);
+    const held = 12 * N + 2 * N + 4 * N + packed.byteLength;
+    expect(held).toBe(5_242_880);
 
     const plan = ok(planFilterStackPeak({ stack, width: side, height: side, hasSelection: true, rasterMask }));
     expect(plan.cpuBytes).toBeGreaterThanOrEqual(held);

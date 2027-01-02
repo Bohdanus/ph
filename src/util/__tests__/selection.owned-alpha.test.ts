@@ -1,7 +1,8 @@
 /**
- * PEWORK-2093: the whole and the regional selection mask feather the coverage they have just rasterized into itself.
- * `createFeatheredAlphaMask`, whose caller keeps its array, still returns another and leaves that one alone. It is also
- * the oracle here: applied to a copy of the coverage, it must give the same bytes.
+ * PEWORK-2093 and PEWORK-2249: without a feather, the whole and the regional selection mask return the coverage they have
+ * just rasterized. A feather measures both sides of the edge in one distance plane, so it writes a second byte array.
+ * `createFeatheredAlphaMask`, whose caller keeps its array, returns another and leaves that one alone. It is also the
+ * oracle here: applied to a copy of the coverage, it must give the same bytes.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -285,10 +286,10 @@ describe('selection alpha written into its own coverage', () => {
   });
 
   it.each([
-    ['without a feather', 0, 1],
-    // The coverage alone: the distance planes are floats, and they are filled straight from it.
-    ['with one', 3, 1],
-  ])('makes %s no byte array but the coverage', (_, radius, rasterSized) => {
+    ['without a feather', 0, 1, 0],
+    // The coverage and the result, measured in one float plane.
+    ['with one', 3, 2, 1],
+  ])('makes %s no more arrays than it needs', (_, radius, rasterSized, planes) => {
     const size = { width: 64, height: 48 };
     const selection = packedAt({ width: 20, height: 20 }, 10.5, 8.25, 0.6, seeded(1));
     const lengths: number[] = [];
@@ -303,8 +304,21 @@ describe('selection alpha written into its own coverage', () => {
       })
     );
 
+    const floats: number[] = [];
+    vi.stubGlobal(
+      'Float32Array',
+      new Proxy(Float32Array, {
+        construct(target, list, newTarget) {
+          const made = Reflect.construct(target, list, newTarget) as Float32Array;
+          floats.push(made.length);
+          return made;
+        },
+      })
+    );
+
     createSelectionAlphaMask(selection, size, { featherRadius: radius });
     const whole = lengths.filter((length) => length === size.width * size.height).length;
+    expect(floats.filter((length) => length === size.width * size.height)).toHaveLength(planes);
     lengths.length = 0;
     const region = createSelectionRegionMask({ ...selection, featherRadius: radius, antiAlias: true }, size)!;
     const regional = lengths.filter((length) => length === region.bounds.width * region.bounds.height).length;

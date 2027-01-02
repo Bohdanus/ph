@@ -311,14 +311,17 @@ describe('a selection is planned at the worst phase of building it', () => {
     return outcome;
   };
 
-  it.each([1, 2] as const)('holds the coverage, two distance planes and the result: 10N (version %i)', (version) => {
-    const selected = plan({ version });
-    const building = selected.items.filter(({ scope }) => scope === 'mask');
-    expect(building.map(({ bytes }) => bytes).sort((a, b) => a - b)).toEqual([N, 8 * N]);
-    expect(selected.items.find(({ label }) => label === 'selection coverage mask')?.bytes).toBe(N);
-    // Canvas, ImageData and staging, then the result and what building it holds.
-    expect(selected.cpuBytes).toBe(12 * N + 10 * N);
-  });
+  it.each([1, 2] as const)(
+    'plans the coverage, what building the mask holds and the result: 10N (version %i)',
+    (version) => {
+      const selected = plan({ version });
+      const building = selected.items.filter(({ scope }) => scope === 'mask');
+      expect(building.map(({ bytes }) => bytes).sort((a, b) => a - b)).toEqual([N, 8 * N]);
+      expect(selected.items.find(({ label }) => label === 'selection coverage mask')?.bytes).toBe(N);
+      // Canvas, ImageData and staging, then the result and what building it holds.
+      expect(selected.cpuBytes).toBe(12 * N + 10 * N);
+    }
+  );
 
   it('is the largest phase only while a run is smaller: a big run or the end can outweigh it', () => {
     // High Pass holds 8N beyond its taps and the end holds 8N: both below 9N, so the mask phase decides.
