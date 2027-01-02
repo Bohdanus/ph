@@ -49,8 +49,8 @@ session-database details describe Kilo Code; for Codex see
   `node scripts/publish-main.mjs --sha <full-reviewed-commit-sha>` (`origin`, then `mirror`). Never
   update `main` directly, force-push or bypass a gate. See [guide](PUBLICATION-GUARD.md).
 - **Move on.** After recording a PR, release the writer claim (`swarm release <id>`,
-  `swarm unlock <path>`, and the King claim) and take the next eligible task. Never wait or poll for
-  review, CI or publication.
+  `swarm unlock <path>`, and the King claim) and go to the
+  [delivery checkpoint](#delivery-checkpoint). Never wait or poll for review, CI or publication.
 - **Done:** the exact PR (local route: candidate) is independently reviewed, material findings are
   resolved or dispositioned, and focused tests pass ([Completion](../AGENTS.md#completion)). Record
   publication and CI separately. Dependent work waits for verified publication on both remotes.
@@ -63,6 +63,32 @@ session-database details describe Kilo Code; for Codex see
 - **Blocked:** record the blocker, evidence and next action, hand off with the exact head, and take
   the next task. A quiet owner is not permission to take over
   ([recovery](#unexpected-agent-recovery)).
+
+### Delivery checkpoint
+
+At the start, after recording or releasing work, and when blocked, look at both before picking:
+eligible implementation, and actionable pull requests (independent review, same-PR repair,
+qualified publication). Implementation agents own delivery too (PEDEC-57/58).
+
+- A real product or infrastructure P0 comes first. The root integrator's reservation stays.
+- Within one priority, take the pull request work when no implementation is eligible, when
+  actionable reviews are at least as many as the available agents, or when the oldest unclaimed
+  one has waited over 30 minutes. After two items from one lane, take one from the other if it is
+  ageing.
+- Actionable means a named PR at an exact head that you may work on now, and never a review of your
+  own change. An unfinished, root-held or stacked-parent-pending draft, a blocked item, one that
+  only waits for CI or for the authorized publisher, an unknown total and a raw count of `Review` cards are not demand. A finished
+  draft explicitly handed off for review is; after that review its authorized custodian marks the
+  exact head ready so that full CI covers it, and it is never published while a draft.
+- Preparing a publication handoff is delivery work too, and ages within its priority like a review. An
+  unknown total does not stop a named item you have verified yourself.
+- A qualified candidate (exact head, base and tree independently reviewed, focused tests and any
+  required checks passed) goes to publication. Use the guarded route only if this session is already
+  authorized for it; otherwise hand that exact candidate to the authorized publisher. A merge on
+  GitHub is not delivery.
+- Do not poll, interrupt active work or take over another claim. Until the live queue ships
+  (PEWORK-2250 and PEWORK-2273), use the read-only queue tools in the
+  [Supabase workflow](SUPABASE-WORKFLOW.md) and the manual claim and handoff routes.
 
 ## Choosing the delivery route
 
@@ -78,11 +104,11 @@ publisher, and both use only focused tests locally.
 - Reuse an open PR of the same scope. A draft may be pushed early to keep work safe; do not push
   unfinished iterations only to churn CI.
 - Record each PR as draft or ready, with the reason. Once an exact head is complete and reviewed,
-  whoever holds its custody marks it ready and confirms that a CI run covers that head, without
-  waiting for the result. An incomplete or root-held PR stays draft; a stacked one names its parent
-  and is published in order or as one exact combined candidate.
+  whoever holds its custody marks it ready and confirms that a full qualifying CI run covers that
+  head, or records why none does, without waiting for the result. An incomplete or root-held PR stays
+  draft; a stacked one names its parent and is published in order or as one exact combined candidate.
 - Implementation is Done under [Completion](../AGENTS.md#completion). Do not wait or poll for review
-  or the pipeline: record the exact PR and take the next eligible task.
+  or the pipeline: record the exact PR and go to the [delivery checkpoint](#delivery-checkpoint).
 - Before publishing a PR, verify the run's head, base and tested merge tree, its job inventory and
   results, and the tree that will actually land. A red or incomplete required check is not safe.
 - A merge made on GitHub changes only the mirror and is not delivery. The publisher's candidate
