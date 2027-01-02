@@ -84,7 +84,9 @@ live('nightly runner through the real heavy-slot wrapper', () => {
   it('drains same-group descendants without a caller-lifetime pipe before releasing the slot', async () => {
     const marker = path.join(lockDir, 'unwatched-descendant');
     const descendant = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setInterval(() => {}, 1000);`;
-    const command = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' }); setTimeout(() => process.exit(0), 150);`;
+    // Exit once the descendant has written its marker: on a loaded host it can take longer than any fixed delay to start.
+    const command = `require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(descendant)}], { stdio: 'ignore' });
+      const fs = require('node:fs'); setInterval(() => { if (fs.existsSync(${JSON.stringify(marker)})) process.exit(0); }, 20);`;
     const directEnv = { ...env };
     delete directEnv.PH_CALLER_LIFETIME_FD;
     const wrapper = spawn(
@@ -253,6 +255,45 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     expect(holders()).toEqual([]);
   });
 
+  // A member that is dead but not yet reaped still counts as a member of its process group. In production its parent
+  // has just been killed with it, so init reaps it a moment later, and on a loaded Linux host that moment is long enough
+  // for the keeper to see the group without its leader. Here a parent that has left the group delays the reap, which
+  // makes the window certain instead of rare.
+  const lateReaper = [
+    'use strict; use warnings; use POSIX ();',
+    'my ($marker, $mode) = @ARGV;',
+    "$SIG{TERM} = 'IGNORE';",
+    'my $member = fork(); die "fork: $!" unless defined $member;',
+    "if (!$member) { sleep 60 if $mode eq 'ignores-term'; POSIX::_exit(0); }",
+    'POSIX::setpgid(0, 0) or die "setpgid: $!";',
+    'my $dead = sub { for (1 .. 600) { return 1 if `ps -o stat= -p $member` =~ /^\\s*Z/; select(undef, undef, undef, 0.1); } return 0 };',
+    "$dead->() if $mode eq 'exits';",
+    "open my $fh, '>', $marker or die; print {$fh} $member; close $fh;",
+    "kill 'KILL', $member unless $dead->();",
+    'select(undef, undef, undef, 1.5);',
+    'waitpid $member, 0;',
+  ].join('\n');
+
+  it.each([
+    ['a command that succeeds', 'exits', 0],
+    ['a command whose TERM-ignoring descendant had to be killed', 'ignores-term', 1],
+  ])('releases the slot after %s once a dead group member is reaped late', async (_name, mode, status) => {
+    const marker = path.join(lockDir, 'late-reaped');
+    const command = `const fs = require('node:fs');
+      require('node:child_process').spawn('perl', ['-e', ${JSON.stringify(lateReaper)}, ${JSON.stringify(marker)}, '${mode}'], { stdio: 'ignore' }).unref();
+      const timer = setInterval(() => { if (fs.existsSync(${JSON.stringify(marker)})) clearInterval(timer); }, 20);`;
+    const result = await runThroughHeavySlot('nightly:late-reap', [process.execPath, '-e', command], {
+      cwd: repoRoot,
+      env,
+      timeoutMs: 30_000,
+    });
+    expect(result.tail).toContain('heavy slot held');
+    expect(result).toMatchObject({ exitCode: status === 0 ? 0 : expect.any(Number), drained: true });
+    if (status !== 0) expect(result.exitCode).not.toBe(0);
+    expect(alive(Number(await readFile(marker, 'utf8')))).toBe(false);
+    expect(holders()).toEqual([]);
+  });
+
   it('does not release protection after group-directed TERM leaves a descendant alive', async () => {
     const marker = path.join(lockDir, 'group-term-descendant');
     const descendant = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 25000);`;
@@ -306,7 +347,9 @@ live('nightly runner through the real heavy-slot wrapper', () => {
 
   it('keeps an ambiguous record when the gated leader is killed before its command exits', async () => {
     const marker = path.join(lockDir, 'leader-kill-started');
-    const command = `require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 4000);`;
+    // The command outlives the keeper's watch. It gives up the inherited output pipes, or the run could not end before it.
+    const command = `const fs = require('node:fs'); fs.closeSync(1); fs.closeSync(2);
+      fs.writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 60000);`;
     const pending = runThroughHeavySlot('nightly:leader-kill-test', [process.execPath, '-e', command], {
       cwd: repoRoot,
       env,
@@ -323,13 +366,28 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     }
     expect(record?.groupIdentityToken).toBeTruthy();
     // This is the identity-bearing leader of the isolated fixture, not a numeric group signal.
-    process.kill(record.pgid, 'SIGKILL');
-    const result = await pending;
-    expect(result.drained).toBe(false);
-    expect(holders().some((entry) => entry.id === record.id)).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 4500));
+    const orphan = Number(await readFile(marker, 'utf8'));
+    expect(orphan).toBeGreaterThan(1); // 0 would address the test runner's own group below
+    try {
+      process.kill(record.pgid, 'SIGKILL');
+      const result = await pending;
+      expect(result).toMatchObject({ drained: false, drainReason: expect.stringContaining('abnormal wrapper exit') });
+      expect(alive(orphan)).toBe(true);
+      expect(holders().some((entry) => entry.id === record.id)).toBe(true);
+    } finally {
+      if (alive(orphan)) process.kill(orphan, 'SIGKILL');
+    }
+    // Only a group that is observably gone lets the next acquisition drop the record.
+    await vi.waitFor(
+      () => expect(() => process.kill(-record.pgid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })),
+      {
+        timeout: 15_000,
+        interval: 50,
+      }
+    );
     const contender = await acquire('heavy', { env, cwd: repoRoot, command: 'contender', log: () => {} });
     expect(contender.protected).toBe(true);
+    expect(holders().some((entry) => entry.id === record.id)).toBe(false);
     await contender.release();
   });
 
