@@ -87,9 +87,9 @@ import type { StudioFilterSpec } from './studio-bands.ts';
  * The three sliced studio filters (Median, Surface Blur, Dust & Scratches) have no GPU form; their
  * live path is the dialog's sliced run then the commit (`useFilterDialog.ts`): the dialog's read
  * canvas 4N, the banded raster 4N (kept as the precomputed entry's input), the job's output 4N (its
- * output), the kernel's typed-array scratch of one unit (the units run one at a time on the input and output
- * already counted; each allocates it again, and the plan counts what one holds, not the sum), then the processor
- * base above. Their REPLAY runs the
+ * output), one byte for each unit of the job (which have run), the kernel's typed-array scratch of one unit (the
+ * units run one at a time on the input and output already counted; each allocates it again, and the plan counts what
+ * one holds, not the sum), then the processor base above. Their REPLAY runs the
  * util's whole-raster reference, whose working set is not modelled here (stress list).
  *
  * Box Blur is registered but has neither a GPU nor a sliced form, so it has no live path under the
@@ -447,12 +447,22 @@ function selectionMaskItems(n: number): Item[] {
   return [item('selection rasterized coverage', n), item('selection feather distance planes', checkedMul(n, 8))];
 }
 
-function studioItems(type: RegisteredFilterType, params: FilterParams, n: number): Item[] {
-  const raster = checkedMul(n, 4);
+function studioItems(type: RegisteredFilterType, params: FilterParams, width: number, height: number): Item[] {
+  const raster = checkedMul(checkedMul(width, height), 4);
+  const definition = getFilterDefinition(type);
+  // The registry's own spec builds the job and counts this, so the two cannot disagree about the units.
+  const sliced = definition.algorithms[definition.algo]!.sliced!;
   return [
     { label: 'dialog read canvas', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'run' },
     { label: 'banded raster (precomputed input)', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'run' },
     { label: 'sliced job output (precomputed output)', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'run' },
+    {
+      label: 'sliced job unit tracking',
+      bytes: sliced.trackingBytes(width, height, params),
+      domain: 'cpu',
+      basis: 'analytic',
+      scope: 'run',
+    },
     {
       label: 'sliced job kernel scratch',
       bytes: studioKernelScratchBytes(STUDIO_KINDS[type]!, params.radius),
@@ -542,7 +552,7 @@ function planEntries(
         }
         const run =
           path === 'cpu-sliced'
-            ? studioItems(entry.type, entry.params, n)
+            ? studioItems(entry.type, entry.params, width, height)
             : runItems(path, entry.type, entry.params, n);
         items.push(...run);
         paths.push(path);

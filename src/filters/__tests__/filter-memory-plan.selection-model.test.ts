@@ -35,8 +35,24 @@ const safe = (value: bigint): bigint => {
 };
 const largest = (values: readonly bigint[]) => values.reduce((a, b) => (a > b ? a : b), 0n);
 
+/** The units of a sliced studio job: pieces of about 3 ms of work, one row high where a row is more than that. */
+function units(type: RegisteredFilterType, radius: number, width: number, height: number): bigint {
+  let taps = 0;
+  if (type === 'blur.surface') {
+    for (let dy = -radius; dy <= radius; dy += 1)
+      for (let dx = -radius; dx <= radius; dx += 1) taps += dx * dx + dy * dy <= radius * radius ? 1 : 0;
+  }
+  const nanoseconds = type === 'blur.surface' ? 200 + 16 * taps : 600 + 22 * radius;
+  const pixels = Math.max(1, Math.floor(3e6 / nanoseconds));
+  if (pixels >= width) {
+    return BigInt(Math.ceil(height / Math.min(height, Math.max(1, Math.floor(pixels / width)))));
+  }
+  const narrowest = type === 'blur.surface' ? 1 : 2 * (2 * radius + 1);
+  return BigInt(Math.ceil(width / Math.min(width, Math.max(pixels, narrowest)))) * BigInt(height);
+}
+
 /** What one entry's runner call holds, by the header's description of each path. */
-function run(type: RegisteredFilterType, params: Params, raster: bigint) {
+function run(type: RegisteredFilterType, params: Params, raster: bigint, width: number, height: number) {
   switch (type) {
     case 'adjustment.invert':
       return { gpu: 3n * raster, cpu: raster, sliced: false };
@@ -56,7 +72,8 @@ function run(type: RegisteredFilterType, params: Params, raster: bigint) {
     case 'noise.dust-and-scratches': {
       const side = 2n * BigInt(params.radius) + 1n;
       const scratch = type === 'blur.surface' ? side * side * 16n + 2_048n : 4_096n + side * 4n;
-      return { gpu: 0n, cpu: 3n * raster + scratch, sliced: true };
+      // One byte for each unit, to note which have run.
+      return { gpu: 0n, cpu: 3n * raster + scratch + units(type, params.radius, width, height), sliced: true };
     }
     default:
       throw new Error(`the model does not know ${type}`);
@@ -87,7 +104,7 @@ function model(
     } else {
       if (entries.length === 0) return { ok: true, cpuBytes: Number(raster), gpuBytes: 0, gpuChurnBytes: 0 };
       for (const [index, entry] of entries.entries()) {
-        const one = run(entry.type, entry.params, raster);
+        const one = run(entry.type, entry.params, raster, width, height);
         if (one.sliced && entries.length !== 1) return { ok: false, reason: 'no-live-path' };
         gpuRuns.push(one.gpu);
         phases.push(one.cpu + (index >= 1 ? raster : 0n));
@@ -97,7 +114,8 @@ function model(
     // A sliced run's input and output were computed before the call and stay offered while the mask is built.
     if (selected)
       phases.push(
-        9n * pixels + (entries.some((entry) => run(entry.type, entry.params, raster).sliced) ? 2n * raster : 0n)
+        9n * pixels +
+          (entries.some((entry) => run(entry.type, entry.params, raster, width, height).sliced) ? 2n * raster : 0n)
       );
     const cpu = safe(base + (selected ? pixels : 0n) + largest(phases));
     let churn = 0n;

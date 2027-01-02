@@ -218,6 +218,16 @@ export function studioUnitSize(
   return { unitWidth: Math.min(widest, Math.max(unitPixels, minWidth)), unitHeight: 1 };
 }
 
+/**
+ * The bytes a job of `spec` over a `width` x `height` raster holds to note which units have run, for
+ * units of the default size: one byte each. A spec that changes nothing runs no unit and holds none.
+ */
+export function studioUnitTrackingBytes(spec: StudioFilterSpec, width: number, height: number): number {
+  if (isIdentitySpec(spec)) return 0;
+  const { unitWidth, unitHeight } = studioUnitSize(spec, width, height);
+  return planStudioGrid(width, height, unitWidth, unitHeight).count * Uint8Array.BYTES_PER_ELEMENT;
+}
+
 export type StudioJobOptions = Readonly<{
   /** Default `STUDIO_DEFAULT_ALPHA_MODE`. */
   alphaMode?: StudioAlphaMode;
