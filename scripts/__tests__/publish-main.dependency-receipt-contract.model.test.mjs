@@ -672,6 +672,99 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
     }
   });
 
+  it.each([
+    ['missing', {}],
+    ['unknown', { 101: 'unknown' }],
+    ['success-shaped', { 101: 'success' }],
+    ['false-shaped', { 101: false }],
+  ])('keeps the affected prior receipt unavailable for a %s post-publication revocation acknowledgement', (_label, revocationAcks) => {
+    const state = initialState();
+    const candidate = candidateFor(state);
+    const staged = preparePublication(state, candidate);
+    const originTip = candidate.sha;
+    const mirrorTip = candidate.beforeRefs.mirror;
+    const trees = endpointTrees(candidate.sha, originTip, mirrorTip);
+    trees[originTip]['src/core.ts'] = entry('e');
+    const partial = {
+      outcome: OUTCOME.MIRROR_PENDING,
+      sha: candidate.sha,
+      reason: 'origin advanced; mirror push is unresolved',
+      origin: originTip,
+      mirror: mirrorTip,
+      disposition: 'PARTIAL',
+      pushes: { origin: 1, mirror: 1 },
+    };
+    const ended = finishPublication(
+      staged,
+      candidate,
+      partial,
+      state.currentScope,
+      trees,
+      endpointAncestors(candidate.sha, originTip, mirrorTip),
+      latestReceiptReadbacks(staged.state),
+      revocationAcks
+    );
+
+    expect(ended.receipt).toBeNull();
+    expect(ended.state.quarantinedTickets).toContain('PEWORK-1');
+    expect(latestReceipt(ended.state, 'PEWORK-1')).toMatchObject({ id: 101, status: 'published' });
+    expect(ended.state.nextReceiptId).toBe(staged.state.nextReceiptId);
+    expect(dependentMayStart(ended.state, 'PEWORK-1')).toBe(false);
+  });
+
+  it('clears partial-publication quarantine only after exact readback proves the revocation committed', () => {
+    const state = initialState();
+    const candidate = candidateFor(state);
+    const staged = preparePublication(state, candidate);
+    const originTip = candidate.sha;
+    const mirrorTip = candidate.beforeRefs.mirror;
+    const trees = endpointTrees(candidate.sha, originTip, mirrorTip);
+    trees[originTip]['src/core.ts'] = entry('e');
+    const partial = {
+      outcome: OUTCOME.MIRROR_PENDING,
+      sha: candidate.sha,
+      reason: 'origin advanced; mirror push is unresolved',
+      origin: originTip,
+      mirror: mirrorTip,
+      disposition: 'PARTIAL',
+      pushes: { origin: 1, mirror: 1 },
+    };
+    const refused = finishPublication(
+      staged,
+      candidate,
+      partial,
+      state.currentScope,
+      trees,
+      endpointAncestors(candidate.sha, originTip, mirrorTip),
+      latestReceiptReadbacks(staged.state),
+      {}
+    );
+    const committed = appendRevocation(
+      refused.state,
+      latestReceipt(refused.state, 'PEWORK-1'),
+      'confirmed from exact latest-receipt readback'
+    );
+    const readbacks = latestReceiptReadbacks(refused.state);
+    readbacks['PEWORK-1'] = committed;
+    const reconciled = reconcileExistingReceipts(
+      refused.state,
+      partial,
+      trees,
+      endpointAncestors(candidate.sha, originTip, mirrorTip),
+      readbacks,
+      {}
+    );
+
+    expect(refused.state.quarantinedTickets).toContain('PEWORK-1');
+    expect(latestReceipt(reconciled, 'PEWORK-1')).toMatchObject({
+      id: committed.id,
+      status: 'revoked',
+      replacesReceiptId: 101,
+    });
+    expect(reconciled.quarantinedTickets).not.toContain('PEWORK-1');
+    expect(dependentMayStart(reconciled, 'PEWORK-1')).toBe(false);
+  });
+
   it('withdraws an old receipt when a partial publication changed its object on one actual endpoint', () => {
     const state = initialState();
     const candidate = candidateFor(state);
@@ -696,7 +789,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       state.currentScope,
       trees,
       endpointAncestors(candidate.sha, originTip, mirrorTip),
-      latestReceiptReadbacks(staged.state)
+      latestReceiptReadbacks(staged.state),
+      { 101: 'confirmed' }
     );
 
     expect(ended.receipt).toBeNull();
