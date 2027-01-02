@@ -91,6 +91,52 @@ function appendRevocation(state, row, note) {
 }
 
 /**
+ * A non-published result cannot create a receipt, but it can still invalidate an older one. Preserve an existing
+ * receipt only when both actual endpoint trees were read and still contain every exact required object. Unknown tips
+ * or unreadable trees quarantine the affected ticket until a later paired observation resolves it.
+ */
+function reconcileExistingReceipts(state, publisherResult, endpointTrees, revocationAcks) {
+  const originTip = publisherResult?.origin;
+  const mirrorTip = publisherResult?.mirror;
+  const originTree = SHA.test(originTip ?? '') ? endpointTrees[originTip] : null;
+  const mirrorTree = SHA.test(mirrorTip ?? '') ? endpointTrees[mirrorTip] : null;
+  const receipts = [...state.receipts];
+  const quarantinedTickets = new Set(state.quarantinedTickets);
+  let nextReceiptId = state.nextReceiptId;
+  const currentIds = new Set(
+    [...new Set(state.receipts.map((row) => row.ticket))].map((ticket) => latestReceipt(state, ticket).id)
+  );
+
+  for (const row of state.receipts) {
+    if (!currentIds.has(row.id) || row.status !== 'published') continue;
+    if (!originTree || !mirrorTree) {
+      quarantinedTickets.add(row.ticket);
+      continue;
+    }
+    const unchangedAtBoth = Object.entries(row.manifest).every(
+      ([path, object]) => originTree[path] === object && mirrorTree[path] === object
+    );
+    if (unchangedAtBoth) {
+      quarantinedTickets.delete(row.ticket);
+      continue;
+    }
+    if (revocationAcks[row.id] === 'unknown') {
+      quarantinedTickets.add(row.ticket);
+      continue;
+    }
+    const revoked = appendRevocation(
+      { ...state, nextReceiptId },
+      row,
+      `required path object changed on observed endpoints after ${publisherResult?.sha ?? 'unknown candidate'}`
+    );
+    receipts.push(revoked);
+    nextReceiptId++;
+    quarantinedTickets.delete(row.ticket);
+  }
+  return { ...state, receipts, nextReceiptId, quarantinedTickets: [...quarantinedTickets] };
+}
+
+/**
  * Stage exact append-only revocations before any Git ref write. `tree` maps paths to the complete `ls-tree` entry,
  * not a path name, so a same-name replacement spends the old receipt. An unreadable object quarantines only its
  * affected ticket and prevents the push until the proof can be reconciled.
@@ -184,7 +230,7 @@ function finishPublication(
   revocationAcks = {}
 ) {
   if (!prepared.ok) return { state: prepared.state, receipt: null, reason: prepared.reason };
-  let state = prepared.state;
+  let state = reconcileExistingReceipts(prepared.state, publisherResult, endpointTrees, revocationAcks);
   const unchanged =
     liveScope &&
     !liveScope.revoked &&
@@ -219,32 +265,6 @@ function finishPublication(
       return { state, receipt: null, reason: `a paired main does not contain the accepted object: ${path}` };
     }
   }
-
-  const quarantinedTickets = new Set(state.quarantinedTickets);
-  const receipts = [...state.receipts];
-  let nextReceiptId = state.nextReceiptId;
-  const currentIds = new Set(
-    [...new Set(state.receipts.map((row) => row.ticket))].map((ticket) => latestReceipt(state, ticket).id)
-  );
-  for (const row of state.receipts) {
-    if (!currentIds.has(row.id) || row.status !== 'published') continue;
-    const unchangedAtBoth = Object.entries(row.manifest).every(
-      ([path, object]) => originTree[path] === object && mirrorTree[path] === object
-    );
-    if (unchangedAtBoth) continue;
-    if (revocationAcks[row.id] === 'unknown') {
-      quarantinedTickets.add(row.ticket);
-      continue;
-    }
-    const revoked = appendRevocation(
-      state,
-      row,
-      `required path object changed on published main after ${candidate.sha}`
-    );
-    revoked.id = nextReceiptId++;
-    receipts.push(revoked);
-  }
-  state = { ...state, receipts, nextReceiptId, quarantinedTickets: [...quarantinedTickets] };
 
   const fresh = {
     ticket: candidate.ticket,
@@ -408,8 +428,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
         outcome: OUTCOME.MIRROR_PENDING,
         sha: candidate.sha,
         reason: 'mirror push failed after origin publication',
-        origin: 'b'.repeat(40),
-        mirror: null,
+        origin: candidate.sha,
+        mirror: candidate.beforeRefs.mirror,
         disposition: 'UNKNOWN',
         pushes: { origin: 1, mirror: 1 },
       },
@@ -417,6 +437,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
         outcome: OUTCOME.MIRROR_PENDING,
         sha: candidate.sha,
         reason: 'final mirror endpoint readback unknown',
+        origin: candidate.sha,
+        mirror: null,
         disposition: 'UNKNOWN',
         phase: 'final-readback',
         pushes: { origin: 1, mirror: 1 },
@@ -425,6 +447,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
         outcome: OUTCOME.DEFERRED,
         sha: candidate.sha,
         reason: 'origin push response and endpoint readback were lost',
+        origin: candidate.beforeRefs.origin,
+        mirror: candidate.beforeRefs.mirror,
         disposition: 'UNKNOWN',
         pushes: { origin: 1, mirror: 0 },
       },
@@ -432,6 +456,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
         outcome: OUTCOME.DEFERRED,
         sha: candidate.sha,
         reason: 'CI was not proven idle',
+        origin: candidate.beforeRefs.origin,
+        mirror: candidate.beforeRefs.mirror,
         pushes: { origin: 0, mirror: 0 },
       },
       {
@@ -448,6 +474,56 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       expect(ended.receipt).toBeNull();
       expect(latestReceipt(ended.state, 'PEWORK-2')?.status).toBe('revoked');
     }
+  });
+
+  it('withdraws an old receipt when a partial publication changed its object on one actual endpoint', () => {
+    const state = initialState();
+    const candidate = candidateFor(state);
+    const staged = preparePublication(state, candidate);
+    const originTip = candidate.sha;
+    const mirrorTip = candidate.beforeRefs.mirror;
+    const trees = endpointTrees(candidate.sha, originTip, mirrorTip);
+    trees[originTip]['src/core.ts'] = entry('e');
+    const partial = {
+      outcome: OUTCOME.MIRROR_PENDING,
+      sha: candidate.sha,
+      reason: 'origin advanced; mirror push is unresolved',
+      origin: originTip,
+      mirror: mirrorTip,
+      disposition: 'PARTIAL',
+      pushes: { origin: 1, mirror: 1 },
+    };
+    const ended = finishPublication(staged, candidate, partial, state.currentScope, trees, {});
+
+    expect(ended.receipt).toBeNull();
+    expect(latestReceipt(ended.state, 'PEWORK-1')).toMatchObject({
+      status: 'revoked',
+      replacesReceiptId: 101,
+      recordedBy: RECORDED_BY,
+    });
+    expect(dependentMayStart(ended.state, 'PEWORK-1')).toBe(false);
+  });
+
+  it('quarantines preserved receipts when a partial endpoint cannot be read back', () => {
+    const state = initialState();
+    const candidate = candidateFor(state);
+    const staged = preparePublication(state, candidate);
+    const partial = {
+      outcome: OUTCOME.MIRROR_PENDING,
+      sha: candidate.sha,
+      reason: 'mirror final endpoint readback is unknown',
+      origin: candidate.sha,
+      mirror: null,
+      disposition: 'UNKNOWN',
+      phase: 'final-readback',
+      pushes: { origin: 1, mirror: 1 },
+    };
+    const ended = finishPublication(staged, candidate, partial, state.currentScope, {}, {});
+
+    expect(ended.receipt).toBeNull();
+    expect(latestReceipt(ended.state, 'PEWORK-1')?.status).toBe('published');
+    expect(ended.state.quarantinedTickets).toContain('PEWORK-1');
+    expect(dependentMayStart(ended.state, 'PEWORK-1')).toBe(false);
   });
 
   it('plans a fresh receipt only for the same scope generation, exact current objects, and paired ancestor tips', () => {
