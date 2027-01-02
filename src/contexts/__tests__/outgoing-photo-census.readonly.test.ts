@@ -812,6 +812,9 @@ describe('what each enumerator names', () => {
     const noisy = new Uint8Array(400 * 300).map(() => ((state = (state * 1103515245 + 12345) >>> 0) >>> 16) & 1);
     const big = encodeRasterSelectionMask(noisy, 400, 300, { x: 0, y: 0, width: 400, height: 300 })!;
     expect(big.data.length).toBeGreaterThan(5_000);
+    // The decoded-mask cache holds two: fill it with tiny ones, so that what earlier cases left there is not in `before`.
+    decodeRasterSelectionMask(mask(6, 6));
+    decodeRasterSelectionMask(mask(5, 5));
     const before = holdingIdentities(photo).result.stringBytes.workspace;
     createSelectionRasterOutlineCanvas(big);
     // The decoded-mask cache holds two, so these push the big one out of it.

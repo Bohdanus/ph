@@ -30,7 +30,7 @@ const NO_MEASUREMENT: RulerMeasurement | null = null;
 
 let current: RulerMeasurement | null = NO_MEASUREMENT;
 let frameKey = '';
-/** Bumped whenever the line changes to another document or frame, so a held drag can tell it is stale. */
+/** Bumped when the line is removed or changes to another document or frame, so a held drag can tell it is stale. */
 let epoch = 0;
 let listeners: readonly (() => void)[] = [];
 
@@ -49,8 +49,15 @@ export const setRulerMeasurement = (measurement: RulerMeasurement | null): void 
   emit();
 };
 
-/** Adobe's `Clear` in the tool options bar: "To remove the line", click Clear. */
-export const clearRulerMeasurement = (): void => setRulerMeasurement(null);
+/**
+ * Adobe's `Clear` in the tool options bar: "To remove the line", click Clear. The epoch moves with it, so that a drag still
+ * held when the line is removed cannot bring it back (PEWORK-2375).
+ */
+export const clearRulerMeasurement = (): void => {
+  if (current === NO_MEASUREMENT) return;
+  epoch += 1;
+  setRulerMeasurement(NO_MEASUREMENT);
+};
 
 /** Which document, and which frame of it, a measuring line was drawn on. */
 export type RulerFrameIdentity = Readonly<{ documentId: string }> & DocumentFrame;

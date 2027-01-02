@@ -392,8 +392,14 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
       ...handlers,
       onPointerDown: (event: React.PointerEvent<HTMLDivElement>) =>
         void rectClaim.press(event, handlers.onPointerDown, isPressed),
+      onPointerMove: (event: React.PointerEvent<HTMLDivElement>) =>
+        void rectClaim.unlessRevoked(event, handlers.onPointerMove, pointerHandlers.onPointerCancel),
       onPointerUp: (event: React.PointerEvent<HTMLDivElement>) =>
-        void rectClaim.settle(event, handlers.onPointerUp, isPressed),
+        void rectClaim.unlessRevoked(
+          event,
+          (release) => rectClaim.settle(release, handlers.onPointerUp, isPressed),
+          pointerHandlers.onPointerCancel
+        ),
       onPointerCancel: cancelled,
       onLostPointerCapture: cancelled,
     };

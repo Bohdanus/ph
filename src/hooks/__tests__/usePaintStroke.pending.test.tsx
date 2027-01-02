@@ -15,6 +15,7 @@ import { createPointerDownEvent, createPointerUpEvent } from '@/__tests__/fixtur
 import {
   cancelDocumentOperation,
   claimDocumentGesture,
+  holdsDocumentGesture,
   isDocumentGestureOpen,
   isDocumentOperationHeld,
   refuseWhileDocumentGestureOpen,
@@ -22,6 +23,7 @@ import {
   resetDocumentGestures,
   subscribeHeldOperationRefusal,
   transferDocumentGestureToOperation,
+  type DocumentGestureReceiptSlot,
 } from '../document-gesture.ts';
 import {
   EditAdmission,
@@ -472,6 +474,27 @@ describe('usePaintStroke with a pending edit', () => {
     expect(observed).toEqual([false]);
     // The returned edit is ignored in the default mode: the claim was already released.
     expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it.each([
+    ['a pending', true],
+    ['a synchronous', false],
+  ])('a claim replaced while %s commit runs is neither freed nor taken by the old stroke', (_, isPending) => {
+    const successor: DocumentGestureReceiptSlot = { current: null };
+    const { result } = renderStroke({
+      onMove: () => {},
+      onCommit: (points) => {
+        const edit = isPending ? asyncTool().onCommit(points) : undefined;
+        resetDocumentGestures();
+        claimDocumentGesture('paint-stroke', 5, successor);
+        return edit;
+      },
+    });
+    strokeToPointerUp(result);
+
+    expect(isDocumentOperationHeld()).toBe(false);
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
+    expect(rollbacks).toHaveLength(isPending ? 1 : 0);
   });
 
   it('transferring needs the claim this stroke took: a foreign pointer cannot be transferred', () => {

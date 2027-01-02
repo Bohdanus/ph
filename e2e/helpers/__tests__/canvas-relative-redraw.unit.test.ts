@@ -602,6 +602,29 @@ describe('waitForCanvasRelativePixels: a missing box is retried and never passes
     expect(predicate).not.toHaveBeenCalled();
   });
 
+  it('reports its own error when a detached canvas keeps the box measurement waiting', async () => {
+    const harness = createReflowPage([FRAME_A]);
+    // Playwright's behaviour for a locator that matches nothing: wait for the element, then throw.
+    harness.boundingBox.mockImplementation(async () => {
+      throw Object.assign(new Error('locator.boundingBox: Timeout exceeded'), { name: 'TimeoutError' });
+    });
+
+    await expect(waitForCanvasRelativePixels(harness.page, target, async () => true, TIMING)).rejects.toThrow(
+      /after 4 polls \(4 polls found no measurable canvas box\)$/
+    );
+    expect(harness.boundingBox).toHaveBeenCalledWith({ timeout: 1000 });
+    expect(harness.screenshot).not.toHaveBeenCalled();
+  });
+
+  it('propagates a box measurement failure that is not a timeout', async () => {
+    const harness = createReflowPage([FRAME_A]);
+    harness.boundingBox.mockRejectedValue(new Error('Target page has been closed'));
+
+    await expect(waitForCanvasRelativePixels(harness.page, target, async () => true, TIMING)).rejects.toThrow(
+      'Target page has been closed'
+    );
+  });
+
   it('counts moved captures and missing boxes separately when it gives up', async () => {
     const harness = createReflowPage([FRAME_A, FRAME_B_DISTRACTOR_ONLY, GONE], (event, count) => {
       if (event === 'afterScreenshot' && count === 1) return 1;

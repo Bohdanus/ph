@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { extendIndex, type FloatImage } from '../frequency-separation.ts';
 import {
@@ -614,5 +614,103 @@ describe('edgeSigma validation', () => {
     const huge = swtDecompose(img, { levels: 2, edgeSigma: 1e300 });
     expect(huge.edgeSigma).toBe(1e300);
     expect(maxAbsDiff(huge.residual, linear.residual)).toBeLessThan(1e-6);
+  });
+});
+
+/** PEWORK-2342: the statistics read each channel in place, with one scratch buffer for the noise estimate. */
+describe('channel statistics without band copies', () => {
+  const median = (values: number[]) => {
+    const sorted = Float64Array.from(values).sort();
+    const m = sorted.length >> 1;
+    return sorted.length % 2 ? sorted[m]! : 0.5 * (sorted[m - 1]! + sorted[m]!);
+  };
+  /** The estimate written the slow way: every intermediate is its own copy. */
+  const referenceMad = (values: number[]) => {
+    const centre = median(values);
+    return median(values.map((v) => Math.abs(v - centre))) * (1 / 0.6744897501960817);
+  };
+  const referenceBayes = (band: number[], noiseStd: number) => {
+    const energy = band.reduce((sum, v) => sum + v * v, 0);
+    const variance = (band.length ? energy / band.length : 0) - noiseStd * noiseStd;
+    if (!(variance > 0)) return band.reduce((max, v) => Math.max(max, Math.abs(v)), 0);
+    return (noiseStd * noiseStd) / Math.sqrt(variance);
+  };
+
+  const noisy = (width: number, height: number, channels: number, odd: number[] = []): FloatImage => {
+    const random = rng(2342);
+    const data = Float32Array.from({ length: width * height * channels }, () => random() * 40 - 20);
+    odd.forEach((value, i) => (data[i * 7] = value));
+    return { width, height, channels, data };
+  };
+
+  it.each([
+    ['one pixel', noisy(1, 1, 3)],
+    ['an odd size', noisy(7, 5, 3)],
+    ['an even count', noisy(8, 4, 2)],
+    ['one channel', noisy(9, 3, 1)],
+    ['NaN, an infinity and signed zeros', noisy(6, 5, 3, [Number.NaN, Number.POSITIVE_INFINITY, -0, 0])],
+  ])('gives the numbers of per-channel copies for %s', (_name, img) => {
+    const channel = (band: Float32Array, c: number) =>
+      Array.from({ length: band.length / img.channels }, (_, i) => band[i * img.channels + c]!);
+    const gain = swtNoiseGain(2).detail;
+    const dec = swtDecompose(img, { levels: 2 });
+    const sigmas = Array.from({ length: img.channels }, (_, c) => referenceMad(channel(dec.details[0]!, c)) / gain[0]!);
+
+    const result = swtDenoise(img, { levels: 2 });
+
+    expect(result.noiseSigma).toEqual(sigmas);
+    expect(result.thresholds).toEqual(
+      [0, 1].map((j) => sigmas.map((sigma, c) => referenceBayes(channel(dec.details[j]!, c), sigma * gain[j]!)))
+    );
+  });
+
+  describe('allocations', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    /** Runs `work` and returns how many typed arrays of `length` elements it made, by kind. */
+    const made = (length: number, work: () => void) => {
+      const counts = { float32: 0, float64: 0 };
+      vi.stubGlobal(
+        'Float32Array',
+        class extends Float32Array {
+          constructor(...args: unknown[]) {
+            super(...(args as [number]));
+            if (this.length === length) counts.float32 += 1;
+          }
+        }
+      );
+      vi.stubGlobal(
+        'Float64Array',
+        class extends Float64Array {
+          constructor(...args: unknown[]) {
+            super(...(args as [number]));
+            if (this.length === length) counts.float64 += 1;
+          }
+        }
+      );
+      work();
+      vi.unstubAllGlobals();
+      return counts;
+    };
+
+    it.each([
+      ['an estimated', {}, 1],
+      ['a given', { noiseSigma: 2 }, 0],
+      ['the universal threshold and a given', { noiseSigma: 2, threshold: 'universal' as const }, 0],
+    ])('copies no channel band with %s noise level', (_name, options, scratch) => {
+      const img = noisy(8, 6, 3);
+
+      expect(made(48, () => swtDenoise(img, { levels: 3, ...options }))).toEqual({ float32: 0, float64: scratch });
+    });
+  });
+
+  it('leaves the values given to madSigma as they were', () => {
+    const plain = [5, -1, 3, 2, 0];
+    const backing = Float32Array.from([9, 5, -1, 3, 2, 0, 9]);
+    madSigma(plain);
+    madSigma(backing.subarray(1, 6));
+
+    expect(plain).toEqual([5, -1, 3, 2, 0]);
+    expect(Array.from(backing)).toEqual([9, 5, -1, 3, 2, 0, 9]);
   });
 });

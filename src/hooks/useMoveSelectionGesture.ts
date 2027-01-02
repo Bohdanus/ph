@@ -13,7 +13,15 @@ import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { toolProcessors } from '../tools/toolProcessors.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot, isPointInSelection } from '../util/selection.ts';
 import { beginCommandStatus, commandStatusScope, reportCommandRefusal } from './command-status-store.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from './document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+  type DocumentGestureReceiptSlot,
+} from './document-gesture.ts';
+import { useGesturePreview } from './useGesturePreview.ts';
 import {
   RASTER_COMMAND_OK,
   type RasterCommandRefusal,
@@ -130,6 +138,7 @@ function pixelRefusal(layer: Layer, base: MoveBase): RasterCommandRefusal | null
 
 type Drag = {
   pointerId: number;
+  receipt: DocumentGestureReceipt | null;
   target: HTMLElement;
   layer: Layer;
   selection: Selection;
@@ -224,15 +233,16 @@ export function useMoveSelectionGesture() {
   const { documentId, documentRevision, branchRevision, historyIndex } = store;
   const { cancelLayerPreview, tempUpdateLayer } = layerWriter;
   const dragRef = useRef<Drag | null>(null);
+  const gesturePreview = useGesturePreview();
 
   /** Drop the drag and everything it holds. The preview goes too unless its commit consumed it. */
   const settle = (drag: Drag, keepPreview = false) => {
     if (dragRef.current === drag) dragRef.current = null;
     try {
-      if (!keepPreview) cancelLayerPreview(drag.layer.id);
+      if (!keepPreview && gesturePreview.mayDrop(drag.receipt)) cancelLayerPreview(drag.layer.id);
     } finally {
-      clearSelectionDragPreview();
-      releaseDocumentGesture('layer-transform', drag.pointerId);
+      clearSelectionDragPreview(drag);
+      releaseDocumentGesture('layer-transform', drag.pointerId, drag.receipt);
       try {
         drag.target.releasePointerCapture?.(drag.pointerId);
       } catch {
@@ -267,7 +277,8 @@ export function useMoveSelectionGesture() {
 
   /** Bring the drag to `point`. `false` when it was ended instead. */
   const dragTo = (drag: Drag, point: Point): boolean => {
-    if (!isCurrent(drag)) {
+    // A claim taken from this drag ends it here: nothing more is previewed, and nothing will commit.
+    if (!holdsDocumentGesture(drag.receipt) || !isCurrent(drag)) {
       settle(drag);
       return false;
     }
@@ -288,18 +299,23 @@ export function useMoveSelectionGesture() {
     const previewed =
       (delta.x !== 0 || delta.y !== 0) &&
       !pageIsBusy() &&
-      tempUpdateLayer({ id: drag.layer.id, toolArgs: moveArgs(drag.base, drag.selection, delta) }) !== false;
+      gesturePreview.write(() =>
+        tempUpdateLayer({ id: drag.layer.id, toolArgs: moveArgs(drag.base, drag.selection, delta) })
+      ) !== false;
     // What cannot be shown moves neither the pixels nor the ants: both show the untouched layer, never an older position.
     if (!previewed) cancelLayerPreview(drag.layer.id);
     drag.shown = previewed || (delta.x === 0 && delta.y === 0);
     const shown = previewed ? delta : { x: 0, y: 0 };
-    publishSelectionDragPreview({
-      kind: 'follow',
-      selection: {
-        ...drag.selection,
-        pos: { ...drag.selection.pos, x: drag.selection.pos.x + shown.x, y: drag.selection.pos.y + shown.y },
+    publishSelectionDragPreview(
+      {
+        kind: 'follow',
+        selection: {
+          ...drag.selection,
+          pos: { ...drag.selection.pos, x: drag.selection.pos.x + shown.x, y: drag.selection.pos.y + shown.y },
+        },
       },
-    });
+      drag
+    );
     return true;
   };
 
@@ -317,10 +333,12 @@ export function useMoveSelectionGesture() {
         if (reason) report(reason);
         return true;
       }
-      if (isDocumentGestureOpen() || !claimDocumentGesture('layer-transform', event.pointerId)) return true;
+      const claim: DocumentGestureReceiptSlot = { current: null };
+      if (isDocumentGestureOpen() || !claimDocumentGesture('layer-transform', event.pointerId, claim)) return true;
 
       const drag: Drag = {
         pointerId: event.pointerId,
+        receipt: claim.current,
         target: event.currentTarget,
         layer: activeLayer,
         selection,
@@ -335,6 +353,7 @@ export function useMoveSelectionGesture() {
         historyIndex,
       };
       dragRef.current = drag;
+      gesturePreview.forget();
       if (!isCurrent(drag)) {
         settle(drag);
         return true;

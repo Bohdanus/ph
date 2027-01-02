@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import type { ImageSaveResponse } from '../../contexts/useFile.tsx';
 import { PRIMARY_BUTTON, DIALOG_SECONDARY_BUTTON } from '../ToolbarsRight/buttonStyles.ts';
 import { DEFAULT_JPEG_QUALITY, IMAGE_FORMATS, PSD_FORMAT } from '../../constants/imageFormats.ts';
@@ -16,8 +16,13 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
   const [jpegQuality, setJpegQuality] = useState(DEFAULT_JPEG_QUALITY);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // Answers a second press or an edit that arrives before `saving` has been drawn. Dismissal stays open throughout,
+  // so that an encode that never returns cannot trap the user here.
+  const submittingRef = useRef(false);
 
   const handleSave = async () => {
+    if (submittingRef.current) return;
+    submittingRef.current = true;
     setSaving(true);
     setSaveError(null);
     try {
@@ -32,6 +37,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
       const detail = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
       setSaveError(detail ? `Unable to save the file: ${detail}` : 'Unable to save the file. Please try again.');
     } finally {
+      submittingRef.current = false;
       setSaving(false);
     }
   };
@@ -81,7 +87,10 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
                 className="w-full rounded border px-3 py-2 leading-tight text-gray-700 shadow focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
                 id="filenameInput"
                 value={fileName}
+                readOnly={saving}
                 onChange={(e) => {
+                  // The save in flight took these values; changing one now would show something it will not write.
+                  if (submittingRef.current) return;
                   setSaveError(null);
                   setFileName(e.target.value);
                 }}
@@ -96,7 +105,9 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
                 className="w-full rounded border px-3 py-2 leading-tight text-gray-700 shadow focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
                 id="formatSelect"
                 value={format}
+                disabled={saving}
                 onChange={(e) => {
+                  if (submittingRef.current) return;
                   setSaveError(null);
                   setFormat(e.target.value);
                 }}
@@ -123,6 +134,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
                     step="0.01"
                     value={jpegQuality}
                     onChange={(e) => {
+                      if (submittingRef.current) return;
                       setSaveError(null);
                       setJpegQuality(Number(e.target.value));
                     }}

@@ -18,6 +18,7 @@ import {
   syncRulerFrame,
   useRulerMeasurement,
 } from '../../tools/ruler-measurement-store.ts';
+import { isAcceptedPhoto } from './samplingSource.ts';
 
 type RulerToolAreaProps = {
   className?: string;
@@ -162,7 +163,8 @@ export const drawRulerRule = (ctx: CanvasRenderingContext2D, measurement: RulerM
  * constraint while Shift is held, and pointer-up leaves the line standing.
  */
 export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) => {
-  const [{ containerRef, totalSize, documentId, documentFrame: frame, viewState }] = useStore();
+  const [{ containerRef, totalSize, documentId, documentRevision, documentFrame: frame, viewState, getCurrentState }] =
+    useStore();
   const { toolArgs } = useCurrentTool();
   const measurement = useRulerMeasurement();
 
@@ -178,8 +180,18 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   const draftPointerIdRef = useRef<number | null>(null);
   /** `rulerEpoch()` when the gesture began. */
   const draftEpochRef = useRef(0);
-  /** The gesture in progress, or none once the store shows another photo's line. */
-  const liveDraft = (): RulerDraft | null => (draftEpochRef.current === rulerEpoch() ? draftRef.current : null);
+  /**
+   * PEWORK-2375: the photo this render shows. The Store can accept another one while this area is still in the DOM, and its
+   * handlers and effects then change nothing.
+   */
+  const rendered = { documentId, documentRevision, documentFrame: frame };
+  /** The photo the gesture began on. */
+  const draftPhotoRef = useRef(rendered);
+  /** The gesture in progress, or none once another photo was accepted or its line is the one shown. */
+  const liveDraft = (): RulerDraft | null =>
+    draftEpochRef.current === rulerEpoch() && isAcceptedPhoto(getCurrentState(), draftPhotoRef.current)
+      ? draftRef.current
+      : null;
 
   // The overlay is drawn in document pixels and shown through the contain fit AND the view zoom, so a
   // rule that is one screen pixel wide divides by both (logical scale, not DPR: the backing-store ratio
@@ -192,15 +204,18 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   // Another document, or another origin or size of this one: the line is dropped rather than shown on
   // a document it was not drawn on. See the store's own doc.
+  const { x, y, width, height } = frame;
   useEffect(() => {
-    syncRulerFrame({ documentId, x: frame.x, y: frame.y, width: frame.width, height: frame.height });
+    // A render the Store has moved past would drop the line of the photo now accepted.
+    const shown = { documentId, documentRevision, documentFrame: { x, y, width, height } };
+    if (isAcceptedPhoto(getCurrentState(), shown)) syncRulerFrame({ documentId, x, y, width, height });
     // A gesture in progress belongs to the document it began on; its `before` must not be restored onto another.
     if (draftPointerIdRef.current !== null) {
       draftRef.current = null;
       draftPointerIdRef.current = null;
       releasePointer();
     }
-  }, [documentId, frame.x, frame.y, frame.width, frame.height, releasePointer]);
+  }, [documentId, documentRevision, x, y, width, height, getCurrentState, releasePointer]);
 
   useEffect(() => {
     const ctx = overlayCtxRef?.current;
@@ -264,8 +279,15 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (toolArgs.toolName !== 'ruler') return;
+    if (!isAcceptedPhoto(getCurrentState(), rendered)) return;
     if (!isPointerDownValid(event)) return;
+    // Admitting the press takes capture and can settle an earlier gesture, so ask again before reading the line.
+    if (!isAcceptedPhoto(getCurrentState(), rendered)) {
+      releasePointer();
+      return;
+    }
     event.preventDefault();
+    draftPhotoRef.current = rendered;
     draftEpochRef.current = rulerEpoch();
     draftPointerIdRef.current = event.pointerId;
 
