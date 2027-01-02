@@ -90,6 +90,8 @@ create index publication_receipts_current on public.publication_receipts (work_i
 -- implementation: the named paths, exactly as in the pinned accepted scope, must be published.
 -- read-only-recovery, test-only: the declarer states that the dependent's work changes no product code and does not need
 -- the prerequisite published. The note says why. The prerequisite must still be settled.
+-- Every row is about the dependent as it was written then: declared_for is its card_declaration_mark. Once the
+-- dependent's title, body, lane or dependencies change, the row stops counting until it is declared again.
 create table public.dependency_requirements (
   dependent_code text not null check (dependent_code ~ '^PEWORK-[1-9][0-9]*$'),
   dependency_code text not null check (dependency_code ~ '^PEWORK-[1-9][0-9]*$'),
@@ -97,6 +99,7 @@ create table public.dependency_requirements (
   accepted_scope_id bigint references public.accepted_scopes(id),
   required_paths text[],
   note text,
+  declared_for text not null,
   declared_by uuid not null references public.agents(id),
   declared_at timestamptz not null default now(),
   primary key (dependent_code, dependency_code),
@@ -201,9 +204,20 @@ $$;
 create trigger publication_receipts_check before insert on public.publication_receipts
   for each row execute function public.check_publication_receipt();
 
+-- What a card asks for. Claims, attempts, leases, state and evidence do not change it.
+create function public.card_declaration_mark(p_code text) returns text
+language sql stable security invoker set search_path = public, pg_temp as $$
+  select encode(sha256(convert_to(jsonb_build_array(w.title, w.body, w.lane, to_jsonb(w.dependencies))::text, 'UTF8')), 'hex')
+  from public.work_items w where w.code = p_code
+$$;
+
 create function public.check_dependency_requirement() returns trigger
 language plpgsql volatile set search_path = public, pg_temp as $$
 begin
+  if new.declared_for is distinct from public.card_declaration_mark(new.dependent_code) then
+    raise exception 'dependency requirement: % changed since it was read; read it again', new.dependent_code
+      using errcode = 'check_violation';
+  end if;
   if new.accepted_scope_id is not null and not exists (
        select 1 from public.accepted_scopes s
        where s.id = new.accepted_scope_id and s.work_item_code = new.dependency_code
@@ -231,7 +245,7 @@ alter table public.publication_receipts enable row level security;
 alter table public.dependency_requirements enable row level security;
 
 -- Empty means every edge is proven. A PEDEC edge is proven by the approved, unsuperseded decision itself. Every
--- other edge needs a PEWORK prerequisite in a settled state and a declared requirement. For implementation work that
+-- other edge needs a PEWORK prerequisite in a settled state and a requirement declared for the dependent as it is. For implementation work that
 -- means a paired receipt of the prerequisite's current accepted scope, in which every required path is still the object
 -- the requirement pinned. That comparison is the only equivalence: a later scope that kept those objects also counts.
 create function public.dependency_publication_blockers(p_code text, p_dependencies text[]) returns text[]
@@ -249,6 +263,8 @@ language sql stable security invoker set search_path = public, pg_temp as $$
         when prerequisite.state not in ('Review', 'Ready for publication', 'Done')
           then 'prerequisite-unresolved:' || edge.code
         when requirement.dependency_code is null then 'publication-requirement-missing:' || edge.code
+        when requirement.declared_for is distinct from public.card_declaration_mark(p_code)
+          then 'publication-requirement-outdated:' || edge.code
         when requirement.work_scope <> 'implementation' then null
         when scope.id is null then 'accepted-scope-missing:' || edge.code
         when scope.attempt <> prerequisite.attempt then 'accepted-scope-wrong-attempt:' || edge.code
@@ -289,8 +305,9 @@ begin
   if new.state not in ('Claimed', 'In progress') then return new; end if;
   if tg_op = 'UPDATE' then
     if old.state in ('Claimed', 'In progress') then return new; end if;
-    if new.dependencies is distinct from old.dependencies then
-      raise exception 'dependency publication: a claim or resume cannot change the dependencies of %', new.code
+    -- The predicate reads the card as it was before this update.
+    if (new.title, new.body, new.lane, new.dependencies) is distinct from (old.title, old.body, old.lane, old.dependencies) then
+      raise exception 'dependency publication: a claim or resume cannot change the title, body, lane or dependencies of %', new.code
         using errcode = 'check_violation';
     end if;
   end if;
@@ -322,13 +339,14 @@ begin
     if role_name = 'public' or exists (select 1 from pg_roles where rolname = role_name) then
       execute format('revoke all on public.accepted_scopes, public.publication_receipts, public.dependency_requirements from %s', role_name);
       execute format('revoke all on sequence public.accepted_scopes_id_seq, public.publication_receipts_id_seq from %s', role_name);
-      execute format('revoke all on function public.lock_publication_proof(), public.hold_settled_card(text), public.check_accepted_scope(), public.check_publication_receipt(), public.check_dependency_requirement(), public.guard_dependency_publication(), public.dependency_publication_blockers(text, text[]), public.publication_rework_mark(text) from %s', role_name);
+      execute format('revoke all on function public.lock_publication_proof(), public.hold_settled_card(text), public.check_accepted_scope(), public.check_publication_receipt(), public.check_dependency_requirement(), public.guard_dependency_publication(), public.dependency_publication_blockers(text, text[]), public.publication_rework_mark(text), public.card_declaration_mark(text) from %s', role_name);
     end if;
   end loop;
   if exists (select 1 from pg_roles where rolname = 'service_role') then
     grant select on public.accepted_scopes, public.publication_receipts, public.dependency_requirements to service_role;
     grant execute on function public.dependency_publication_blockers(text, text[]) to service_role;
     grant execute on function public.publication_rework_mark(text) to service_role;
+    grant execute on function public.card_declaration_mark(text) to service_role;
   end if;
 end
 $grants$;

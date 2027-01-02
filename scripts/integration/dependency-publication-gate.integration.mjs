@@ -184,17 +184,18 @@ const publish = async (
     [code, attempt ?? at.attempt, at.scope, at.replaces, candidate, TIP, manifest, ACTOR]
   );
 };
+const markOf = async (code) => (await db.query('select card_declaration_mark($1) as mark', [code])).rows[0].mark;
 const require_ = async (dependent, dependency, paths = ['src/a.ts'], scope) =>
   db.query(
     `insert into dependency_requirements(dependent_code,dependency_code,work_scope,accepted_scope_id,required_paths,
-       declared_by) values ($1,$2,'implementation',$3,$4,$5)`,
-    [dependent, dependency, scope ?? (await basis(dependency)).scope, paths, ACTOR]
+       declared_by,declared_for) values ($1,$2,'implementation',$3,$4,$5,$6)`,
+    [dependent, dependency, scope ?? (await basis(dependency)).scope, paths, ACTOR, await markOf(dependent)]
   );
-const classify = (dependent, dependency, workScope, note = 'repairs its own open pull request') =>
+const classify = async (dependent, dependency, workScope, note = 'repairs its own open pull request', mark) =>
   db.query(
-    `insert into dependency_requirements(dependent_code,dependency_code,work_scope,note,declared_by)
-     values ($1,$2,$3,$4,$5)`,
-    [dependent, dependency, workScope, note, ACTOR]
+    `insert into dependency_requirements(dependent_code,dependency_code,work_scope,note,declared_by,declared_for)
+     values ($1,$2,$3,$4,$5,$6)`,
+    [dependent, dependency, workScope, note, ACTOR, mark ?? (await markOf(dependent))]
   );
 const STALE = { code: '23514', message: /changed since it was read/ };
 const OTHER_SCOPE = { code: '23514', message: /not the commit and paths of accepted scope/ };
@@ -483,6 +484,68 @@ test('read-only recovery and test-only work is released only by an explicit, rea
   });
 });
 
+const REVISIONS = {
+  title: "title='Build the feature'",
+  body: "body='P1 | now change product code'",
+  lane: "lane='editor'",
+  dependencies: "dependencies='{PEWORK-1,PEDEC-1}'",
+};
+for (const workScope of ['read-only-recovery', 'test-only', 'implementation']) {
+  test(`a ${workScope} edge counts only for the dependent as it was declared`, async () => {
+    await item('PEWORK-1', 'Review');
+    await accept('PEWORK-1');
+    await publish('PEWORK-1');
+    await db.query("insert into decisions values ('PEDEC-1','Approved',null)");
+    const declare = (mark) =>
+      workScope === 'implementation'
+        ? require_('PEWORK-2', 'PEWORK-1')
+        : classify('PEWORK-2', 'PEWORK-1', workScope, 'why', mark);
+    await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
+    await declare();
+    const start = () => transition('PEWORK-2', 'In progress');
+    // Unchanged, it survives evidence, a claim with its new attempt, a release, a second claim and a resume.
+    await service.query("update work_items set evidence='a note' where code='PEWORK-2'");
+    await claim('PEWORK-2');
+    await transition('PEWORK-2', 'Proposed');
+    await claim('PEWORK-2');
+    await transition('PEWORK-2', 'In progress', service, 2);
+    await transition('PEWORK-2', 'Blocked', service, 2);
+    await transition('PEWORK-2', 'In progress', service, 2);
+    await db.query("update work_items set attempt=1 where code='PEWORK-2'");
+    for (const [field, change] of Object.entries(REVISIONS)) {
+      const stale = await markOf('PEWORK-2');
+      // Running work is not stopped by the revision, its lease renews, and its next start is judged again.
+      await service.query(`update work_items set ${change} where code='PEWORK-2'`);
+      await start();
+      await transition('PEWORK-2', 'Blocked');
+      assert.deepEqual(await blockers('PEWORK-2'), ['publication-requirement-outdated:PEWORK-1'], field);
+      await assertUnchanged('PEWORK-2', start, /publication-requirement-outdated:PEWORK-1/);
+      await force('PEWORK-2', 'Proposed');
+      await assertRefused('PEWORK-2', /publication-requirement-outdated:PEWORK-1/);
+      await force('PEWORK-2', 'Blocked');
+      // A declaration for the card as it was before is refused; one for the card as it is admits it.
+      await db.query("delete from dependency_requirements where dependent_code='PEWORK-2'");
+      if (workScope !== 'implementation') await assert.rejects(declare(stale), STALE);
+      await declare();
+      await start();
+    }
+  });
+}
+
+test('a start cannot revise the card in the same statement', async () => {
+  await item('PEWORK-1', 'Review');
+  await item('PEWORK-2', 'Blocked', ['PEWORK-1']);
+  await classify('PEWORK-2', 'PEWORK-1', 'test-only');
+  for (const [field, change] of Object.entries(REVISIONS)) {
+    const revise = () =>
+      service.query(
+        `update work_items set state='In progress', claimed_until=now()+interval '1 hour', ${change}
+         where code='PEWORK-2'`
+      );
+    await assertUnchanged('PEWORK-2', revise, /cannot change the title, body, lane or dependencies/, field);
+  }
+});
+
 test('a fresh resume passes the same predicate as a claim, and a refusal changes nothing', async () => {
   for (const [index, state] of ['Blocked', 'Review', 'Ready for publication'].entries()) {
     const [dependency, dependent] = [`PEWORK-${10 + index}`, `PEWORK-${20 + index}`];
@@ -567,7 +630,7 @@ test('direct SQL cannot claim past the gate or drop the edges while claiming', a
       [ACTOR]
     );
   await assert.rejects(raw(), /may not start/);
-  await assert.rejects(raw(", dependencies='{}'"), /cannot change the dependencies/);
+  await assert.rejects(raw(", dependencies='{}'"), /cannot change the title, body, lane or dependencies/);
   await assert.rejects(
     service.query(
       `insert into work_items(code,state,dependencies,owner_agent_id,claimed_until)
@@ -626,7 +689,7 @@ test('no role can execute or write what it was not granted, whatever the default
     from pg_proc p, pg_roles r
     where p.proname in ('dependency_publication_blockers','guard_dependency_publication','lock_publication_proof',
         'hold_settled_card','check_accepted_scope','check_publication_receipt','check_dependency_requirement',
-        'publication_rework_mark')
+        'publication_rework_mark','card_declaration_mark')
       and r.rolname in ('anon','authenticated','service_role') and has_function_privilege(r.rolname, p.oid, 'execute')
     union all
     select c.relname || ':' || r.rolname || ':write'
@@ -635,6 +698,7 @@ test('no role can execute or write what it was not granted, whatever the default
       and r.rolname in ('anon','authenticated','service_role')
       and has_table_privilege(r.rolname, c.oid, 'insert,update,delete,truncate')`);
   assert.deepEqual(rows.map((found) => found.grant).sort(), [
+    'card_declaration_mark:service_role',
     'dependency_publication_blockers:service_role',
     'publication_rework_mark:service_role',
   ]);

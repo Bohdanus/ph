@@ -146,12 +146,14 @@ On application, every card with a `PEWORK-` dependency is refused until each edg
 
    It returns the `accepted_scope_id`. Cite that number in the handoff: it is the scope generation. **Whenever the accepted commit or required paths change, record a new scope, also when the card stays settled.** The newest scope is the current one and every receipt for an earlier one stops counting at once. Going back to work also spends the scope.
 
-2. **Declare the edge.** For implementation work, name the paths the dependent needs, as they are in one accepted scope:
+2. **Declare the edge.** Read the dependent's card and `select public.card_declaration_mark('PEWORK-2');`, the fingerprint of its title, body, lane and dependencies. For implementation work, name the paths the dependent needs, as they are in one accepted scope:
 
    ```sql
-   insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, accepted_scope_id, required_paths, declared_by)
-   values ('PEWORK-2', 'PEWORK-1', 'implementation', 12, array['scripts/lib/a.mjs'], '<agent uuid>');
+   insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, accepted_scope_id, required_paths, declared_for, declared_by)
+   values ('PEWORK-2', 'PEWORK-1', 'implementation', 12, array['scripts/lib/a.mjs'], '<fingerprint>', '<agent uuid>');
    ```
+
+   A row counts only for the dependent as it was when declared. Once its title, body, lane or dependencies change, even by a typo fix, the blocker is `publication-requirement-outdated`: read the card, then delete the row and declare it again. Claims, new attempts, resumes and evidence do not change the fingerprint. Work already running goes on, and its next start is judged again.
 
    A later scope of the prerequisite satisfies the edge only if it still has the same git object at each of these paths. Otherwise the blocker is `required-scope-changed`, and somebody has to look at the change and declare the edge again.
 
@@ -171,11 +173,11 @@ Read from King first and look at git second, and never edit a printed statement.
 Some work on a dependent changes no product code: repairing or reviewing its own open pull request, a read-only inventory, a test. It is released only by an explicit row with a reason, never by words in the card:
 
 ```sql
-insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, note, declared_by)
-values ('PEWORK-2', 'PEWORK-1', 'read-only-recovery', 'reviews the open pull request 55', '<agent uuid>');
+insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, note, declared_for, declared_by)
+values ('PEWORK-2', 'PEWORK-1', 'read-only-recovery', 'reviews the open pull request 55', '<fingerprint>', '<agent uuid>');
 ```
 
-`work_scope` is `read-only-recovery` or `test-only`. The row covers one edge, and the prerequisite must still be settled. `pickup()` returns such edges in `non_implementation_dependencies`; whoever claims by name has to read the row. The database cannot see what the worker then does, so update the row to `implementation` before the card turns into implementation work.
+`work_scope` is `read-only-recovery` or `test-only`. The row covers one edge, and the prerequisite must still be settled. `pickup()` returns such edges in `non_implementation_dependencies`; whoever claims by name has to read the row. Rewriting the card, for example into implementation work, spends the row like any other. The database cannot see a worker who goes beyond an unchanged card.
 
 ### Limits
 
