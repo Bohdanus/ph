@@ -101,7 +101,7 @@ import {
   sortRoundRect,
   sortedRectToPos,
   textRasterBox,
-  turnedTextRasterFits,
+  textRasterFits,
 } from '../util/rect.ts';
 import type { Optional } from '../util/type-utils.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
@@ -1117,14 +1117,16 @@ export const useLayers = () => {
   };
   /**
    * A turned text raster too large to allocate is refused before anything is built; the draft and the layer stay as they
-   * were. Replay never asks: what History holds was admitted when it was recorded.
+   * were. Measured at the scale History redraws it at. Replay never asks: what History holds was admitted when recorded.
    */
-  const refusesTurnedText = (args: object, size: Size, backingScale: number): boolean => {
-    const { toolName, angle = 0 } = args as Partial<TextToolArgs>;
-    if (toolName !== 'text' || turnedTextRasterFits(size, angle, backingScale)) return false;
-    reportCommandRefusal(TURNED_TEXT_TOO_LARGE, commandStatusScope(getCurrentState()));
-    return true;
+  const refusesTurnedText = (source: ToolLayerSource): boolean => {
+    if (source.kind !== 'tool' || source.args.toolName !== 'text' || !('pos' in source)) return false;
+    const box = (source.args as TextToolArgs).rect;
+    return Boolean(box) && !textRasterFits(source.pos, box!, source.backingScale ?? dpr);
   };
+
+  const reportTurnedTextRefusal = () =>
+    reportCommandRefusal(TURNED_TEXT_TOO_LARGE, commandStatusScope(getCurrentState()));
 
   const buildLayerFromTool = (
     sourceArgs: Optional<FullArgs, 'pos'>,
@@ -1172,7 +1174,7 @@ export const useLayers = () => {
       } as ToolLayerSource; // clone args anyway
     }
 
-    if ('pos' in source && refusesTurnedText(source.args, source.pos, backingScale)) return null;
+    if (refusesTurnedText(source)) return null;
     const newLayer = createLayerSource({ layers: currentLayers, source, backingScale, issuedNames: namesInHistory() });
     return { newLayer, source };
   };
@@ -1205,7 +1207,10 @@ export const useLayers = () => {
     }
     const currentLayers = current.layers;
     const built = buildLayerFromTool(sourceArgs, dpr, currentLayers);
-    if (!built) return null;
+    if (!built) {
+      reportTurnedTextRefusal();
+      return null;
+    }
     const { newLayer, source } = built;
 
     // A refused write may give back its private raster, but a creator can already have shared it through a cache. Once accepted
@@ -1262,7 +1267,7 @@ export const useLayers = () => {
     ) {
       return layer;
     }
-    if (refusesTurnedText(nextArgs, nextSource.pos, nextSource.backingScale ?? 1)) return null;
+    if (refusesTurnedText(nextSource)) return null;
     // Render the replacement before returning it so export uses the same source and raster.
     let rebuilt: Layer;
     try {
@@ -1309,6 +1314,7 @@ export const useLayers = () => {
     const currentLayers = current.layers;
     const layer = currentLayers[id];
     const nextLayer = buildReplacementLayerSource(id, source, currentLayers);
+    if (!nextLayer && refusesTurnedText(source)) reportTurnedTextRefusal();
     if (!layer || !nextLayer) return null;
     if (nextLayer === layer) {
       delete previewLayersRef.current[id];
@@ -2269,6 +2275,8 @@ export const useLayers = () => {
           },
           pos,
         };
+        // A draft that cannot be drawn is not saved; the committed layers still are.
+        if (refusesTurnedText(source)) return layers;
         const replaced = buildReplacementLayerSource(activeLayer.id, source);
         return replaced ? { ...layers, [activeLayer.id]: replaced } : null;
       }
@@ -2283,7 +2291,7 @@ export const useLayers = () => {
       },
       dpr
     );
-    return built ? { ...layers, [built.newLayer.id]: built.newLayer } : null;
+    return built ? { ...layers, [built.newLayer.id]: built.newLayer } : layers;
   };
 
   const activeTextEditArgs = () => {
@@ -3074,7 +3082,7 @@ export const useLayers = () => {
 
       const width = Math.ceil(position.width);
       const height = Math.ceil(position.height);
-      if (width <= 0 || height <= 0 || !turnedTextRasterFits(position, args.angle ?? 0, 1)) {
+      if (width <= 0 || height <= 0 || !textRasterFits(position, localRect, 1)) {
         return clearAndReportUnavailable();
       }
 

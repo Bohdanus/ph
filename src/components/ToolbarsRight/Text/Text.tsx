@@ -5,7 +5,7 @@ import {
   canvasRectToLocal as toLocal,
   sortedRectToPos,
   textRasterBox,
-  turnedTextRasterFits,
+  textRasterFits,
 } from '../../../util/rect.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
@@ -389,8 +389,8 @@ const Text: React.FC<{}> = () => {
     };
     const editsActiveLayer =
       activeTextLayer !== null && (Boolean(editingLayerId) || startsAtTextOrigin(activeTextLayer, measuredRect, frame));
-    // Asked here too, so Apply names the reason: an edit redraws at scale 1, a new layer at the screen's.
-    if (!turnedTextRasterFits(pos, commitArgs.angle ?? 0, editsActiveLayer ? 1 : dpr)) {
+    // Asked here too, so Apply names the reason; History redraws the layer at the screen's scale.
+    if (!textRasterFits(pos, measuredRect, dpr)) {
       return reportCommandRefusal(TURNED_TEXT_TOO_LARGE, scope);
     }
     if (editsActiveLayer && activeLayer && activeTextLayer) {

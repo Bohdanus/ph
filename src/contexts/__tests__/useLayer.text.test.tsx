@@ -1197,7 +1197,40 @@ describe('useLayers text commit idempotency boundary', () => {
     expect(createLayerSource).toHaveBeenCalledTimes(1);
     expect(result.current.store.history).toHaveLength(accepted);
     expect(result.current.store.currentArgs.current).toBe(turnedInPlace);
+
+    // Autosave keeps saving what is committed, without the draft and without a word about it.
+    report.mockClear();
+    for (const draft of [long, turnedInPlace]) {
+      act(() => {
+        result.current.store.currentArgs.current = draft;
+      });
+      expect(Object.keys(result.current.layers.getLayersForAutosave() ?? {})).toEqual(['mock-layer-1']);
+    }
+    expect(createLayerSource).toHaveBeenCalledTimes(1);
+    expect(report).not.toHaveBeenCalled();
     report.mockRestore();
+  });
+
+  it('holds a replacement to the scale History redraws it at', () => {
+    vi.stubGlobal('devicePixelRatio', 2);
+    const result = setupTextTool();
+    const commit = (args: ReturnType<typeof makeTextArgs>) => {
+      let committed: unknown;
+      act(() => {
+        result.current.store.currentArgs.current = args;
+      });
+      act(() => {
+        committed = result.current.layers.commitDirtyTool();
+      });
+      return committed;
+    };
+    const line = { x1: 0, y1: 0, x2: 7000, y2: 80 };
+
+    expect(commit(makeTextArgs({ rect: line }))).not.toBeNull();
+    // Turned between the quarters it covers 25M pixels, 100M at the screen's scale.
+    expect(commit(makeTextArgs({ rect: line, angle: 45, editingLayerId: 'mock-layer-1' }))).toBeNull();
+    expect(createLayerSource).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
   });
 
   it('replaces the selected text layer when the same text is applied again', () => {

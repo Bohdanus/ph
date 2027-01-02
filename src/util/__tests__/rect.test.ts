@@ -13,7 +13,7 @@ import {
   angleFromCenter,
   rectCenter,
   textRasterBox,
-  turnedTextRasterFits,
+  textRasterFits,
   rotatePointAround,
 } from '../rect.ts';
 import type { RectXY, RectXYSorted, Pos, Size } from '../../contexts/general-types.ts';
@@ -1186,19 +1186,21 @@ describe('calculateNewRect', () => {
     expect(result.x2).toBe(300 + 2 * TEXT_PADDING);
   });
 
-  describe('turnedTextRasterFits', () => {
-    // 8192 square is exactly what one materialization may ask for.
-    const limit = { width: 8192, height: 8192 };
+  describe('textRasterFits', () => {
+    const box = (width: number, height: number) => ({ x1: 0, y1: 0, x2: width, y2: height });
 
-    it('holds a turned raster to one materialization, counting the backing scale', () => {
-      expect(turnedTextRasterFits(limit, 45, 1)).toBe(true);
-      expect(turnedTextRasterFits({ width: 8192.5, height: 8192 }, 45, 1)).toBe(false);
-      expect(turnedTextRasterFits(limit, 45, 2)).toBe(false);
-      expect(turnedTextRasterFits({ width: 80, height: 10_000 }, 90, 2)).toBe(true);
+    it('holds a raster larger than its box to one materialization, counting the backing scale', () => {
+      // 8192 square is exactly what one materialization may ask for.
+      const long = box(11_000, 80);
+      expect(textRasterFits({ width: 8192, height: 8192 }, long, 1)).toBe(true);
+      expect(textRasterFits({ width: 8192.5, height: 8192 }, long, 1)).toBe(false);
+      expect(textRasterFits({ width: 5040, height: 5040 }, long, 2)).toBe(false);
     });
 
-    it.each([0, 360, -360])('leaves an upright raster (%i) to the limits it already has', (angle) => {
-      expect(turnedTextRasterFits({ width: 20_000, height: 20_000 }, angle, 2)).toBe(true);
+    it('leaves a raster no larger than its box to the limits the box already has', () => {
+      // Upright, and turned a quarter with the pixel that whole-pixel rounding adds to each side.
+      expect(textRasterFits({ width: 20_000, height: 1600 }, box(20_000, 1600), 2)).toBe(true);
+      expect(textRasterFits({ width: 1602, height: 20_001 }, box(19_999.6, 1600), 2)).toBe(true);
     });
   });
 
