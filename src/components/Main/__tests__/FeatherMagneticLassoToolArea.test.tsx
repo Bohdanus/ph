@@ -42,6 +42,19 @@ const h = vi.hoisted(() => ({
   } as unknown as FeatherMagneticLassoToolArgs,
 }));
 
+const segments = vi.hoisted(() => ({ made: vi.fn() }));
+
+vi.mock('../../../util/magneticLasso.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../util/magneticLasso.ts')>();
+  return {
+    ...actual,
+    createMagneticSegment: (input: Parameters<typeof actual.createMagneticSegment>[0]) => {
+      segments.made(input);
+      return actual.createMagneticSegment(input);
+    },
+  };
+});
+
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
   usePointerPosition: () => ({
     getLocalCoords: (event: ReactPointerEvent<HTMLElement>) => ({ x: event.clientX, y: event.clientY }),
@@ -883,6 +896,24 @@ describe('FeatherMagneticLassoToolArea', () => {
       fireEvent.pointerMove(toolArea, { clientX: 52, clientY: 50, altKey });
       rafCallbacks[rafCallbacks.length - 1](performance.now());
     };
+
+    it.each([
+      ['on the edge', false, 49],
+      ['where it was pressed with Alt', true, 44],
+    ])('puts the first anchor %s without building a path to it', (_, altKey, x) => {
+      installEdgeMapCanvas();
+      segments.made.mockClear();
+      const mockCtx = createMockContext();
+      const toolArea = renderArea({ current: mockCtx }).ctx;
+
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 44, clientY: 30, altKey });
+
+      expect(mockCtx.arc).toHaveBeenCalledWith(x, 30, 6, 0, Math.PI * 2);
+      expect(segments.made).not.toHaveBeenCalled();
+      // The next press still solves its segment from that anchor.
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 60, clientY: 60, altKey });
+      expect(segments.made).toHaveBeenCalledWith(expect.objectContaining({ from: { x, y: 30 } }));
+    });
 
     it('snaps the preview onto a strong edge when magnetism is enabled', () => {
       installManualRaf();
