@@ -53,9 +53,9 @@ describe('Color Range saturation optimization', () => {
           const actual = classify({ data, width: 4, height: 1 }, samples, { metric, tolerance, fuzziness });
           expect(actual).toEqual(expected);
           expect(quantizeCoverage(actual)).toEqual(quantizeCoverage(expected));
-          expect(classify({ data, width: 4, height: 1 }, [...samples].reverse(), { metric, tolerance, fuzziness })).toEqual(
-            expected
-          );
+          expect(
+            classify({ data, width: 4, height: 1 }, [...samples].reverse(), { metric, tolerance, fuzziness })
+          ).toEqual(expected);
         }
       }
     }
@@ -63,7 +63,15 @@ describe('Color Range saturation optimization', () => {
 
   it('stops legacy distance reads after a full match, but not inside the fuzzy ramp', () => {
     let reads = 0;
-    const later = { get r() { reads += 1; return 100; }, g: 0, b: 0, a: 255 };
+    const later = {
+      get r() {
+        reads += 1;
+        return 100;
+      },
+      g: 0,
+      b: 0,
+      a: 255,
+    };
     const img = { data: new Uint8ClampedArray([0, 0, 0, 255]), width: 1, height: 1 };
     const exact = { r: 0, g: 0, b: 0, a: 255 };
     classify(img, [exact, later], { metric: LEGACY_METRIC, tolerance: 10, fuzziness: 0.5 });
@@ -77,7 +85,11 @@ describe('Color Range saturation optimization', () => {
     const red = { r: 200, g: 0, b: 0, a: 255 };
     const data = new Uint8ClampedArray([200, 0, 0, 255, 0, 0, 200, 255, 200, 0, 0, 255]);
     const result = selectColorRange({ data, width: 3, height: 1 }, [red], {
-      metric: LEGACY_METRIC, tolerance: 0, fuzziness: 0, contiguous: true, seed: { x: 2, y: 0 },
+      metric: LEGACY_METRIC,
+      tolerance: 0,
+      fuzziness: 0,
+      contiguous: true,
+      seed: { x: 2, y: 0 },
     });
     expect(result.selectedPixelCount).toBe(1);
     expect(result.bounds).toEqual({ x: 2, y: 0, width: 1, height: 1 });
