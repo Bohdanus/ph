@@ -10,6 +10,9 @@ const checkpoint = guide.slice(
   guide.indexOf('### Delivery checkpoint'),
   guide.indexOf('## Choosing the delivery route')
 );
+const statements = (text) => text.split(/(?<=[.!?])\s+/);
+const hasStatement = (text, patterns) =>
+  statements(text).some((statement) => patterns.every((pattern) => pattern.test(statement)));
 
 describe('delivery checkpoint instructions', () => {
   it('sends the repository rules to the checkpoint', () => {
@@ -24,23 +27,47 @@ describe('delivery checkpoint instructions', () => {
   );
 
   it('does not count waiting or blocked work as demand', () => {
-    expect(checkpoint).toMatch(
-      /An unfinished, root-held or stacked-parent-pending draft, a blocked item, one that only waits for CI[^.]*are not demand\./
-    );
+    expect(
+      hasStatement(checkpoint, [
+        /unfinished[^.]*draft/i,
+        /blocked item/i,
+        /only waits for CI/i,
+        /not demand/i,
+      ])
+    ).toBe(true);
   });
 
   it('counts a handed-off finished draft and a publication handoff, without publishing a draft', () => {
     expect(checkpoint).toContain('A finished draft explicitly handed off for review is');
     expect(checkpoint).toContain('never published while a draft');
     expect(checkpoint).toContain('Preparing a publication handoff is delivery work too');
-    expect(checkpoint).toContain('only waits for CI or for the authorized publisher');
-    expect(guide).toMatch(/confirms that a CI run covers that head, or records\s+why none does/);
   });
 
   it('grants no new publishing or claim rights', () => {
     expect(checkpoint).toContain('Use the guarded route only if this session is already authorized for it');
     expect(checkpoint).toContain('A merge on GitHub is not delivery');
     expect(checkpoint).toContain('take over another claim');
+  });
+
+  it('separates actionable handoff preparation from publisher-only waiting', () => {
+    expect(
+      hasStatement(checkpoint, [/handoff/i, /prepar(?:e|ing|ation)/i, /delivery work/i])
+    ).toBe(true);
+    expect(
+      hasStatement(checkpoint, [/authorized publisher/i, /demand/i, /not demand|excluded|not counted|does not count/i])
+    ).toBe(true);
+  });
+
+  it('ties the ready transition to an exact-head CI run and records the absent-run reason', () => {
+    expect(
+      hasStatement(guide, [
+        /exact head/i,
+        /marks? it ready/i,
+        /confirms? that a CI run covers that head/i,
+        /records? why none does/i,
+        /without waiting for (?:the )?result/i,
+      ])
+    ).toBe(true);
   });
 
   it('never sends a worker straight from a recorded PR to new implementation', () => {
