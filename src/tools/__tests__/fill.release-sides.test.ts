@@ -10,11 +10,13 @@ import {
 } from '../../__tests__/fixtures/canvasFaults.ts';
 import { TrackedCanvas, usesAfterRelease } from '../../__tests__/fixtures/trackedCanvas.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
+import { OwnedRasterScratchRetirementError } from '../../contexts/owned-raster-scratch.ts';
 import { createAllLayersFillMask, magicEraser, paintBucket, type FillToolArgs } from '../fill.ts';
 
 /**
  * The scratch surface a fill reads its pixels through is given back after the read, each side once, and a surface that
- * cannot be resized neither replaces the pixels the read found nor the error that stopped it.
+ * cannot be resized refuses the fill (PEWORK-2388) without replacing the error that stopped a read.
  */
 
 const SIZE = { width: 4, height: 3 };
@@ -25,6 +27,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   disarmCanvasFaults();
+  // Owed memory outlives a test unless it is given back.
+  pageView().retryUnsettledMemory();
   vi.unstubAllGlobals();
 });
 
@@ -52,9 +56,6 @@ const RESIZE = [
   ['the height', 'badHeightAll'],
   ['both sides', 'badAll'],
 ] as const;
-
-const fillPixels = (result: [TrackedCanvas]) =>
-  Array.from(result[0].getContext()!.getImageData(0, 0, SIZE.width, SIZE.height).data);
 
 describe.each([
   ['Paint Bucket', paintBucket, args()],
@@ -87,13 +88,10 @@ describe.each([
     expect(releaseAttempts(bitmap)).toEqual({ width: 0, height: 0 });
   });
 
-  it.each(RESIZE)('still answers the same pixels when it cannot resize %s', (_label, resize) => {
-    const clean = fillPixels((run([]).outcome as { result: [TrackedCanvas] }).result);
-
+  it.each(RESIZE)('refuses the fill when it cannot resize %s (PEWORK-2388)', (_label, resize) => {
     const { outcome, mine } = run([{ kind: resize }]);
 
-    expect('result' in outcome).toBe(true);
-    expect(fillPixels((outcome as { result: [TrackedCanvas] }).result)).toEqual(clean);
+    expect(outcome).toEqual({ error: expect.any(OwnedRasterScratchRetirementError) });
     expect(releaseAttempts(mine[1]!)).toEqual({ width: 1, height: 1 });
   });
 
@@ -149,10 +147,10 @@ describe('createAllLayersFillMask reading the composite', () => {
     expect(releasedOncePerSide(mine[0]!)).toBe(true);
   });
 
-  it.each(RESIZE)('still answers the region when it cannot resize %s', (_label, resize) => {
+  it.each(RESIZE)('refuses the region when it cannot resize %s (PEWORK-2388)', (_label, resize) => {
     const { outcome, mine } = run([{ kind: resize }]);
 
-    expect(outcome).toEqual({ match: expect.objectContaining({ bounds: { left: 0, top: 0, right: 3, bottom: 2 } }) });
+    expect(outcome).toEqual({ error: expect.any(OwnedRasterScratchRetirementError) });
     expect(releaseAttempts(mine[0]!)).toEqual({ width: 1, height: 1 });
   });
 

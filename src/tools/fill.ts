@@ -1,4 +1,5 @@
-import { retireCanvas } from '../contexts/retire-canvas.ts';
+import { OwnedRasterScratchRetirementError } from '../contexts/owned-raster-scratch.ts';
+import { retireScratch } from '../contexts/retire-scratch.ts';
 import { createFloodFillMask } from '../util/floodFill.ts';
 import { blendPixel } from '../util/pixels.ts';
 import { selectionCoverage, type SelectionCoverage } from '../util/selection-coverage.ts';
@@ -95,17 +96,24 @@ const parseHexColor = (color: string): [number, number, number] => {
 
 const readSourcePixels = (bitmap: BitmapSource, size: Size): ImageData => {
   const sourceCanvas = new OffscreenCanvas(size.width, size.height);
+  let settled = false;
+  let imageData: ImageData;
   try {
     const context = sourceCanvas.getContext('2d')!;
     context.imageSmoothingEnabled = true;
     context.imageSmoothingQuality = 'high';
     context.drawImage(bitmap, 0, 0, size.width, size.height);
-    return context.getImageData(0, 0, size.width, size.height);
+    imageData = context.getImageData(0, 0, size.width, size.height);
   } finally {
-    // Scratch for this one read; the ImageData does not borrow it. A refused reset must not replace the pixels
-    // being returned or the failure being thrown.
-    retireCanvas(sourceCanvas);
+    // Scratch for this one read; the ImageData does not borrow it. A refused reset stays owed to the page, and a
+    // failure of the read keeps its own error.
+    settled = retireScratch(sourceCanvas);
   }
+  // Nothing more is read or painted beside a surface that is still allocated (PEWORK-2388).
+  if (!settled) {
+    throw new OwnedRasterScratchRetirementError(new Error('Fill readback reset was not confirmed'));
+  }
+  return imageData;
 };
 
 type FillMatch = {
@@ -348,7 +356,7 @@ const fillLayer =
 
       return [canvas];
     } catch (error) {
-      retireCanvas(canvas);
+      retireScratch(canvas);
       throw error;
     }
   };
@@ -437,7 +445,7 @@ export const magicEraseIfChanged = (params: ProcessorToolParams, args: ToolArgs)
     })
   )();
   if (changed) return canvas as OffscreenCanvas;
-  retireCanvas(canvas as OffscreenCanvas);
+  retireScratch(canvas as OffscreenCanvas);
 
   return null;
 };
