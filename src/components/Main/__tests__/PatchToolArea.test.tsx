@@ -7,6 +7,7 @@ import {
   isDocumentGestureOpen,
   readDocumentGesture,
   resetDocumentGestures,
+  holdsDocumentGesture,
 } from '../../../hooks/document-gesture.ts';
 
 const state = vi.hoisted(() => ({
@@ -896,5 +897,36 @@ describe('PatchToolArea', () => {
       fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
       expect(state.setPointerCapture).toHaveBeenCalled();
     });
+  });
+});
+
+describe('PatchToolArea with its claim taken from it', () => {
+  beforeEach(() => {
+    resetDocumentGestures();
+    vi.clearAllMocks();
+  });
+  afterEach(() => resetDocumentGestures());
+
+  it.each([
+    ['a move', true],
+    ['the release', false],
+  ])('drops the drag at %s and leaves the successor alone', async (_name, moves) => {
+    const { area } = renderArea();
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+    expect(isDocumentGestureOpen()).toBe(true);
+    resetDocumentGestures();
+    const successor = { current: null };
+    claimDocumentGesture('patch-tool', 1, successor);
+
+    if (moves) {
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 90, clientY: 90 });
+      expect(state.releasePointerCapture).toHaveBeenCalledWith(1);
+    }
+    fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 90, clientY: 90 });
+    await act(async () => {});
+
+    expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+    expect(state.updateLayerByTool).not.toHaveBeenCalled();
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
   });
 });

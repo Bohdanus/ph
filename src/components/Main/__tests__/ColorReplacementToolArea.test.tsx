@@ -13,7 +13,12 @@ import { defaultSettings } from '../../../tools/settings.ts';
 import type { ColorReplacementToolArgs } from '../../../tools/colorReplacement.ts';
 import { COLOR_REPLACEMENT_TOLERANCE_MAX } from '../../../tools/colorReplacement.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
-import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  isDocumentGestureOpen,
+  resetDocumentGestures,
+  holdsDocumentGesture,
+  claimDocumentGesture,
+} from '../../../hooks/document-gesture.ts';
 import {
   fieldOf,
   luminanceOf,
@@ -1451,6 +1456,26 @@ describe('gestureModeRef and pointsRef', () => {
 
     expect(isDocumentGestureOpen()).toBe(false);
     expect(committed).toHaveLength(0);
+  });
+
+  it.each([
+    ['a move', true],
+    ['the release', false],
+  ])('drops a stroke whose claim was taken from it at %s', (_name, moves) => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0 });
+    const { container } = render(<ColorReplacementToolArea className="area" />);
+    const area = container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 33, clientX: 4, clientY: 4 });
+    resetDocumentGestures();
+    const successor = { current: null };
+    claimDocumentGesture('color-replacement', 33, successor);
+    if (moves) fireEvent.pointerMove(area, { pointerId: 33, clientX: 5, clientY: 4 });
+    fireEvent.pointerUp(area, { button: 0, pointerId: 33, clientX: 6, clientY: 4 });
+
+    expect(committed).toHaveLength(0);
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
   });
 
   it('keeps the original layer and tool settings when they change during a replace stroke', () => {

@@ -4,6 +4,7 @@ import { canvasToDocumentPoint, documentFrameFromSize } from '../contexts/docume
 import type { Point, Size } from '../contexts/general-types.ts';
 import {
   claimDocumentGesture,
+  holdsDocumentGesture,
   isDocumentGestureOpen,
   releaseDocumentGesture,
   releaseDocumentOperation,
@@ -11,6 +12,7 @@ import {
   type DocumentOperationTicket,
   type DocumentGestureReceipt,
 } from './document-gesture.ts';
+import { useGesturePreview } from './useGesturePreview.ts';
 import { usePointerPosition } from './usePointerPosition.ts';
 
 /**
@@ -196,6 +198,7 @@ export const usePaintStroke = (
   // origin. Resolving it the way `DrawToolArea` does is what keeps the
   // fallback from silently disagreeing with the coordinate maths.
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
+  const gesturePreview = useGesturePreview();
 
   const { isPointerDownValid, isPointerMoveValid, isPointerUpValid, getLocalCoords, releasePointer } =
     usePointerPosition({
@@ -245,6 +248,19 @@ export const usePaintStroke = (
     [releaseDocumentClaim]
   );
 
+  /**
+   * End the gesture with nothing committed. The tool's `onCancel` drops its preview by layer id, so it is not called when the
+   * claim was taken from this gesture and that layer now holds a successor's preview.
+   */
+  const abortGesture = useCallback(
+    (cancel: (() => void) | undefined) => {
+      const mayCancel = gesturePreview.mayDrop(claimReceiptRef.current);
+      clearGesture();
+      if (mayCancel) cancel?.();
+    },
+    [clearGesture, gesturePreview]
+  );
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!enabled) return;
     if (isDocumentGestureOpen()) return;
@@ -260,6 +276,7 @@ export const usePaintStroke = (
     }
     claimedPointerIdRef.current = event.pointerId;
     gestureKeyAtStartRef.current = gestureKey;
+    gesturePreview.forget();
 
     gesturePointsRef.current = [toDocumentPoint(event)];
     isGestureActiveRef.current = true;
@@ -280,12 +297,18 @@ export const usePaintStroke = (
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!enabled) return;
-    if (!isPointerMoveValid(event)) return;
+    if (!isGestureActiveRef.current || !isPointerMoveValid(event)) return;
+    // A claim taken from this gesture ends it here: nothing more is previewed, and nothing will commit.
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      releasePointer();
+      abortGesture(onCancel);
+      return;
+    }
 
     const gesture = gesturePointsRef.current;
     gesture.push(toDocumentPoint(event));
 
-    onMove(gesture);
+    gesturePreview.write(() => onMove(gesture));
 
     if (onPreview) {
       // The live array keeps growing for the rest of the gesture, so state gets
@@ -299,9 +322,9 @@ export const usePaintStroke = (
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isGestureActiveRef.current || !isPointerUpValid(event)) return;
-    if (!enabled) {
-      clearGesture();
-      onCancel?.();
+    // Asked before anything below gives the claim up: after that, a lost claim and a released one look the same.
+    if (!enabled || !holdsDocumentGesture(claimReceiptRef.current)) {
+      abortGesture(onCancel);
       return;
     }
 
@@ -371,8 +394,7 @@ export const usePaintStroke = (
     // second pointer leaving the surface does not cancel the first one's work.
     if (!isPointerUpValid(event)) return;
 
-    clearGesture();
-    onCancel?.();
+    abortGesture(onCancel);
   };
 
   // `pointercancel` is a native listener on the container, so it is attached
@@ -387,27 +409,24 @@ export const usePaintStroke = (
   useLayoutEffect(() => {
     if (!isGestureActiveRef.current || Object.is(gestureKeyAtStartRef.current, gestureKey)) return;
     releasePointer();
-    clearGesture();
-    abortCallbackRef.current?.();
-  }, [clearGesture, gestureKey, releasePointer]);
+    abortGesture(abortCallbackRef.current);
+  }, [abortGesture, gestureKey, releasePointer]);
 
   useEffect(() => {
     const node = containerRef.current;
     const handlePointerCancel = (event: globalThis.PointerEvent) => {
       if (!isGestureActiveRef.current || claimedPointerIdRef.current !== event.pointerId) return;
 
-      clearGesture();
       // `usePointerPosition` owns capture release on the same native cancellation event.
-      abortCallbackRef.current?.();
+      abortGesture(abortCallbackRef.current);
     };
     const handleLostPointerCapture = (event: globalThis.PointerEvent) => {
       if (!isGestureActiveRef.current || claimedPointerIdRef.current !== event.pointerId) return;
 
       // Capture is already gone, but `usePointerPosition` still tracks its owner until
       // an up/cancel path clears it. Release both layers before a later down can be accepted.
-      clearGesture();
       releasePointer();
-      abortCallbackRef.current?.();
+      abortGesture(abortCallbackRef.current);
     };
 
     node?.addEventListener('pointercancel', handlePointerCancel);
@@ -417,7 +436,7 @@ export const usePaintStroke = (
       node?.removeEventListener('pointercancel', handlePointerCancel);
       node?.removeEventListener('lostpointercapture', handleLostPointerCapture);
     };
-  }, [clearGesture, containerRef, releasePointer]);
+  }, [abortGesture, containerRef, releasePointer]);
 
   useEffect(() => {
     return () => {
@@ -426,12 +445,13 @@ export const usePaintStroke = (
       // component that owned it. Keep this cleanup separate from the listener
       // effect so an unstable ref object cannot abort a live stroke on rerender.
       const wasInFlight = isGestureActiveRef.current;
+      const mayCancel = gesturePreview.mayDrop(claimReceiptRef.current);
       releaseDocumentClaim();
       isGestureActiveRef.current = false;
       gesturePointsRef.current = [];
-      if (wasInFlight) abortCallbackRef.current?.();
+      if (wasInFlight && mayCancel) abortCallbackRef.current?.();
     };
-  }, [releaseDocumentClaim]);
+  }, [gesturePreview, releaseDocumentClaim]);
 
   return {
     onPointerDown: handlePointerDown,
@@ -446,8 +466,8 @@ export const usePaintStroke = (
       // capture `usePointerPosition` is holding the way a pointer-up or a
       // pointer-leave does. It is the tool-switch path, where the capture is
       // about to be dropped with the container anyway.
-      clearGesture();
-      if (wasInFlight) onCancel?.();
+      if (wasInFlight) abortGesture(onCancel);
+      else clearGesture();
     },
   };
 };

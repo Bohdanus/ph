@@ -11,6 +11,7 @@ import {
 import { usePointerPosition, type PointerLossOutcome } from '../../hooks/usePointerPosition.ts';
 import {
   claimDocumentGesture,
+  holdsDocumentGesture,
   releaseDocumentGesture,
   type DocumentGestureReceipt,
 } from '../../hooks/document-gesture.ts';
@@ -299,6 +300,10 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       id: requestAnimationFrame((time) => {
         if (frameRequested.current !== request) return;
         frameRequested.current = null;
+        if (!holdsDocumentGesture(claimReceiptRef.current)) {
+          abortStroke();
+          return;
+        }
         try {
           flushDrawingFrame(time);
         } catch (error) {
@@ -510,6 +515,10 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortStroke();
+      return;
+    }
 
     try {
       const point = getLocalCoords(event);
@@ -542,6 +551,11 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
    * pointer was at the end; it is appended when it differs from the last point, as the release always did.
    */
   function commitStroke(coords: Point) {
+    // A stroke whose claim was taken from it commits nothing: asked before the release below, which ends the claim.
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortStroke();
+      return;
+    }
     // First, and inside the branch: a release the validator refuses — a foreign pointer — must not
     // hand the document back on the first pointer's behalf, and this runs before every early return
     // in the commit path below.

@@ -749,8 +749,14 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     ...pointerHandlers,
     onPointerDown: (event: PointerEvent<HTMLDivElement>) =>
       void rectClaim.press(event, pointerHandlers.onPointerDown, isPressed),
+    onPointerMove: (event: PointerEvent<HTMLDivElement>) =>
+      void rectClaim.unlessRevoked(event, pointerHandlers.onPointerMove, pointerHandlers.onPointerCancel),
     onPointerUp: (event: PointerEvent<HTMLDivElement>) =>
-      void rectClaim.settle(event, pointerHandlers.onPointerUp, isPressed),
+      void rectClaim.unlessRevoked(
+        event,
+        (release) => rectClaim.settle(release, pointerHandlers.onPointerUp, isPressed),
+        pointerHandlers.onPointerCancel
+      ),
     onPointerCancel: (event: PointerEvent<HTMLDivElement>) =>
       void rectClaim.settle(event, pointerHandlers.onPointerCancel, isPressed),
   };

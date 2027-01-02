@@ -6,6 +6,8 @@ import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { clearSelectionDragPreview, publishSelectionDragPreview } from '../../hooks/selection-drag-preview.ts';
 import {
   claimDocumentGesture,
+  holdsDocumentGesture,
+  isDocumentGestureOpen,
   releaseDocumentGesture,
   type DocumentGestureKind,
   type DocumentGestureReceipt,
@@ -96,8 +98,10 @@ function rectCorners(rect: { x1: number; y1: number; x2: number; y2: number }): 
 }
 
 export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: SingleRowColumnMarqueeToolAreaProps) => {
-  const [{ toolName, containerRef, selections, totalSize, documentFrame: currentFrame, activeSelectionId }, dispatch] =
-    useStore();
+  const [
+    { toolName, containerRef, selections, totalSize, documentFrame: currentFrame, activeSelectionId, getCurrentState },
+    dispatch,
+  ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { commitSelection } = useSelectionHistory();
 
@@ -105,6 +109,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
   const dragRef = useRef<MarqueeDrag | null>(null);
   const claimedPointerIdRef = useRef<number | null>(null);
   const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
+  const ownDraftRef = useRef<unknown>(undefined);
   /** The kind the OPEN claim was taken under, so the release cannot name a different one. */
   const claimedKindRef = useRef<DocumentGestureKind | null>(null);
   const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
@@ -349,12 +354,18 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
         sourceTool: isColumn ? SINGLE_COLUMN_MARQUEE_SOURCE_TOOL : SINGLE_ROW_MARQUEE_SOURCE_TOOL,
       },
     });
+    ownDraftRef.current = getCurrentState().selectionDraft;
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
     if (!isPointerMoveValid(event)) return;
+    // A claim taken from this drag ends it here: nothing more is previewed, and nothing will commit.
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortDrag(event);
+      return;
+    }
 
     const localPoint = getLocalCoords(event);
 
@@ -396,6 +407,10 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
     if (!isPointerUpValid(event)) return;
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortDrag(event);
+      return;
+    }
 
     // The release can be the only report of where the pointer ended: no pointermove has to precede it.
     const released = getLocalCoords(event);
@@ -467,7 +482,9 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // abandoned MOVE gets is not drawn here: the store still shows the un-moved selection, and
     // the ants canvas picks that geometry up again the moment the preview above is gone.
     redrawOverlay();
-    if (drag.mode === 'create') {
+    // Once another gesture holds the document, only the draft this drag opened is still its own to cancel.
+    const successorDraft = isDocumentGestureOpen() && getCurrentState().selectionDraft !== ownDraftRef.current;
+    if (drag.mode === 'create' && !successorDraft) {
       dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
     }
   };

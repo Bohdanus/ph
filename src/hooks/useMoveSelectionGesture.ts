@@ -15,11 +15,13 @@ import { getActiveSelection, getSelectionProcessorSnapshot, isPointInSelection }
 import { beginCommandStatus, commandStatusScope, reportCommandRefusal } from './command-status-store.ts';
 import {
   claimDocumentGesture,
+  holdsDocumentGesture,
   isDocumentGestureOpen,
   releaseDocumentGesture,
   type DocumentGestureReceipt,
   type DocumentGestureReceiptSlot,
 } from './document-gesture.ts';
+import { useGesturePreview } from './useGesturePreview.ts';
 import {
   RASTER_COMMAND_OK,
   type RasterCommandRefusal,
@@ -231,12 +233,13 @@ export function useMoveSelectionGesture() {
   const { documentId, documentRevision, branchRevision, historyIndex } = store;
   const { cancelLayerPreview, tempUpdateLayer } = layerWriter;
   const dragRef = useRef<Drag | null>(null);
+  const gesturePreview = useGesturePreview();
 
   /** Drop the drag and everything it holds. The preview goes too unless its commit consumed it. */
   const settle = (drag: Drag, keepPreview = false) => {
     if (dragRef.current === drag) dragRef.current = null;
     try {
-      if (!keepPreview) cancelLayerPreview(drag.layer.id);
+      if (!keepPreview && gesturePreview.mayDrop(drag.receipt)) cancelLayerPreview(drag.layer.id);
     } finally {
       clearSelectionDragPreview(drag);
       releaseDocumentGesture('layer-transform', drag.pointerId, drag.receipt);
@@ -274,7 +277,8 @@ export function useMoveSelectionGesture() {
 
   /** Bring the drag to `point`. `false` when it was ended instead. */
   const dragTo = (drag: Drag, point: Point): boolean => {
-    if (!isCurrent(drag)) {
+    // A claim taken from this drag ends it here: nothing more is previewed, and nothing will commit.
+    if (!holdsDocumentGesture(drag.receipt) || !isCurrent(drag)) {
       settle(drag);
       return false;
     }
@@ -295,7 +299,9 @@ export function useMoveSelectionGesture() {
     const previewed =
       (delta.x !== 0 || delta.y !== 0) &&
       !pageIsBusy() &&
-      tempUpdateLayer({ id: drag.layer.id, toolArgs: moveArgs(drag.base, drag.selection, delta) }) !== false;
+      gesturePreview.write(() =>
+        tempUpdateLayer({ id: drag.layer.id, toolArgs: moveArgs(drag.base, drag.selection, delta) })
+      ) !== false;
     // What cannot be shown moves neither the pixels nor the ants: both show the untouched layer, never an older position.
     if (!previewed) cancelLayerPreview(drag.layer.id);
     drag.shown = previewed || (delta.x === 0 && delta.y === 0);
@@ -347,6 +353,7 @@ export function useMoveSelectionGesture() {
         historyIndex,
       };
       dragRef.current = drag;
+      gesturePreview.forget();
       if (!isCurrent(drag)) {
         settle(drag);
         return true;

@@ -2,9 +2,11 @@ import { useEffect, useLayoutEffect, useRef, type PointerEvent, type RefObject }
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { useGesturePreview } from '../../hooks/useGesturePreview.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import {
   claimDocumentGesture,
+  holdsDocumentGesture,
   isDocumentGestureOpen,
   releaseDocumentGesture,
   type DocumentGestureReceipt,
@@ -68,6 +70,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
   const { toolArgs } = useCurrentTool();
   const args = toolArgs as PatchToolArgs;
   const dragRef = useRef<DragState | null>(null);
+  const gesturePreview = useGesturePreview();
   const { getLocalCoords } = usePointerPosition({ ref: containerRef, imageSize: totalSize });
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
   const selection = selections.find((candidate) => candidate.id === activeSelectionId && candidate.isActive);
@@ -168,6 +171,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       }
       event.currentTarget.setPointerCapture(event.pointerId);
       pointerCaptured = true;
+      gesturePreview.forget();
       dragRef.current = {
         pointerId: event.pointerId,
         layerId: activeLayerId,
@@ -196,7 +200,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    if (!isDragContextCurrent(state)) {
+    if (!holdsDocumentGesture(state.receipt) || !isDragContextCurrent(state)) {
       cancel(event);
       return;
     }
@@ -207,13 +211,13 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       return;
     }
     state.hasPreview = true;
-    tempUpdateLayer({ id: state.layerId, toolArgs: patch });
+    gesturePreview.write(() => tempUpdateLayer({ id: state.layerId, toolArgs: patch }));
   };
 
   const finish = async (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    if (!isDragContextCurrent(state)) {
+    if (!holdsDocumentGesture(state.receipt) || !isDragContextCurrent(state)) {
       cancel(event);
       return;
     }
@@ -228,6 +232,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       return;
     }
     dragRef.current = null;
+    const mayDropPreview = gesturePreview.dropper(state.receipt);
     let committed = false;
     try {
       releaseCapturedPointer(state.pointerTarget, state.pointerId);
@@ -238,7 +243,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
         })) !== false;
     } finally {
       try {
-        if (!committed) cancelLayerPreview(state.layerId);
+        if (!committed && mayDropPreview()) cancelLayerPreview(state.layerId);
       } catch (error) {
         console.error(error);
       } finally {
@@ -253,7 +258,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     dragRef.current = null;
     try {
       releaseCapturedPointer(state.pointerTarget, state.pointerId);
-      cancelLayerPreview(state.layerId);
+      if (gesturePreview.mayDrop(state.receipt)) cancelLayerPreview(state.layerId);
     } finally {
       releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
     }
@@ -265,12 +270,12 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       if (!state) return;
       dragRef.current = null;
       try {
-        cancelLayerPreviewRef.current(state.layerId);
+        if (gesturePreview.mayDrop(state.receipt)) cancelLayerPreviewRef.current(state.layerId);
       } finally {
         releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
       }
     },
-    []
+    [gesturePreview]
   );
 
   const documentScopeRef = useRef({ documentId, documentRevision });
@@ -284,11 +289,11 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     dragRef.current = null;
     try {
       releaseCapturedPointer(state.pointerTarget, state.pointerId);
-      cancelLayerPreviewRef.current(state.layerId);
+      if (gesturePreview.mayDrop(state.receipt)) cancelLayerPreviewRef.current(state.layerId);
     } finally {
       releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
     }
-  }, [documentId, documentRevision]);
+  }, [documentId, documentRevision, gesturePreview]);
 
   return (
     <div

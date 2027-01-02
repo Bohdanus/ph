@@ -355,6 +355,14 @@ export function holdsDocumentGesture(receipt: DocumentGestureReceipt | null): bo
   return receipt !== null && openGesture?.receipt === receipt;
 }
 
+/**
+ * Whether a claim other than the one that minted `receipt` is open. While one is, a gesture that lost its claim takes back only
+ * what is still the very object it put in a shared slot: a layer id or a draft's source tool would name the successor's too.
+ */
+export function isDocumentGestureHeldByAnother(receipt: DocumentGestureReceipt | null): boolean {
+  return openGesture !== null && !holdsDocumentGesture(receipt);
+}
+
 /** The open claim, for a caller that needs to name it. Never a stored reference to a live object. */
 export function readDocumentGesture(): DocumentGesture | null {
   return openGesture === null ? null : { kind: openGesture.kind, pointerId: openGesture.pointerId };

@@ -14,9 +14,11 @@ import type { Layer, LayerId } from '../../contexts/layer-types.ts';
 import { useRect } from '../../hooks/useRect.ts';
 import {
   claimDocumentGesture,
+  holdsDocumentGesture,
   releaseDocumentGesture,
   type DocumentGestureReceipt,
 } from '../../hooks/document-gesture.ts';
+import { useGesturePreview } from '../../hooks/useGesturePreview.ts';
 import { posToSortedRect, sortedRectToPos } from '../../util/rect.ts';
 import type { RepositionToolArgs } from '../../tools/reposition.ts';
 import type { TransformToolArgs } from '../../tools/transform.ts';
@@ -206,6 +208,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
    */
   const claimedPointerIdRef = useRef<number | null>(null);
   const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
+  const gesturePreview = useGesturePreview();
 
   function releaseDocumentClaim() {
     releaseDocumentGesture('layer-transform', claimedPointerIdRef.current, claimReceiptRef.current);
@@ -226,6 +229,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     if (!dragsLayer) return true;
     if (!claimDocumentGesture('layer-transform', pointerId, claimReceiptRef)) return false;
     claimedPointerIdRef.current = pointerId;
+    gesturePreview.forget();
     return true;
   }
 
@@ -342,10 +346,10 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     overlayRef: rectOverlayRef,
     onRepaint: (sortedRect: RectXYSorted) => {
       const layerId = interactionLayerIdRef.current;
-      if (!isInteractionActiveRef.current || !layerId) return;
+      if (!isInteractionActiveRef.current || !layerId || !holdsDocumentGesture(claimReceiptRef.current)) return;
 
       const toolArgs = getRotationArgsForInteraction() ?? getArgs(sortedRect, layerId);
-      tempUpdateLayer({ id: layerId, toolArgs });
+      gesturePreview.write(() => tempUpdateLayer({ id: layerId, toolArgs }));
     },
     onChangeEnd: async (sortedRect: RectXYSorted) => {
       const layerId = interactionLayerIdRef.current;
@@ -588,7 +592,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       return;
     }
     if (isMouseDown.current) {
-      handlePointerMove_useRect(event);
+      if (isRevokedInteraction(event)) abandonInteraction(() => handlePointerCancel_useRect?.(event));
+      else handlePointerMove_useRect(event);
       return;
     }
 
@@ -645,6 +650,12 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     const isOwningRelease =
       event.button === 0 && pointerIdRef.current !== null && pointerIdRef.current === getPointerId(event);
 
+    // `handlePointerUp_useRect` commits, so a claim taken from this drag is asked about first.
+    if (isOwningRelease && isRevokedInteraction(event)) {
+      abandonInteraction(() => handlePointerCancel_useRect?.(event));
+      return;
+    }
+
     handlePointerUp_useRect(event);
 
     // `useRect` calls onChangeEnd before its final repaint. Clear a no-op preview
@@ -680,6 +691,15 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     containerRef.current!.classList.remove('cursor-grabbing');
   }
 
+  /** Whether this pointer's layer drag has lost the document claim it was started under. */
+  function isRevokedInteraction(event: React.PointerEvent<HTMLDivElement>) {
+    return (
+      isInteractionActiveRef.current &&
+      interactionPointerIdRef.current === getPointerId(event) &&
+      !holdsDocumentGesture(claimReceiptRef.current)
+    );
+  }
+
   function abandonInteraction(restoreOverlay?: () => void) {
     const previewLayerId = isInteractionActiveRef.current ? interactionLayerIdRef.current : null;
     // Restoring the rectangle repaints the overlay. Stop that repaint from publishing a layer preview.
@@ -697,7 +717,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       interactionStartRotationRef.current = null;
       interactionCurrentRotationRef.current = null;
       try {
-        if (previewLayerId) cancelLayerPreview(previewLayerId);
+        if (previewLayerId && gesturePreview.mayDrop(claimReceiptRef.current)) cancelLayerPreview(previewLayerId);
       } finally {
         releaseDocumentClaim();
         containerRef.current?.classList.remove('cursor-grabbing');
@@ -771,7 +791,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     // leaked claim to the mount that leaked it.
     return () => {
       const layerId = interactionLayerIdRef.current;
-      if (isInteractionActiveRef.current && layerId) cancelLayerPreviewRef.current(layerId);
+      if (isInteractionActiveRef.current && layerId && gesturePreview.mayDrop(claimReceiptRef.current))
+        cancelLayerPreviewRef.current(layerId);
       releaseDocumentClaim();
       interactionPointerIdRef.current = null;
       isInteractionActiveRef.current = false;
@@ -783,7 +804,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       interactionStartRotationRef.current = null;
       interactionCurrentRotationRef.current = null;
     };
-  }, []);
+  }, [gesturePreview]);
 
   return (
     <div

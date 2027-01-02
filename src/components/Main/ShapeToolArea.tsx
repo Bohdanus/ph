@@ -7,6 +7,7 @@ import CreateShapeDialog, {
 } from '../CreateShapeDialog/CreateShapeDialog.tsx';
 import {
   claimDocumentGesture,
+  holdsDocumentGesture,
   releaseDocumentGesture,
   type DocumentGestureReceipt,
 } from '../../hooks/document-gesture.ts';
@@ -157,6 +158,10 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortShape();
+      return;
+    }
 
     const point = getLocalCoords(event);
     if (spacePressedRef.current && lastPointRef.current && originalShapeRef.current) {
@@ -179,11 +184,19 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
 
     if (frameRequested.current !== null) return;
 
-    frameRequested.current = requestAnimationFrame(flushDrawingFrame);
+    frameRequested.current = requestAnimationFrame(() => {
+      if (holdsDocumentGesture(claimReceiptRef.current)) flushDrawingFrame();
+      else abortShape();
+    });
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
+    // A gesture whose claim was taken from it commits nothing and asks for no size.
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortShape();
+      return;
+    }
 
     // First, and inside the branch: a release the validator refuses — a foreign pointer — must not
     // hand the document back on the first pointer's behalf, and this runs before every early return
@@ -305,6 +318,11 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
     // claim, so the loss the browser reports after it changes nothing.
     if (claimedPointerIdRef.current !== event.pointerId) return;
 
+    abortShape();
+  };
+
+  /** Drop the drag without committing: no layer, no preview. */
+  function abortShape() {
     releasePointer();
     releaseDocumentClaim();
     if (frameRequested.current !== null) {
@@ -318,7 +336,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
     lastPointRef.current = null;
     originalShapeRef.current = null;
     clearPreview();
-  };
+  }
 
   useEffect(() => {
     // Captured in the BODY, not read in the cleanup: React detaches refs in the mutation phase,

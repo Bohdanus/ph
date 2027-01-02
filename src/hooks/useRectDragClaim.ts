@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, type PointerEvent } from 'react';
 
-import { claimDocumentGesture, releaseDocumentGesture, type DocumentGestureReceiptSlot } from './document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceiptSlot,
+} from './document-gesture.ts';
 
 type RectDragKind = 'text-box' | 'crop-box';
 type PointerHandler = (event: PointerEvent<HTMLDivElement>) => unknown;
@@ -53,7 +58,16 @@ export function useRectDragClaim(kind: RectDragKind) {
       return settle(event, handler, isPressed);
     };
 
-    return { release, press, settle };
+    /** A move or release of a press whose claim was taken from it is its cancellation: nothing more is drawn or published. */
+    const unlessRevoked = (event: PointerEvent<HTMLDivElement>, handler: PointerHandler, cancel: PointerHandler) => {
+      const held = claimedRef.current;
+      const pointerId = typeof event.pointerId === 'number' ? event.pointerId : null;
+      if (!held || held.pointerId !== pointerId || holdsDocumentGesture(held.current)) return handler(event);
+      release();
+      return cancel(event);
+    };
+
+    return { release, press, settle, unlessRevoked };
   }, [kind]);
 
   // An unmount between the press and the release is an abort like any other, and bounds a leaked claim to the mount that leaked it.
