@@ -420,7 +420,15 @@ successor's (it stays owed to the page when it will not empty), and the child is
 then on nothing is started, kept, said, redrawn or retried for that runner: `run` ends
 `unmounted` without a notice, a command still running ends by itself and gives up a putting
 back it could not make (never a recovery nobody can ask for), a result it published stays
-accepted, and a successor owns the notices and the redraw mark. A remount makes a fresh runner,
+accepted, and a successor owns the notices and the redraw mark. The end also revokes the
+command's own operation (the release is idempotent; the physical children keep the page
+draining until what they started has settled), and every stage (after the wait, after the
+flush, after the plan, at the attachment and the start of the child) asks again, so nothing
+that was not yet started is started whether or not the Store has revoked the operation by
+then; an offer already made is judged by the Store as it is (it refuses what the operation no
+longer owns, and what it accepted stays). The host's forward authority closes with the
+lifetime; its way back does not, so a paint already made is still put back while the canvas is
+the Store's and the end never leaves pixels that were not accepted. A remount makes a fresh runner,
 built in the effect's setup (never in render or a memo whose cleanup disposed it); a disposed
 one is never reused. Asked inside an attempt, the attempt's end gives up what it left. The host
 takes the two authorities as two ports, `holdsTarget` (forward) and `holdsRollback` (default: the

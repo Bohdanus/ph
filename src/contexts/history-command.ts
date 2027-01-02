@@ -141,15 +141,21 @@ function ended(reason: HistoryCommandRefusal, paint: HistoryPaintEnd = none): Hi
  * the command's, lets the page go.
  *
  * The runner has one lifetime, the Store's: `dispose()` ends it for good (a remount builds a fresh runner in the effect's setup, never
- * in render or a memo that its cleanup has disposed). After it the runner says nothing (no notice, redraw mark, display retry or
- * published-state cleanup), refuses new commands as `unmounted`, and gives up, without writing, the copy of a putting back it could
- * not confirm: the ports below are qualified by it.
+ * in render or a memo that its cleanup has disposed). It revokes the operation of the command that runs, and every stage asks again
+ * whether the lifetime is there (after the wait, the flush, the plan, the attachment and the start), so nothing that was not started
+ * is started whether or not the Store has revoked the operation by then; the host's forward authority closes with it, its way back
+ * does not (a paint already made is put back while the canvas is the Store's). After it the runner says nothing (no notice, redraw
+ * mark, display retry or published-state cleanup), refuses new commands as `unmounted`, and gives up, without writing, the copy of a
+ * putting back it could not confirm: the ports below are qualified by it.
  */
 export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandPorts<Intent>): HistoryCommands<Intent> {
   let running = false;
   let retrying = false;
   // The owner of this runner is gone (its Store lifetime ended): for good. Nothing is started, kept, said or retried for it any more.
   let lifetimeOver = false;
+  // The operation of the command that is running: the lifetime's end revokes it (the release is idempotent), so no stage of an old
+  // command depends on somebody else having revoked it, and the Store refuses whatever it composed when it gets to it.
+  let active: EditorOperation | null = null;
   let recovery: { host: HistoryPaint; child: HeavyResource } | null = null;
 
   // What follows a decision that was already made (a mark, the published state's own cleanup) reports its failure and changes nothing.
@@ -199,8 +205,14 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
     // Nothing is awaited before this line: the page is asked in the tick of the click or the shortcut.
     const result = ports.hold(label);
     if (!('held' in result)) return { done: Promise.resolve(finish(result.refused)), cancel: () => undefined };
-    running = true;
     const operation = result.held;
+    // The lifetime ended inside the hold (a port asked for it): the handle that was returned is let go of without beginning anything.
+    if (lifetimeOver) {
+      afterwards('let go of the page held for a lifetime that is over', () => operation.release());
+      return { done: Promise.resolve(ended('unmounted')), cancel: () => undefined };
+    }
+    running = true;
+    active = operation;
     let wait: OperationWait | null = null;
     const cancel = () => wait?.cancel();
 
@@ -224,32 +236,45 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
         } finally {
           afterwards('hide the waiting notice', waiting.hide);
         }
+        // Every stage asks again whether the lifetime is still there: a dispose is terminal whether or not the Store has revoked the
+        // operation yet, and nothing that is not started is started for it.
+        if (lifetimeOver) return finish('unmounted');
         if (waited !== 'ready') return finish(waited);
         // Ready is a judgement of the page at that moment, not a grant, and it was made before this continuation: the owner is
         // asked again, then debt, before anything is written. A release or a Store that went away in between ends the intent here.
         if (!operation.admits()) return finish('operation');
         if (ports.owesMemory()) return finish('debt');
         // H3
-        if (!(await ports.flushText(operation))) return finish('text');
+        const flushed = await ports.flushText(operation);
+        // A flush that was started is accepted or refused by the Store as it was; what comes after it is not started for a lifetime
+        // that is over.
+        if (lifetimeOver) return finish('unmounted');
+        if (!flushed) return finish('text');
         if (!operation.admits()) return finish('operation');
         if (ports.owesMemory()) return finish('debt');
         // H4
         const plan = ports.plan(intent);
+        if (lifetimeOver) return finish('unmounted');
         if (!plan) return finish('stale');
         // H4b: the child that keeps the page while a putting back is owed. Started here, under the checks of a ready operation; a page
         // that admits none (owed memory, a topology command, a reservation) ends the command before anything is written.
         const child = ports.attach(operation);
         if (!child) return finish(ports.owesMemory() ? 'debt' : 'heavy');
         draining = child;
+        if (lifetimeOver) return finish('unmounted');
         try {
           child.start();
         } catch {
           return finish(ports.owesMemory() ? 'debt' : 'heavy');
         }
+        // The last look before anything is painted or offered: a lifetime that ended since ends the command here.
+        if (lifetimeOver) return finish('unmounted');
         // H5: one publication attempt, whatever it answers.
         const host = createHistoryPaint({
           ...ports.paint,
-          holdsTarget: () => operation.admits() && child.current() && ports.stillPlanned(plan),
+          // The forward authority closes with the lifetime. The way back is not the forward: a paint that was made is still put back
+          // while the canvas is the Store's (`stillPlanned`), so the lifetime's end never leaves pixels that were not accepted.
+          holdsTarget: () => !lifetimeOver && operation.admits() && child.current() && ports.stillPlanned(plan),
           holdsRollback: () => child.settlementCurrent() && ports.stillPlanned(plan),
         });
         // A putting back that could not be confirmed is kept for a retry, unless nobody can ask for one any more: a command that
@@ -309,6 +334,7 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
         } finally {
           // Whatever the page's retry did, the next command is judged by the page, not by a flag that never came back.
           running = false;
+          if (active === operation) active = null;
         }
       }
     })();
@@ -319,6 +345,11 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
     // For good, and at once: nothing new starts, nothing is kept, said or retried for this owner any more. A command that is
     // running ends by itself (its owner is revoked with the Store) and gives up a putting back that it could not make.
     lifetimeOver = true;
+    // The command that runs is ended as its owner: its operation is released (idempotent; the physical children keep the page
+    // draining until what they started has settled), so nothing it composed can be accepted and a wait that is pending ends by its
+    // own path, never by taking the earlier holder's place.
+    const ending = active;
+    if (ending) afterwards('end the command of the lifetime that is over', () => ending.release());
     // Inside an attempt to put the canvas back (a report or a port it calls asked): the attempt's end gives up what it left.
     if (!retrying) abandonRecovery();
   }

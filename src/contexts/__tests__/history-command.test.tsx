@@ -1515,14 +1515,43 @@ describe('the way back outlives the command that made the paint', () => {
       h.mounted.unmount();
     });
 
-    it('keeps a result that was published on the old lifetime, and leaves what belongs to the published state to its successor', async () => {
+    it('keeps a paint that the Store had not accepted yet from being accepted: the lifetime ends inside the drawing', async () => {
       const h = harness({
         publish: (plan, operation, paint) =>
           h.mounted.rendered().publishHistoryPlan(plan, operation, (layers, shown) => {
             const drawn = paint(layers, shown);
+            // After the drawing, before the Store accepts: the end of the lifetime revokes the operation itself.
             h.commands.dispose();
             return drawn;
           }),
+      });
+      const before = h.mounted.store();
+
+      const end = await h.press();
+
+      expect(end).toMatchObject({ status: 'refused', paint: { state: 'restored' } });
+      expect(h.mounted.store().historyIndex, 'the accepted state did not move').toBe(before.historyIndex);
+      expect(h.mounted.store().history).toBe(before.history);
+      expect([h.visible.width, h.visible.height], "the old pixels are back: the canvas is still the Store's").toEqual([
+        cropped.width,
+        cropped.height,
+      ]);
+      expect(h.calls.afterPublished).not.toHaveBeenCalled();
+      expect(h.calls.notify, 'nothing is said on a lifetime that is over').not.toHaveBeenCalled();
+      expect(h.calls.requestRedraw).not.toHaveBeenCalled();
+      expect(pageView().operationHeld()).toBe(false);
+      h.mounted.unmount();
+    });
+
+    it('keeps a result that was accepted before the lifetime ended, and leaves what belongs to the published state to its successor', async () => {
+      const h = harness({
+        publish: async (plan, operation, paint) => {
+          const answer = await h.mounted.rendered().publishHistoryPlan(plan, operation, paint);
+          // Truly after the Store installed and accepted it.
+          expect(h.mounted.store().historyIndex, 'the cursor is already installed').toBe(0);
+          h.commands.dispose();
+          return answer;
+        },
       });
 
       const end = await h.press();
@@ -1534,6 +1563,226 @@ describe('the way back outlives the command that made the paint', () => {
       expect(h.calls.notify).not.toHaveBeenCalled();
       expect(pageView().operationHeld()).toBe(false);
       h.mounted.unmount();
+    });
+
+    describe('starts nothing new at any stage once it is over, whether or not the Store has revoked the operation', () => {
+      /** The ports a stage must not reach after the end of the lifetime. */
+      function watched(overrides: Partial<HistoryCommandPorts<Intent>> = {}) {
+        const attach = vi.fn((operation: EditorOperation) => beginHeavyResource(operation.owner));
+        const publish = vi.fn(
+          (
+            plan: HistoryPlan,
+            operation: EditorOperation,
+            paint: Parameters<HistoryCommandPorts<Intent>['publish']>[2]
+          ) => h.mounted.rendered().publishHistoryPlan(plan, operation, paint)
+        );
+        const h = harness({ attach, publish, ...overrides });
+        return { h, attach, publish };
+      }
+      const untouched = (h: ReturnType<typeof harness>) => {
+        expect(h.mounted.store().historyIndex, 'no photo moved').not.toBe(0);
+        expect(replayProbe.calls, 'nothing was replayed').toBe(0);
+        expect(pageView().operationHeld(), 'the page is free').toBe(false);
+        expect(h.calls.notify).not.toHaveBeenCalled();
+      };
+
+      it('while it waits for an earlier holder, which is never taken over, and a fresh runner then succeeds', async () => {
+        const hide = vi.fn();
+        const { h, attach, publish } = watched({ showWaiting: () => hide });
+        const earlier = pageView().holdHeavy('a background presentation', { optional: true })!;
+        let run!: ReturnType<typeof h.commands.run>;
+        act(() => {
+          run = h.commands.run('Undo', toBaseline);
+        });
+        expect(hide).not.toHaveBeenCalled();
+
+        act(() => h.commands.dispose());
+        const end = await run.done;
+
+        expect(end).toMatchObject({ status: 'refused', reason: 'unmounted' });
+        expect(hide, 'the notice of this command is taken down').toHaveBeenCalledTimes(1);
+        expect(h.calls.flush).not.toHaveBeenCalled();
+        expect(h.calls.plan).not.toHaveBeenCalled();
+        expect(attach).not.toHaveBeenCalled();
+        expect(publish).not.toHaveBeenCalled();
+        untouched(h);
+        earlier();
+        await act(async () => Promise.resolve());
+        expect(h.calls.flush, 'the earlier holder letting go never resumes it').not.toHaveBeenCalled();
+
+        const fresh = createHistoryCommands<Intent>(h.ports);
+        let freshEnd: HistoryCommandEnd | undefined;
+        await act(async () => {
+          freshEnd = await fresh.run('Undo', toBaseline).done;
+        });
+        expect(freshEnd).toMatchObject({ status: 'published' });
+        expect(h.mounted.store().historyIndex).toBe(0);
+        h.mounted.unmount();
+      });
+
+      it('during the Text flush it had already started, after which nothing is planned, attached or published', async () => {
+        let finishFlush!: (accepted: boolean) => void;
+        const { h, attach, publish } = watched({
+          flushText: () =>
+            new Promise<boolean>((resolve) => {
+              finishFlush = resolve;
+            }),
+        });
+        let run!: ReturnType<typeof h.commands.run>;
+        act(() => {
+          run = h.commands.run('Undo', toBaseline);
+        });
+        await act(async () => Promise.resolve());
+        expect(finishFlush).toBeDefined();
+
+        act(() => h.commands.dispose());
+        await act(async () => finishFlush(true));
+        const end = await run.done;
+
+        expect(end).toMatchObject({ status: 'refused', reason: 'unmounted' });
+        expect(h.calls.plan).not.toHaveBeenCalled();
+        expect(attach).not.toHaveBeenCalled();
+        expect(publish).not.toHaveBeenCalled();
+        untouched(h);
+        h.mounted.unmount();
+      });
+
+      it('inside the plan, before the child is attached', async () => {
+        const { h, attach, publish } = watched({
+          plan: (intent) => {
+            h.commands.dispose();
+            return h.calls.plan(intent);
+          },
+        });
+
+        const end = await h.press();
+
+        expect(end).toMatchObject({ status: 'refused', reason: 'unmounted' });
+        expect(attach).not.toHaveBeenCalled();
+        expect(publish).not.toHaveBeenCalled();
+        untouched(h);
+        h.mounted.unmount();
+      });
+
+      it('inside the attachment, which is let go of without starting or publishing', async () => {
+        const finish = vi.fn();
+        const start = vi.fn();
+        const { h, publish } = watched({
+          attach: () => {
+            h.commands.dispose();
+            return { start, current: () => true, settlementCurrent: () => true, finish };
+          },
+        });
+
+        const end = await h.press();
+
+        expect(end).toMatchObject({ status: 'refused', reason: 'unmounted' });
+        expect(start, 'never started').not.toHaveBeenCalled();
+        expect(finish, 'let go of once').toHaveBeenCalledTimes(1);
+        expect(publish).not.toHaveBeenCalled();
+        untouched(h);
+        h.mounted.unmount();
+      });
+
+      it('inside the start of the child, before anything is offered to the Store', async () => {
+        const finish = vi.fn();
+        const { h, publish } = watched({
+          attach: () => ({
+            start: () => h.commands.dispose(),
+            current: () => true,
+            settlementCurrent: () => true,
+            finish,
+          }),
+        });
+
+        const end = await h.press();
+
+        expect(end).toMatchObject({ status: 'refused', reason: 'unmounted' });
+        expect(finish).toHaveBeenCalledTimes(1);
+        expect(publish).not.toHaveBeenCalled();
+        untouched(h);
+        h.mounted.unmount();
+      });
+
+      it('between the hold and the command: the handle that was returned is let go of without beginning anything', async () => {
+        const { h, attach } = watched({
+          hold: (label) => {
+            const result = h.mounted.authority.holdOperation(label);
+            h.commands.dispose();
+            return result;
+          },
+        });
+
+        const end = await h.press();
+
+        expect(end).toMatchObject({ status: 'refused', reason: 'unmounted' });
+        expect(h.calls.flush).not.toHaveBeenCalled();
+        expect(attach).not.toHaveBeenCalled();
+        untouched(h);
+        h.mounted.unmount();
+      });
+
+      it('between the hold and the command, with an earlier holder: no waiting notice is shown for a lifetime that is over', async () => {
+        const { h } = watched({
+          hold: (label) => {
+            const result = h.mounted.authority.holdOperation(label);
+            h.commands.dispose();
+            return result;
+          },
+        });
+        const earlier = pageView().holdHeavy('a background presentation', { optional: true })!;
+
+        const end = await h.press();
+
+        expect(end).toMatchObject({ status: 'refused', reason: 'unmounted' });
+        expect(h.calls.showWaiting).not.toHaveBeenCalled();
+        earlier();
+        untouched(h);
+        h.mounted.unmount();
+      });
+
+      it("closes the host's forward authority with the lifetime even while the Store's operation still admits (its revocation is not synchronous)", async () => {
+        let issued: EditorOperation | undefined;
+        const { h } = watched({
+          // The command holds an operation whose release has no effect yet; the Store knows the one it issued, which still admits.
+          publish: (plan, _operation, paint) => {
+            h.commands.dispose();
+            return h.mounted.rendered().publishHistoryPlan(plan, issued!, paint);
+          },
+          hold: (label) => {
+            const result = h.mounted.authority.holdOperation(label);
+            if (!('held' in result)) return result;
+            issued = result.held;
+            return { held: { ...result.held, release: () => undefined } };
+          },
+        });
+
+        const end = await h.press();
+
+        expect(end, 'the Store refused the drawing that the host would not make').toMatchObject({ status: 'refused' });
+        expect([h.visible.width, h.visible.height], 'nothing was drawn').toEqual([cropped.width, cropped.height]);
+        expect(h.mounted.store().historyIndex, 'the accepted state did not move').not.toBe(0);
+        expect(replayProbe.calls).toBe(1);
+        issued!.release();
+        expect(pageView().operationHeld()).toBe(false);
+        h.mounted.unmount();
+      });
+
+      it('at the offer itself, before anything is drawn: the host refuses and the canvas is untouched', async () => {
+        const { h } = watched({
+          publish: (plan, operation, paint) => {
+            h.commands.dispose();
+            return h.mounted.rendered().publishHistoryPlan(plan, operation, paint);
+          },
+        });
+
+        const end = await h.press();
+
+        expect(end).toMatchObject({ status: 'refused' });
+        expect([h.visible.width, h.visible.height], 'nothing was drawn').toEqual([cropped.width, cropped.height]);
+        untouched(h);
+        h.mounted.unmount();
+      });
     });
   });
 });
