@@ -5,7 +5,12 @@ import { QuickSelectionToolArea } from '../QuickSelectionToolArea.tsx';
 import { rasterizeSelectionState } from '../../../tools/quickSelection.ts';
 import * as quickSelectionUtil from '../../../tools/quickSelection.ts';
 import { decodeRasterSelectionMask, isRasterSelectionPixelSelected } from '../../../util/selection-mask.ts';
-import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  isDocumentGestureOpen,
+  resetDocumentGestures,
+  claimDocumentGesture,
+  holdsDocumentGesture,
+} from '../../../hooks/document-gesture.ts';
 import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 
 /**
@@ -444,6 +449,27 @@ describe('QuickSelectionToolArea', () => {
     expect(actions.some((action) => action.type === 'COMMIT_DOCUMENT_EDIT')).toBe(false);
     expect(pointerState.releaseCalls).toBe(1);
     expect(pointerState.activePointerId).toBeNull();
+  });
+
+  it.each([
+    ['a move', true],
+    ['the release', false],
+  ])('drops a stroke whose claim was taken from it at %s, leaving the successor alone', (_name, moves) => {
+    const toolArea = renderQuickSelectionArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    resetDocumentGestures();
+    const successor = { current: null };
+    claimDocumentGesture('quick-selection', 1, successor);
+    growAlongStrokeSpy = vi.spyOn(quickSelectionUtil, 'growAlongStroke');
+
+    if (moves) fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+    else fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+
+    const actions = dispatchMock.mock.calls.map(([action]) => (action as { type: string }).type);
+    expect(growAlongStrokeSpy).not.toHaveBeenCalled();
+    expect(actions).not.toContain('COMMIT_DOCUMENT_EDIT');
+    expect(pointerState.activePointerId).toBeNull();
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
   });
 
   it('keeps an in-flight stroke when the store supplies a new dispatch function', () => {

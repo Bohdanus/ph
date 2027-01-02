@@ -196,6 +196,25 @@ describe('Move tool inside an active selection', () => {
     expect(outline()).toMatchObject({ x: 18, y: 14 });
   });
 
+  it.each([
+    ['a move', true],
+    ['the release', false],
+  ])('drops a drag whose claim was taken from it at %s, and records nothing', async (_name, moves) => {
+    await mount();
+    const { history } = live().store;
+    await pointer('pointerDown', 13, 13);
+    await pointer('pointerMove', 15, 13);
+    resetDocumentGestures();
+    if (moves) await pointer('pointerMove', 19, 15);
+    else await pointer('pointerUp', 19, 15);
+
+    expect(previewed()).toBeUndefined();
+    expect(readSelectionDragPreview()).toBeNull();
+    await pointer('pointerUp', 19, 15);
+    expect(live().store.history).toBe(history);
+    expect(outline()).toMatchObject({ x: 12, y: 12 });
+  });
+
   it('keeps pixels moved off the layer and off the document, and brings them back', async () => {
     await mount();
     await dragBy(-20, 0);
