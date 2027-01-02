@@ -154,11 +154,18 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
   const { toolArgs } = useCurrentTool();
   const samplers = useColorSamplers();
 
-  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, pointerIdRef, releasePointer } =
-    usePointerPosition({
-      ref: containerRef,
-      imageSize: totalSize,
-    });
+  const {
+    getLocalCoords,
+    isPointerDownValid,
+    isPointerMoveValid,
+    isPointerUpValid,
+    pointerIdRef,
+    releasePointer,
+    dimensionsRef,
+  } = usePointerPosition({
+    ref: containerRef,
+    imageSize: totalSize,
+  });
 
   // The overlay is drawn in document pixels and shown through the contain fit AND the view zoom, so a
   // marker that is a fixed number of screen pixels divides by both (logical scale, not DPR: the
@@ -238,7 +245,9 @@ export const ColorSamplerToolArea = ({ className, overlayCtxRef }: ColorSamplerT
     event.preventDefault();
 
     const pointer = getLocalCoords(event);
-    const hit = colorSamplerAt(pointer);
+    // The grab area is as large on screen as the marker, whatever the zoom. The fit is the one this press was just admitted with.
+    const pressScale = dimensionsRef.current.scale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE);
+    const hit = colorSamplerAt(pointer, COLOR_SAMPLER_HIT_RADIUS / pressScale);
 
     // The Alt/Option delete, which is checked BEFORE the drag because it is a deletion and a drag
     // would otherwise pick the same marker up.

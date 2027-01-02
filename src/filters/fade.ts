@@ -27,6 +27,12 @@ import { replaceByCoverage } from './filter-contract.ts';
  * o = 0 gives P0's bytes (hidden colour of transparent pixels included), and o = 100 in Normal gives
  * `replaceByCoverage(P0, F, k)`, the bytes the filter committed.
  *
+ * Memory (PEWORK-2317): steps 1 to 3 run over bands of `BAND_PIXELS` pixels, so the output is the only
+ * array of the image's size made here. Each band holds one scratch for B and one for the constant kf,
+ * and the two replacements each return a band of their own. Where a result is already known no blend
+ * function is evaluated: o = 0 is a copy of P0, o = 100 in Normal is a copy of F or the one replacement
+ * `replaceByCoverage(P0, F, k)`, and a band with nothing selected is a copy of P0.
+ *
  * Determinism: the only operations are `+ - * /`, comparisons and `Math.floor`, plus whatever the
  * registry's formulas use (`Math.min`, `Math.max`, `Math.abs`, and one `Math.sqrt` in Soft Light, all
  * exact or correctly rounded). The function reads only its arguments and never mutates them.
@@ -155,6 +161,21 @@ const TIE_GUARD = 1e-9;
  */
 const toByte = (unit: number): number => Math.floor(unit * 255 + 0.5 + TIE_GUARD);
 
+/** Pixels per band: 64 KiB of each RGBA array and 16 KiB of mask. */
+const BAND_PIXELS = 16_384;
+
+const isUnselected = (coverage: number): boolean => coverage === 0;
+
+/** Step 1 above, B of `f` over `p0`, into `out`; the three have one length. */
+function blendInto(out: Uint8ClampedArray, p0: Uint8ClampedArray, f: Uint8ClampedArray, channel: ChannelBlendFunction) {
+  for (let offset = 0; offset < out.length; offset += 4) {
+    out[offset] = toByte(channel(p0[offset] / 255, f[offset] / 255));
+    out[offset + 1] = toByte(channel(p0[offset + 1] / 255, f[offset + 1] / 255));
+    out[offset + 2] = toByte(channel(p0[offset + 2] / 255, f[offset + 2] / 255));
+    out[offset + 3] = f[offset + 3];
+  }
+}
+
 /**
  * The result of fading the filter result `f` back toward the original `p0`, as described at the top
  * of this file. Returns new pixels; `p0`, `f` and `coverage` are not touched. Every refusal is a
@@ -195,14 +216,30 @@ export function fadePixels(p0: Uint8ClampedArray, f: Uint8ClampedArray, options:
     );
   }
 
-  const blended = new Uint8ClampedArray(p0.length);
-  for (let offset = 0; offset < p0.length; offset += 4) {
-    blended[offset] = toByte(channel(p0[offset] / 255, f[offset] / 255));
-    blended[offset + 1] = toByte(channel(p0[offset + 1] / 255, f[offset + 1] / 255));
-    blended[offset + 2] = toByte(channel(p0[offset + 2] / 255, f[offset + 2] / 255));
-    blended[offset + 3] = f[offset + 3];
+  // The endpoints, whose bytes are known. Both copy, hidden colour included.
+  if (kf === 0) return new Uint8ClampedArray(p0);
+  if (kf === 255 && mode.id === 'normal') {
+    // B is F, byte for byte.
+    return coverage === undefined ? new Uint8ClampedArray(f) : replaceByCoverage(p0, f, coverage);
   }
-  const fadedFull = replaceByCoverage(p0, blended, new Uint8Array(pixelCount).fill(kf));
-  // Coverage 255 everywhere gives the second argument's bytes back, so no coverage skips the step.
-  return coverage === undefined ? fadedFull : replaceByCoverage(p0, fadedFull, coverage);
+
+  const out = new Uint8ClampedArray(p0.length);
+  const bandPixels = pixelCount < BAND_PIXELS ? pixelCount : BAND_PIXELS;
+  const scratch = new Uint8ClampedArray(bandPixels * 4);
+  const constant = new Uint8Array(bandPixels).fill(kf);
+  for (let first = 0; first < pixelCount; first += BAND_PIXELS) {
+    const end = first + BAND_PIXELS < pixelCount ? first + BAND_PIXELS : pixelCount;
+    const original = p0.subarray(first * 4, end * 4);
+    const selected = coverage?.subarray(first, end);
+    if (selected?.every(isUnselected)) {
+      out.set(original, first * 4);
+      continue;
+    }
+    const blended = scratch.subarray(0, original.length);
+    blendInto(blended, original, f.subarray(first * 4, end * 4), channel);
+    const fadedFull = replaceByCoverage(original, blended, constant.subarray(0, end - first));
+    // Coverage 255 everywhere gives the second argument's bytes back, so no coverage skips the step.
+    out.set(selected === undefined ? fadedFull : replaceByCoverage(original, fadedFull, selected), first * 4);
+  }
+  return out;
 }

@@ -403,10 +403,10 @@ describe('planFilterPeak: exact hand-computed coefficients', () => {
     expect(plan.requiresGpu).toBe(false);
     expect(plan.gpuBytes).toBe(0);
     const N10k = 10_000;
-    // read canvas, banded raster, job output 12N, processor canvas, ImageData and staging 12N, the pad scratch.
+    // read canvas, banded raster, job output 12N, processor canvas, ImageData and staging 12N, the kernel scratch.
     const scratch = plan.items.find((item) => item.label.includes('scratch'))!.bytes;
+    expect(scratch).toBe(4 * 256 * 4 + 7 * 4);
     expect(plan.cpuBytes).toBe(24 * N10k + scratch);
-    expect(scratch % 5).toBe(0);
   });
 
   it('every registered filter gets a path or a typed no-live-path refusal', () => {

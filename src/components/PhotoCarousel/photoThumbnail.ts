@@ -27,6 +27,11 @@
  * retired decode to settle before it starts the next one, and the retired decode never publishes. The guarantee is per
  * cache instance: two separate caches, such as a fresh one made by a real unmount and mount, do not coordinate.
  *
+ * THE PAGE (PEWORK-2228). A thumbnail is optional work: the copy and the encode start only if the shared page admission
+ * grants them at that moment (`pageStart`). A refusal is not a failure: the last thumbnail stays, the request stays due,
+ * and it is asked again once what held the page lets go. The hold covers the synchronous start only. Kept until the
+ * encoder answers, it would refuse a switch, a close and an Open.
+ *
  * TURNS (PEWORK-1471). The encoder takes the due photo that has waited longest. A photo joins the back of the line when
  * it is opened and again when its own encode settles (published, stale or failed), so one that is edited faster than it
  * encodes cannot hold the others back. THE BOUND: with N photos open, a photo that is due and stays due starts after at
@@ -34,6 +39,7 @@
  * open photo.
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
+import { pageView } from '../../contexts/open-physical-scope.ts';
 import { releaseCanvas } from '../../util/release-canvas.ts';
 
 export { releaseCanvas };
@@ -54,6 +60,50 @@ export function thumbnailSize(
   if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return null;
   const k = Math.min(1, maxEdge / Math.max(width, height));
   return { width: Math.max(1, Math.round(width * k)), height: Math.max(1, Math.round(height * k)) };
+}
+
+/**
+ * One producer's way onto the page. `claim` returns the release of an optional hold, or null while the page is busy;
+ * `again` is then called once, from a microtask, after a holder or a release callback has ended.
+ */
+export function pageStart(again: () => void): { claim: () => (() => void) | null; cancel: () => void } {
+  let stop: (() => void) | null = null;
+  let queued = false;
+  const cancel = (): void => {
+    stop?.();
+    stop = null;
+  };
+  const wake = (): void => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (!stop) return;
+      cancel();
+      again();
+    });
+  };
+  const claim = (): (() => void) | null => {
+    const page = pageView();
+    // Owed memory is asked about first: `holdHeavy` would retry it, and the end of that retry would wake this again.
+    const release =
+      page.releaseExecuting() || page.hasUnsettledMemory()
+        ? null
+        : page.holdHeavy('photo thumbnail', { optional: true });
+    if (release) {
+      // Before the release is used, so that it does not wake its own producer.
+      cancel();
+    } else if (!stop) {
+      const idle = page.watchIdle(wake, wake);
+      const released = page.watchReleaseEnd(wake);
+      stop = () => {
+        idle();
+        released();
+      };
+    }
+    return release;
+  };
+  return { claim, cancel };
 }
 
 /** The browser calls the cache uses, injectable so it can be tested without a browser. */
@@ -157,6 +207,7 @@ export class ThumbnailCache {
   private turns = 0;
   private paused = false;
   private generation = 0;
+  private readonly page = pageStart(() => this.pump());
 
   private readonly deps: ThumbnailDeps;
   private readonly debounceMs: number;
@@ -225,6 +276,7 @@ export class ThumbnailCache {
     }
     this.entries.clear();
     this.requests.clear();
+    this.page.cancel();
     // A decode already running is not cancelled and is not forgotten: `inFlight` stays up until it settles.
     this.publish();
   }
@@ -266,21 +318,36 @@ export class ThumbnailCache {
       entry.failedVersion = request.version;
       return this.pump();
     }
-    const giveBack = request.borrow ? request.borrow() : () => {};
-    if (!giveBack) {
-      entry.ready = false;
-      entry.freed = request;
-      return this.pump();
-    }
+    // Refused: the photo keeps its place in the line and stays due.
+    const release = this.page.claim();
+    if (!release) return;
+    // The turn is taken before `borrow`, which is the maker's code and may sync this cache again.
+    this.inFlight += 1;
     const generation = this.generation;
     const version = request.version;
-    entry.ready = false;
-    this.inFlight += 1;
+    const wanted = () => generation === this.generation && this.entries.get(id) === entry && entry.version === version;
+    let giveBack: (() => void) | null = null;
+    let started = false;
     try {
-      const blob = await this.deps.render(request.source, size.width, size.height);
+      let encoding: Promise<Blob>;
+      try {
+        giveBack = request.borrow ? request.borrow() : () => {};
+        if (!giveBack) {
+          entry.ready = false;
+          entry.freed = request;
+          return;
+        }
+        if (this.paused || !wanted()) return;
+        entry.ready = false;
+        started = true;
+        encoding = this.deps.render(request.source, size.width, size.height);
+      } finally {
+        release();
+      }
+      const blob = await encoding;
       const url = this.deps.createObjectURL(blob);
       // Thrown away if the photo closed, the cache was disposed, or newer pixels were requested meanwhile.
-      if (generation !== this.generation || this.entries.get(id) !== entry || entry.version !== version) {
+      if (!wanted()) {
         this.revoke(url);
       } else {
         if (entry.url !== null) this.revoke(entry.url);
@@ -292,10 +359,14 @@ export class ThumbnailCache {
     } catch {
       if (generation === this.generation && this.entries.get(id) === entry) entry.failedVersion = version;
     } finally {
-      giveBack();
+      try {
+        giveBack?.();
+      } catch (error) {
+        console.error('Unable to give back a thumbnail source', error);
+      }
       this.inFlight -= 1;
       // To the back of the line, behind whatever started waiting while this one was encoding.
-      entry.turn = ++this.turns;
+      if (started) entry.turn = ++this.turns;
       // Also for a retired generation: a cache reused after `dispose` has requests waiting for exactly this.
       this.pump();
     }

@@ -318,6 +318,9 @@ export function findMagneticPath(edgeMap: EdgeMap, from: Point, to: Point, optio
     return sampleLinePath(start, end);
   }
 
+  // A cursor resting on its anchor: the search would build its arrays and stop at the first node it takes.
+  if (start.x === end.x && start.y === end.y) return [start];
+
   const startIndex = getIndex(start.x - minX, start.y - minY, localWidth);
   const endIndex = getIndex(end.x - minX, end.y - minY, localWidth);
   const openHeap: HeapNode[] = [];

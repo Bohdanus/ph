@@ -6741,6 +6741,63 @@ test.describe('Crop history', () => {
     await expectDimmedOutsideAndClearInside('rotated move', { x: 322, y: 404 }, { x: 480, y: 320 });
   });
 
+  test('resizing a turned crop keeps the sides that were not dragged where they are', async ({ page }) => {
+    await openDocument(page);
+    const fit = await openCropTool(page);
+    await dragOnCanvas(page, fit, { x: 200, y: 200 }, { x: 600, y: 400 });
+
+    const surface = page.locator('.cursor-crop');
+    const rotation = await cropRotationGesturePoints(page);
+    await page.mouse.move(rotation.start.x, rotation.start.y);
+    await page.keyboard.down('Shift'); // snaps to exactly 90, where the outline's bounds are the box's own sides
+    await page.mouse.down();
+    await page.mouse.move(rotation.end.x, rotation.end.y, { steps: 12 });
+    await page.mouse.up();
+    await page.keyboard.up('Shift');
+    await expect(surface).toHaveAttribute('data-rotation', '90');
+
+    // A turned crop is painted on the overlay canvas, so its sides are read off the screen: clear inside, dimmed outside.
+    const workspace = page.getByTestId('workspace-container');
+    const lightAt = async (points: readonly PagePoint[]) => {
+      const box = await workspace.boundingBox();
+      if (!box) throw new Error('the workspace has no bounds');
+      const screenshot = sharp(await workspace.screenshot()).removeAlpha();
+      const { data, info } = await screenshot.raw().toBuffer({ resolveWithObject: true });
+      return points.map((point) => {
+        const at = documentPoint(fit, point.x, point.y);
+        const x = Math.round((at.x - box.x) * (info.width / box.width));
+        const y = Math.round((at.y - box.y) * (info.height / box.height));
+        return data[(y * info.width + x) * info.channels]!;
+      });
+    };
+    // The 400 x 200 box about (400, 300) now stands from x=300 to `right` and from y=100 to y=500.
+    const expectSides = async (right: number) => {
+      const inside = [
+        { x: 320, y: 300 },
+        { x: right - 20, y: 300 },
+        { x: 400, y: 120 },
+        { x: 400, y: 480 },
+      ];
+      const outside = [
+        { x: 280, y: 300 },
+        { x: right + 20, y: 300 },
+        { x: 400, y: 80 },
+        { x: 400, y: 520 },
+      ];
+      await expect
+        .poll(async () => (await lightAt(inside)).map((value) => value > 200))
+        .toEqual([true, true, true, true]);
+      await expect
+        .poll(async () => (await lightAt(outside)).map((value) => value < 140))
+        .toEqual([true, true, true, true]);
+    };
+    await expectSides(500);
+
+    // Below the middle of the right side: the rotation grip sits just outside the middle.
+    await dragOnCanvas(page, fit, { x: 500, y: 400 }, { x: 580, y: 400 });
+    await expectSides(580);
+  });
+
   test('starting a new crop outside a rotated selection resets its angle', async ({ page }) => {
     await openDocument(page);
     const fit = await openCropTool(page);

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import type { FormEvent, MouseEvent } from 'react';
 import { domOverlayStyle, resolveTextKind, resolveTextStyle } from '../../tools/text.ts';
 import { caretAfterConversion } from '../../tools/textConvert.ts';
+import { isTextOriginPinned } from '../../contexts/text-layer-edit.ts';
 import { calculateNewRect } from '../../util/rect.ts';
 import { containFit, type ContainDimensions } from '../../util/contain-fit.ts';
 import { readClientViewportRect } from '../../util/client-viewport.ts';
@@ -267,15 +268,16 @@ export const TextEditOverlay = () => {
   const publish = useCallback(
     (next: string) => {
       if (!args) return;
+      const pinned = isTextOriginPinned(args.editingLayerId ? layers[args.editingLayerId] : undefined);
       const nextArgs = {
         ...args,
         text: next,
-        rect: calculateNewRect({ ...args, text: next }, toolOverlayRef, totalSize),
+        rect: calculateNewRect({ ...args, text: next }, toolOverlayRef, totalSize, pinned),
       };
       if (args.placeholderUntouched) nextArgs.placeholderUntouched = false;
       setToolArgs(nextArgs);
     },
-    [args, setToolArgs, toolOverlayRef, totalSize]
+    [args, layers, setToolArgs, toolOverlayRef, totalSize]
   );
 
   const readCaretOffset = useCallback((host: HTMLElement): number | null => {

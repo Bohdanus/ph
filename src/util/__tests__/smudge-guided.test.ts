@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { guidedApron, splitLowHigh } from '../smudge-guided.ts';
+import { splitLowHigh as splitElevenPlanes } from './smudge-guided-eleven-plane-reference.ts';
 
 const raster = (width: number, height: number, fill: (x: number, y: number) => number): Float32Array => {
   const data = new Float32Array(width * height * 4);
@@ -156,5 +157,89 @@ describe('splitLowHigh', () => {
   it('apron is twice the box radius plus one', () => {
     expect(guidedApron(6)).toBe(13);
     expect(guidedApron(0)).toBe(3);
+  });
+});
+
+describe('PEWORK-2157 private plane reuse', () => {
+  const bytes = (a: Float32Array) => new Uint8Array(a.buffer, a.byteOffset, a.byteLength);
+
+  it('matches the independent eleven-plane reference byte for byte without retaining or modifying input', () => {
+    const shapes = [
+      [1, 1],
+      [1, 13],
+      [14, 1],
+      [3, 5],
+      [12, 9],
+      [19, 17],
+    ];
+    for (const [width, height] of shapes) {
+      // Offset view plus sentinel elements: neither the view nor the surrounding bytes may change.
+      const backing = new Float32Array(width * height * 4 + 8).fill(-17);
+      const data = backing.subarray(4, backing.length - 4);
+      for (let p = 0; p < width * height; p++) {
+        const alpha = p % 5 === 0 ? 0 : hash(p, width + height);
+        data.set([hash(p, 1) * alpha, hash(p, 2) * alpha, hash(p, 3) * alpha, alpha], p * 4);
+      }
+      const original = bytes(backing).slice();
+      const retained: Array<{ low: Float32Array; high: Float32Array }> = [];
+      for (const radius of [0, 1, 2.4, 8, 32, 100]) {
+        for (const splitAlpha of [true, false]) {
+          const options = { radius, splitAlpha, epsilon: radius === 8 ? 0 : 0.0007, detailClamp: 0.08 };
+          const expected = splitElevenPlanes(data, width, height, options);
+          const actual = splitLowHigh(data, width, height, options);
+          expect(bytes(actual.low)).toEqual(bytes(expected.low));
+          expect(bytes(actual.high)).toEqual(bytes(expected.high));
+          expect(actual.low.buffer).not.toBe(backing.buffer);
+          expect(actual.high.buffer).not.toBe(backing.buffer);
+          expect(actual.low.buffer).not.toBe(actual.high.buffer);
+          if (!splitAlpha) {
+            for (let p = 0; p < width * height; p++) {
+              expect(actual.low[p * 4 + 3]).toBe(data[p * 4 + 3]);
+              expect(actual.high[p * 4 + 3]).toBe(0);
+            }
+          }
+          // Subsequent calls must not borrow a previous call's output planes.
+          for (const previous of retained) {
+            expect(actual.low.buffer).not.toBe(previous.low.buffer);
+            expect(actual.high.buffer).not.toBe(previous.high.buffer);
+          }
+          retained.push(actual);
+        }
+      }
+      expect(bytes(backing)).toEqual(original);
+      const empty = new Float32Array(0);
+      expect(splitLowHigh(empty, 0, height, { radius: 2 }).low).toEqual(empty);
+    }
+  });
+
+  it('allocates exactly five private scalar planes, two independent output bands and one prefix', () => {
+    const width = 17;
+    const height = 11;
+    const n = width * height;
+    const data = raster(width, height, hash);
+    const original32 = globalThis.Float32Array;
+    const original64 = globalThis.Float64Array;
+    const lengths32: number[] = [];
+    const lengths64: number[] = [];
+    globalThis.Float32Array = new Proxy(original32, {
+      construct(target, args, newTarget) {
+        if (typeof args[0] === 'number') lengths32.push(args[0]);
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    globalThis.Float64Array = new Proxy(original64, {
+      construct(target, args, newTarget) {
+        if (typeof args[0] === 'number') lengths64.push(args[0]);
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    try {
+      splitLowHigh(data, width, height, { radius: 100 });
+    } finally {
+      globalThis.Float32Array = original32;
+      globalThis.Float64Array = original64;
+    }
+    expect(lengths32.sort((a, b) => a - b)).toEqual([n, n, n, n, n, 4 * n, 4 * n]);
+    expect(lengths64).toEqual([Math.max(width, height) + 1]);
   });
 });

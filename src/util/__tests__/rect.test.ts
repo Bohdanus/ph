@@ -1183,4 +1183,92 @@ describe('calculateNewRect', () => {
     expect(result.x1).toBe(0);
     expect(result.x2).toBe(300 + 2 * TEXT_PADDING);
   });
+
+  describe('a turned paragraph box (PEWORK-2212)', () => {
+    const turned = (rect: RectXYSorted, text: string) =>
+      ({
+        ...baseArgs,
+        text,
+        kind: 'paragraph',
+        fontSize: 20,
+        lineHeight: 1,
+        angle: 90,
+        rect,
+        align: 'left',
+      }) as TextToolArgs;
+
+    // Turned a quarter about its own centre, this box stands inside the document although its edges do not.
+    const OVERHANGING = { x1: -90, y1: 300, x2: 310, y2: 400 };
+
+    const topLeftOnScreen = (box: RectXYSorted) => rotatePointAround({ x: box.x1, y: box.y1 }, rectCenter(box), 90);
+    const expectSameStart = (box: RectXYSorted, before: RectXYSorted) => {
+      expect(topLeftOnScreen(box).x).toBeCloseTo(topLeftOnScreen(before).x, 8);
+      expect(topLeftOnScreen(box).y).toBeCloseTo(topLeftOnScreen(before).y, 8);
+    };
+
+    it('is not cut at the document edges, which its own edges do not measure', () => {
+      const result = calculateNewRect(turned(OVERHANGING, 'hello'), makeCanvasRef(10), imageSize)!;
+
+      expect(result).toEqual(OVERHANGING);
+    });
+
+    it('keeps its width and its first line when it empties to one line', () => {
+      const result = calculateNewRect(turned(OVERHANGING, ''), makeCanvasRef(10), imageSize)!;
+
+      expect(result.x2 - result.x1).toBe(400);
+      expect(result.y2 - result.y1).toBe(20 + 2 * TEXT_PADDING);
+      expectSameStart(result, OVERHANGING);
+    });
+
+    it('keeps its first line where it was when it grows to hold more of them', () => {
+      const rect = { x1: 100, y1: 100, x2: 140, y2: 130 };
+      // 23 characters of 10px type in a 40px box wrap to several lines.
+      const result = calculateNewRect(turned(rect, 'aa aa aa aa aa aa aa aa'), makeCanvasRef(), imageSize)!;
+
+      expect(result.y2 - result.y1).toBeGreaterThan(30);
+      expect(result.x2 - result.x1).toBe(40);
+      expectSameStart(result, rect);
+    });
+
+    it('leaves the origin alone for a layer whose transform is measured from it', () => {
+      const rect = { x1: 100, y1: 100, x2: 140, y2: 130 };
+      const text = 'aa aa aa aa aa aa aa aa';
+
+      for (const draft of [turned(rect, text), turned(rect, '')]) {
+        const result = calculateNewRect(draft, makeCanvasRef(), imageSize, true)!;
+
+        expect({ x: result.x1, y: result.y1 }).toEqual({ x: 100, y: 100 });
+      }
+    });
+
+    it('stops growing at the diagonal of the document', () => {
+      const rect = { x1: 100, y1: 100, x2: 140, y2: 130 };
+      const result = calculateNewRect(turned(rect, 'aa\n'.repeat(5000)), makeCanvasRef(), imageSize)!;
+
+      expect(result.y2 - result.y1).toBe(Math.ceil(Math.hypot(imageSize.width, imageSize.height)));
+    });
+
+    it('is clamped like an upright box after a full turn', () => {
+      for (const text of ['hello', '']) {
+        const upright = calculateNewRect({ ...turned(OVERHANGING, text), angle: 0 }, makeCanvasRef(10), imageSize);
+        for (const angle of [360, -360]) {
+          const result = calculateNewRect({ ...turned(OVERHANGING, text), angle }, makeCanvasRef(10), imageSize)!;
+
+          expect(result).toEqual(upright);
+          expect(result.x1).toBe(0);
+        }
+      }
+    });
+
+    it('keeps its first line where it was when it is widened to the minimum width', () => {
+      const narrow = { x1: 100, y1: 100, x2: 102, y2: 300 };
+
+      for (const text of ['a', '']) {
+        const result = calculateNewRect(turned(narrow, text), makeCanvasRef(10), imageSize)!;
+
+        expect(result.x2 - result.x1).toBe(2 * TEXT_PADDING);
+        expectSameStart(result, narrow);
+      }
+    });
+  });
 });

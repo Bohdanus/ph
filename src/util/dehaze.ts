@@ -95,7 +95,7 @@ function finiteIn(value: number | undefined, fallback: number, min: number, max:
  * Sliding-window minimum along one axis with the window clamped at the borders, in O(n) per line
  * regardless of the radius (van Herk / Gil-Werman). The line is padded with +Infinity on both sides,
  * which makes the clamped window equal to the padded one. `g` and `h` are scratch of at least
- * `length + 2 * radius` for the longer axis.
+ * `length + 2 * radius` for the longer axis. `dst` may be `src`.
  */
 function minFilterAxis(
   src: Float32Array,
@@ -158,13 +158,13 @@ export function darkChannel(
     minRgb[p] = rgba[o + 3] === 0 ? 1 : Math.min(rgba[o]! / 255 / ar, rgba[o + 1]! / 255 / ag, rgba[o + 2]! / 255 / ab);
   }
   const radius = (patchSize - 1) / 2;
-  const tmp = new Float32Array(n);
   const longest = Math.max(width, height);
   const scratch = longest + 2 * Math.min(radius, longest - 1);
   const g = new Float32Array(scratch);
   const hs = new Float32Array(scratch);
-  minFilterAxis(minRgb, tmp, width, height, radius, true, g, hs);
-  minFilterAxis(tmp, minRgb, width, height, radius, false, g, hs);
+  // In place: a line's prefix and suffix minima are complete before its first write, and lines do not overlap.
+  minFilterAxis(minRgb, minRgb, width, height, radius, true, g, hs);
+  minFilterAxis(minRgb, minRgb, width, height, radius, false, g, hs);
   return minRgb;
 }
 
@@ -286,9 +286,25 @@ export function guidedFilter(
       `dehaze: guide and input must be ${width}x${height} = ${n}, got ${guide.length} and ${input.length}`
     );
   }
+  return refine(guide, input, new Float32Array(n), width, height, radius, epsilon);
+}
+
+/**
+ * The body of {@link guidedFilter}. The result is built in `meanInput`, which may be `input` itself when the caller
+ * owns that plane and does not read it again.
+ */
+function refine(
+  guide: Float32Array,
+  input: Float32Array,
+  meanInput: Float32Array,
+  width: number,
+  height: number,
+  radius: number,
+  epsilon: number
+): Float32Array {
+  const n = width * height;
   const tmp = new Float32Array(n);
   const mI = boxMean(guide, new Float32Array(n), tmp, width, height, radius);
-  const mP = boxMean(input, new Float32Array(n), tmp, width, height, radius);
   // These two planes hold I*I and I*P, then their means, then the coefficients a and b, then their means.
   const ab0 = new Float32Array(n);
   const ab1 = new Float32Array(n);
@@ -296,6 +312,8 @@ export function guidedFilter(
     ab0[i] = guide[i]! * guide[i]!;
     ab1[i] = guide[i]! * input[i]!;
   }
+  // Only after the products above: `meanInput` may be `input`.
+  const mP = boxMean(input, meanInput, tmp, width, height, radius);
   boxMean(ab0, ab0, tmp, width, height, radius);
   boxMean(ab1, ab1, tmp, width, height, radius);
   for (let i = 0; i < n; i++) {
@@ -348,7 +366,8 @@ export function bakeDehaze(
     rough[p] = 1 - omega * Math.min(1, rough[p]!);
     gray[p] = rgba[o + 3] === 0 ? grayA : (0.299 * rgba[o]! + 0.587 * rgba[o + 1]! + 0.114 * rgba[o + 2]!) / 255;
   }
-  const refined = guidedFilter(gray, rough, width, height, Math.round(radius), epsilon);
+  // `rough` is private to this bake, so the filter builds its result in it. The options were checked above.
+  const refined = refine(gray, rough, rough, width, height, Math.round(radius), epsilon);
   for (let p = 0; p < n; p++) refined[p] = Math.min(1, Math.max(0, refined[p]!));
   return { width, height, transmission: refined, atmosphere };
 }

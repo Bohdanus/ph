@@ -2,6 +2,7 @@ import { expect, type Locator, type Page, test } from './fixtures/extended-test'
 import { experimentalToolTest } from './helpers/experimental-tools';
 import { getWorkspaceCanvas, type ImageDataResult, loadImageData } from './helpers/canvas-helpers';
 import { setForegroundColor } from './helpers/color-helpers';
+import { getUndoButton } from './helpers/history-helpers';
 import {
   clickToolButton,
   FLYOUT_VISIBLE_TIMEOUT_MS,
@@ -1087,6 +1088,8 @@ test.describe('Paint tools', () => {
     test('Exposure at zero leaves the pixels exactly as they were', async ({ page }) => {
       const geometry = await paintRampBand(page, LAYER_RIGHT);
       const before = await readLevel(page, geometry, MID);
+      const historyRows = page.getByTitle('Click to go back to this state');
+      const entries = await historyRows.count();
 
       const zero = await selectBurn(page, '0');
       await strokeDocument(page, zero, MID, { x: MID.x + 2, y: MID.y }, 2);
@@ -1104,6 +1107,12 @@ test.describe('Paint tools', () => {
         before,
         'a non-zero Exposure has to move the very same stroke, or the zero case above proves nothing'
       );
+
+      // Undone first, so both strokes are certainly in the list by now: had the zero one recorded
+      // anything, there would be two new rows here, not one.
+      await getUndoButton(page).click();
+      await expect.poll(() => readLevel(page, working, MID), 'one Undo removes the only recorded stroke').toBe(before);
+      await expect(historyRows, 'a stroke at Exposure 0 must add no history entry').toHaveCount(entries + 1);
     });
   });
 

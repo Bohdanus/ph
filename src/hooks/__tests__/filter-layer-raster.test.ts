@@ -243,6 +243,55 @@ describe('readLayerFilterRasterInBands', () => {
  * PEWORK-2058: the readers gave back neither the surface staging made for them nor the canvas they read from, on success
  * or on any failure.
  */
+describe('a raster that fits one band (PEWORK-2298)', () => {
+  /** Runs one banded read, noting the array each `getImageData` handed out and each plane allocated beside them. */
+  const run = async (bandPixels: number) => {
+    const handedOut: Uint8ClampedArray[] = [];
+    const planes: number[] = [];
+    const read = vi.spyOn(FakeContext.prototype, 'getImageData');
+    read.mockImplementation((_x, y, width, height) => {
+      const data = SOURCE.slice(y * width * 4, (y + height) * width * 4);
+      handedOut.push(data);
+      return { data };
+    });
+    const Real = Uint8ClampedArray;
+    vi.stubGlobal(
+      'Uint8ClampedArray',
+      new Proxy(Real, {
+        construct: (target, args) => {
+          planes.push(args[0] as number);
+          return Reflect.construct(target, args) as object;
+        },
+      })
+    );
+    try {
+      const raster = await readLayerFilterRasterInBands(layer, () => Promise.resolve(), bandPixels);
+      return { raster, handedOut, planes };
+    } finally {
+      vi.stubGlobal('Uint8ClampedArray', Real);
+      read.mockRestore();
+    }
+  };
+
+  it('returns the array the readback made, allocating no plane beside it', async () => {
+    const { raster, handedOut, planes } = await run(WIDTH * HEIGHT);
+
+    expect(handedOut).toHaveLength(1);
+    expect(raster.data).toBe(handedOut[0]);
+    expect(raster.data).toEqual(SOURCE);
+    expect(planes).toEqual([]);
+  });
+
+  it('still fills one plane from the bands of a raster a row over the budget', async () => {
+    const { raster, handedOut, planes } = await run(WIDTH * (HEIGHT - 1));
+
+    expect(handedOut).toHaveLength(2);
+    expect(raster.data).not.toBe(handedOut[0]);
+    expect(raster.data).toEqual(SOURCE);
+    expect(planes).toEqual([SOURCE.length]);
+  });
+});
+
 describe('the canvases a filter readback makes', () => {
   const made: FakeOffscreenCanvas[] = [];
   const surface = () => ({ width: WIDTH, height: HEIGHT });

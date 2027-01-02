@@ -596,6 +596,104 @@ describe('ViewToolArea', () => {
     });
   });
 
+  describe('Scrubby zoom drag or click', () => {
+    const press = (surface: HTMLDivElement, altKey = false) => {
+      setSurfaceBounds(surface);
+      fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 100, clientY: 100, altKey });
+    };
+    const move = (surface: HTMLDivElement, clientX: number, clientY: number) =>
+      fireEvent.pointerMove(surface, { pointerId: 1, clientX, clientY });
+    const release = (surface: HTMLDivElement, clientX: number, clientY: number) =>
+      fireEvent.pointerUp(surface, { button: 0, pointerId: 1, clientX, clientY });
+    /** The view the store would now hold: every write applied over the one the gesture started on. */
+    const view = (): ViewState =>
+      Object.assign({}, state.viewStateRef.current, ...state.setViewState.mock.calls.map((call) => call[0]));
+
+    it.each([
+      ['with a move back to the start', true],
+      ['released at the start with no move back', false],
+    ])('a drag out and back, %s, ends at the starting zoom and pan', (_name, movesBack) => {
+      const { surface } = renderArea('zoom');
+      press(surface);
+      move(surface, 260, 100);
+      expect(view().zoom).toBeCloseTo(2);
+      if (movesBack) move(surface, 100, 100);
+      release(surface, 100, 100);
+      expect(view().zoom).toBeCloseTo(1);
+      expect(view().panX).toBeCloseTo(0);
+      expect(view().panY).toBeCloseTo(0);
+    });
+
+    it('a jitter under the threshold previews nothing and is one click', () => {
+      const { surface } = renderArea('zoom');
+      press(surface);
+      move(surface, 102, 101);
+      move(surface, 99, 98);
+      expect(state.setViewState).not.toHaveBeenCalled();
+      release(surface, 101, 100);
+      expect(state.setViewState).toHaveBeenCalledTimes(1);
+      expect(view().zoom).toBeCloseTo(1.25);
+    });
+
+    it('an Alt jitter is one step out', () => {
+      const { surface } = renderArea('zoom');
+      press(surface, true);
+      move(surface, 101, 101);
+      release(surface, 101, 101);
+      expect(state.setViewState).toHaveBeenCalledTimes(1);
+      expect(view().zoom).toBeCloseTo(0.8);
+    });
+
+    it('a vertical drag is a drag, not a click, and keeps the zoom', () => {
+      const { surface } = renderArea('zoom');
+      press(surface);
+      move(surface, 100, 140);
+      release(surface, 100, 140);
+      expect(view().zoom).toBeCloseTo(1);
+    });
+
+    it('an Alt drag out and back ends at the starting zoom', () => {
+      const { surface } = renderArea('zoom');
+      press(surface, true);
+      move(surface, 260, 100);
+      expect(view().zoom).toBeCloseTo(0.5);
+      release(surface, 100, 100);
+      expect(view().zoom).toBeCloseTo(1);
+    });
+
+    it('once past the threshold, a sample back inside it still previews', () => {
+      const { surface } = renderArea('zoom');
+      press(surface);
+      move(surface, 103, 100);
+      expect(state.setViewState).not.toHaveBeenCalled();
+      move(surface, 104, 100);
+      move(surface, 102, 100);
+      expect(view().zoom).toBeCloseTo(Math.pow(2, 2 / 160));
+      release(surface, 102, 100);
+      expect(view().zoom).toBeCloseTo(Math.pow(2, 2 / 160));
+    });
+
+    it.each(['pointerCancel', 'lostPointerCapture'] as const)('%s after a drag adds no click step', (end) => {
+      const { surface } = renderArea('zoom');
+      press(surface);
+      move(surface, 260, 100);
+      move(surface, 100, 100);
+      const writes = state.setViewState.mock.calls.length;
+      fireEvent[end](surface, { pointerId: 1 });
+      release(surface, 100, 100);
+      expect(state.setViewState).toHaveBeenCalledTimes(writes);
+    });
+
+    it('a release by another pointer does not end the drag', () => {
+      const { surface } = renderArea('zoom');
+      press(surface);
+      fireEvent.pointerUp(surface, { button: 0, pointerId: 2, clientX: 100, clientY: 100 });
+      move(surface, 260, 100);
+      release(surface, 260, 100);
+      expect(view().zoom).toBeCloseTo(2);
+    });
+  });
+
   describe('Rotate-view mode gestures', () => {
     it('rotates on pointer move', () => {
       const { surface } = renderArea('rotate-view');

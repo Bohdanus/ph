@@ -8,7 +8,7 @@ import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointsToLayerLocal } from '../../util/layer-space.ts';
 import { snapshotActiveSelectionForProcessor, type SelectionProcessorSnapshot } from '../../util/selection.ts';
-import type { DodgeBurnToolArgs } from '../../tools/dodgeBurn.ts';
+import { isEffectiveExposure, type DodgeBurnToolArgs } from '../../tools/dodgeBurn.ts';
 
 /**
  * Props are the three `Main.tsx` mounts every tool area with. Only `className` is
@@ -74,6 +74,9 @@ export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
   // Bedrock is the document's background and is not addressable by a raster tool: there
   // is no layer to commit onto, so a stroke over it would have nowhere to go.
   const enabled = Boolean(args && activeLayerId && activeLayer && !activeLayer.isBedrock && !activeLayer.locked);
+  // At 0% Exposure a stroke changes nothing, so none is started, and one under way is dropped: it would still stage and
+  // read back full rasters (PEWORK-2231). The cursor stays as it is.
+  const canPaint = enabled && isEffectiveExposure(args!.exposure);
   // The origin of the raster the processor is handed, which is `pos` for a layer that
   // presents nothing and its EVALUATED extent for one carrying a transform or a filter.
   const rasterBounds = activeLayer ? processorPresentationBounds(activeLayer) : null;
@@ -88,7 +91,7 @@ export const DodgeToolArea = ({ className }: DodgeToolAreaProps) => {
   });
 
   const { onPointerDown, onPointerMove, onPointerUp, onPointerLeave } = usePaintStroke(
-    { imageSize: totalSize, containerRef, enabled, gestureKey: enabled ? activeLayerId : null },
+    { imageSize: totalSize, containerRef, enabled: canPaint, gestureKey: canPaint ? activeLayerId : null },
     {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;

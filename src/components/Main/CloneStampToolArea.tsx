@@ -239,6 +239,9 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
   const isEnabled = Boolean(
     activeLayerId && activeLayer && !activeLayer.isBedrock && !activeLayer.locked && args.source
   );
+  // At exactly 0% a stroke can change nothing, so none is started: it would composite and copy full rasters and could add
+  // an empty History entry. The source can still be picked at 0%.
+  const strokeEnabled = isEnabled && args.alpha !== 0;
 
   /**
    * The canvas-space pointer position under Alt, tracked in a ref rather than state: it is
@@ -391,7 +394,7 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
   };
 
   const { onPointerDown, onPointerMove, onPointerUp, onPointerLeave } = usePaintStroke(
-    { imageSize: totalSize, containerRef, enabled: isEnabled, gestureKey: activeLayerId },
+    { imageSize: totalSize, containerRef, enabled: strokeEnabled, gestureKey: activeLayerId },
     {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
@@ -489,7 +492,7 @@ export const CloneStampToolArea = ({ className, overlayCtxRef }: cloneStampToolA
       return;
     }
 
-    if (event.button === 0 && isEnabled) {
+    if (event.button === 0 && strokeEnabled) {
       clearCommandStatus();
       const refusal = sampleRefusal();
       if (refusal) {

@@ -3,7 +3,7 @@ import { fireEvent, render } from '@testing-library/react';
 import { DodgeToolArea } from '../DodgeToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { DodgeBurnToolArgs } from '../../../tools/dodgeBurn.ts';
-import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 
 const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
 const updateLayerByToolMock = vi.hoisted(() => vi.fn());
@@ -98,6 +98,10 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
     }),
     getLocalCoords: (event: PointerEvent) => ({ x: event.clientX, y: event.clientY }),
     isMouseDown: pointerState.isMouseDown,
+    releasePointer: () => {
+      pointerState.activePointer = null;
+      pointerState.isMouseDown.current = false;
+    },
   }),
 }));
 
@@ -132,6 +136,8 @@ afterEach(() => {
   while (attachedHosts.length) attachedHosts.pop()?.remove();
 });
 
+let rerenderArea = (): void => {};
+
 const renderArea = () => {
   const host = document.createElement('div');
   document.body.appendChild(host);
@@ -143,9 +149,9 @@ const renderArea = () => {
     pointerState.activePointer = null;
     pointerState.isMouseDown.current = false;
   });
-  const { container } = render(<DodgeToolArea className="test-dodge-area" overlayCtxRef={{ current: null }} />, {
-    container: host,
-  });
+  const area = <DodgeToolArea className="test-dodge-area" overlayCtxRef={{ current: null }} />;
+  const { container, rerender } = render(area, { container: host });
+  rerenderArea = () => rerender(<DodgeToolArea className="test-dodge-area" overlayCtxRef={{ current: null }} />);
 
   return container.firstElementChild as HTMLDivElement;
 };
@@ -277,5 +283,40 @@ describe('DodgeToolArea', () => {
     expect(tempUpdateLayerMock).toHaveBeenCalledTimes(1);
     expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
     expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+  });
+
+  it('starts no stroke at an Exposure that changes nothing (PEWORK-2231)', () => {
+    for (const exposure of [0, -5]) {
+      toolState.toolArgs = { ...dodgeArgs(), exposure };
+      const toolArea = renderArea();
+
+      stroke(toolArea, [20, 20], [100, 60]);
+
+      expect(toolArea).toHaveClass('cursor-crosshair');
+      expect(isDocumentGestureOpen()).toBe(false);
+    }
+    expect(tempUpdateLayerMock).not.toHaveBeenCalled();
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+
+    // A value that is not a number falls back to the default Exposure, which does paint.
+    toolState.toolArgs = { ...dodgeArgs(), exposure: Number.NaN };
+    stroke(renderArea(), [20, 20], [100, 60]);
+
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops its preview when the Exposure reaches 0% during a stroke, and commits nothing', () => {
+    const toolArea = renderArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+    expect(tempUpdateLayerMock).toHaveBeenCalledTimes(1);
+
+    toolState.toolArgs = { ...dodgeArgs(), exposure: 0 };
+    rerenderArea();
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+
+    expect(cancelLayerPreviewMock).toHaveBeenCalledExactlyOnceWith('base');
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(isDocumentGestureOpen()).toBe(false);
   });
 });
