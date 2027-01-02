@@ -7,7 +7,8 @@
 --
 -- Lock order, the same for pickup(), a named claim, a resume and the recorders: a session may wait for its own card,
 -- then for the proof lock, and never for another card while it holds either. Where it would have to, it is refused
--- with 55P03 and has changed nothing.
+-- with 55P03 and has changed nothing. One case remains, as without this gate: see Limits in
+-- docs/KING-DISPATCH-VALIDATOR.md.
 --
 -- Deployment needs owner authorization. Apply this file alone, as the database owner: the dispatch-admission files
 -- beside it are not deployed, and this preflight refuses to stack on them. Roll back with
