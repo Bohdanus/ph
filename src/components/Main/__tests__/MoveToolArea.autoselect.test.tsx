@@ -295,6 +295,29 @@ describe('Move tool with Auto-Select off', () => {
     expect(askedFor()).toEqual([ids.low]);
   });
 
+  // Both edges of the frame move by the same delta, and `(x2 + dx) - (x1 + dx)` is not bit-equal to the old width
+  // (PEWORK-2297). That difference is not a resize.
+  it('records a move, not a resize, for a drag of a layer with a fractional frame', async () => {
+    await mount();
+    await turnOff();
+    const frame = { x: 5.1, y: 5.3, width: 20.663807890223, height: 19.4991423670669 };
+    await act(async () => {
+      await live().layers.updateLayerByTool({ id: ids.top, toolArgs: { toolName: 'reposition', resize: frame } });
+    });
+
+    for (const [dx, dy] of [
+      [3, 2],
+      [-1, 3],
+      [2, -4],
+    ] as const) {
+      const { x, y } = at('top');
+      await drag(x + 10, y + 10, dx, dy);
+      expect(live().store.history.at(-1)!.args).toMatchObject({ toolName: 'reposition', move: expect.anything() });
+      expect(live().store.history.at(-1)!.args).not.toHaveProperty('resize');
+      expect(layer('top').pos).toMatchObject({ width: frame.width, height: frame.height });
+    }
+  });
+
   it('keeps the resize handles working', async () => {
     await mount();
     await turnOff();
