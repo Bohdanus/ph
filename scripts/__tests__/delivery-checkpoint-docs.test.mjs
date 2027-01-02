@@ -13,8 +13,19 @@ const checkpoint = guide.slice(
 const statements = (text) => text.split(/(?<=[.!?])\s+/);
 const hasStatement = (text, patterns) =>
   statements(text).some((statement) => patterns.every((pattern) => pattern.test(statement)));
+const hasNonDemandPublisherWait = (text) => {
+  const publisherWait = statements(text).find((statement) =>
+    /only waits?[^.]*authorized publisher/i.test(statement)
+  );
+  if (!publisherWait) return false;
+  const noDemand =
+    /\b(?:are|is) not (?:review )?demand\b|\bdo not count toward (?:review )?demand\b|\bnot counted as (?:review )?demand\b|\bexcluded from (?:review )?demand\b/i.test(publisherWait);
+  const positiveDemand =
+    /\b(?:is|are|counts? as|counts? toward) (?:review )?demand\b/i.test(publisherWait);
+  return noDemand && !positiveDemand;
+};
 const hasQualifyingExactHeadRun = (statement) =>
-  /(?:\\b(?:qualifying|qualified|full|required)\\b[^.!?]{0,20}\\b(?:PR\\s+)?CI\\s+(?:run|trigger)\\b[^.!?]{0,45}\\b(?:covers?|tests?|is scheduled for)\\b[^.!?]{0,25}\\b(?:that|the exact)\\s+head\\b|\\b(?:that|the exact)\\s+head\\b[^.!?]{0,45}\\b(?:is|was) covered by\\b[^.!?]{0,20}\\b(?:qualifying|qualified|full|required)\\b[^.!?]{0,20}\\b(?:PR\\s+)?CI\\s+(?:run|trigger)\\b)/i.test(statement);
+  /\b(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\s+(?:(?:that|which)\s+)?(?:covers?|tests?)\s+(?:that|the exact)\s+head\b|\b(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\s+(?:(?:that|which)\s+)?is\s+scheduled for\s+(?:that|the exact)\s+head\b|\b(?:that|the exact)\s+head\s+(?:is|was)\s+covered by\s+(?:(?:a|an|the)\s+)?(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\b/i.test(statement);
 
 describe('delivery checkpoint instructions', () => {
   it('sends the repository rules to the checkpoint', () => {
@@ -56,16 +67,26 @@ describe('delivery checkpoint instructions', () => {
       hasStatement(checkpoint, [/handoff/i, /prepar(?:e|ing|ation)/i, /delivery work/i])
     ).toBe(true);
 
-    const publisherWait = statements(checkpoint).find((statement) =>
-      /only waits?[^.]*authorized publisher/i.test(statement)
-    );
-    expect(Boolean(publisherWait)).toBe(true);
+    expect(hasNonDemandPublisherWait(checkpoint)).toBe(true);
+  });
+
+  it('does not treat a contradicted publisher-only wait as idle demand', () => {
+    expect(hasNonDemandPublisherWait('A lane that only waits for an authorized publisher is not demand.')).toBe(true);
+    expect(hasNonDemandPublisherWait('A lane that only waits for an authorized publisher is demand.')).toBe(false);
     expect(
-      /\\b(?:are|is) not (?:review )?demand\\b|\\bdo not count toward (?:review )?demand\\b|\\bnot counted as (?:review )?demand\\b|\\bexcluded from (?:review )?demand\\b/i.test(
-        publisherWait ?? ''
+      hasNonDemandPublisherWait(
+        'A lane that only waits for an authorized publisher is not demand but counts toward demand.'
       )
-    ).toBe(true);
-    expect(/\\b(?:is|are|counts? as|counts? toward) (?:review )?demand\\b/i.test(publisherWait ?? '')).toBe(false);
+    ).toBe(false);
+  });
+
+  it('binds qualification to the exact CI run or trigger that covers the head', () => {
+    expect(hasQualifyingExactHeadRun('a full qualifying CI run covers that head')).toBe(true);
+    expect(hasQualifyingExactHeadRun('the exact head was covered by a qualifying PR CI run')).toBe(true);
+    expect(hasQualifyingExactHeadRun('a required CI trigger is scheduled for that head')).toBe(true);
+    expect(hasQualifyingExactHeadRun('a qualifying CI is generally required; a PR CI run covers that head')).toBe(false);
+    expect(hasQualifyingExactHeadRun('the full CI checklist is required; a PR CI run covers that head')).toBe(false);
+    expect(hasQualifyingExactHeadRun('a full qualifying CI run is needed and a separate CI run covers that head')).toBe(false);
   });
 
   it('ties the ready transition to a qualifying exact-head CI run and records why none was triggered', () => {
@@ -73,7 +94,7 @@ describe('delivery checkpoint instructions', () => {
       (statement) => /exact head/i.test(statement) && /marks? it ready/i.test(statement)
     );
     expect(Boolean(readyStatement)).toBe(true);
-    expect(/confirm(?:s)?[^.!?]{0,40}\\bCI\\s+(?:run|trigger)\\b/i.test(readyStatement ?? '')).toBe(true);
+    expect(/confirm(?:s)?[^.!?]{0,40}\bCI\s+(?:run|trigger)\b/i.test(readyStatement ?? '')).toBe(true);
     expect(/records? why none does/i.test(readyStatement ?? '')).toBe(true);
     expect(/without waiting for (?:the )?result/i.test(readyStatement ?? '')).toBe(true);
     expect(hasQualifyingExactHeadRun(readyStatement ?? '')).toBe(true);
