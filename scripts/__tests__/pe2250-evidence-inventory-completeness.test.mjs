@@ -117,8 +117,20 @@ describe('PEWORK-2250 evidence inventory completeness', () => {
     ['stale acquisition', { acquiredAt: '2027-01-02T11:00:00Z' }],
     ['empty receipt ID', (pr) => ({ receipt: receiptFor(pr, { id: '' }) })],
     [
-      'wrong receipt range',
+      'receipt repository range',
+      (pr) => ({ receipt: receiptFor(pr, { readRange: readRangeFor(pr, { repository: 'someone-else/ph' }) }) }),
+    ],
+    [
+      'receipt PR-number range',
+      (pr) => ({ receipt: receiptFor(pr, { readRange: readRangeFor(pr, { number: 43 }) }) }),
+    ],
+    [
+      'receipt head range',
       (pr) => ({ receipt: receiptFor(pr, { readRange: readRangeFor(pr, { headSha: OTHER_HEAD }) }) }),
+    ],
+    [
+      'receipt base range',
+      (pr) => ({ receipt: receiptFor(pr, { readRange: readRangeFor(pr, { baseSha: 'd'.repeat(40) }) }) }),
     ],
     [
       'incomplete receipt range',
@@ -127,10 +139,11 @@ describe('PEWORK-2250 evidence inventory completeness', () => {
     ['outcome', { outcome: 'incomplete' }],
   ])('does not accept an evidence read pinned to the wrong or incomplete %s', (_label, mismatchFor) => {
     const pr = pull();
+    const mismatch = typeof mismatchFor === 'function' ? mismatchFor(pr) : mismatchFor;
     const report = projectReviewQueue(
       snapshot({
         evidenceInventoryComplete: true,
-        evidence: [evidenceFor(pr, {}, coverageFor(pr, { outcome: 'no-handoff', ...mismatchFor(pr) }))],
+        evidence: [evidenceFor(pr, {}, coverageFor(pr, { outcome: 'no-handoff', ...mismatch }))],
       }),
       { now: NOW }
     );
