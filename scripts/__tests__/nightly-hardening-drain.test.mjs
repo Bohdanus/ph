@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { createProcessGroupIdentity, processGroupIdentityTitle } from '../lib/ph-lock/group-identity.mjs';
 import { acquire, listHolders } from '../lib/ph-lock/index.mjs';
 import { DEFERRED_EXIT_CODE, runThroughHeavySlot } from '../lib/nightly-hardening/run.mjs';
 import { processStartToken } from '../lib/process-identity.mjs';
@@ -255,6 +256,43 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     expect(holders()).toEqual([]);
   });
 
+  it('keeps the record when the leader exits on TERM and a member that ignores it stays alive', async () => {
+    const marker = path.join(lockDir, 'term-survivor');
+    const identity = createProcessGroupIdentity();
+    const member = `process.on('SIGTERM', () => {}); require('node:fs').writeFileSync(${JSON.stringify(marker)}, String(process.pid)); setTimeout(() => {}, 60000);`;
+    // A leader with the registered identity that, unlike gated-command, goes at once when the keeper sends TERM.
+    const leader = spawn(
+      process.execPath,
+      [
+        '-e',
+        `process.title = ${JSON.stringify(processGroupIdentityTitle(identity))}; process.on('SIGTERM', () => process.exit(0));
+        require('node:child_process').spawn(process.execPath, ['-e', ${JSON.stringify(member)}], { stdio: 'ignore' }); setTimeout(() => {}, 60000);`,
+      ],
+      { detached: true, stdio: 'ignore' }
+    );
+    const lock = await acquire('heavy', { env, cwd: repoRoot, command: 'term-survivor', log: () => {} });
+    let pid = 0;
+    try {
+      await vi.waitFor(
+        async () => {
+          pid = Number(await readFile(marker, 'utf8'));
+          expect(pid).toBeGreaterThan(1);
+        },
+        { timeout: 15_000, interval: 50 }
+      );
+      expect(await lock.registerGroup(leader.pid, identity)).toBe(true);
+      expect(await lock.release({ drainGroup: true })).toBe(false);
+      // The keeper's TERM took the leader, so nothing further may be signalled and the survivor keeps the record.
+      expect(leader.exitCode).toBe(0);
+      expect(alive(pid)).toBe(true);
+      expect(holders()).toMatchObject([{ pgid: leader.pid, groupIdentityToken: identity }]);
+    } finally {
+      if (pid > 1 && alive(pid)) process.kill(pid, 'SIGKILL');
+      if (leader.exitCode === null && leader.signalCode === null) leader.kill('SIGKILL');
+      await lock.release();
+    }
+  });
+
   // A member that is dead but not yet reaped still counts as a member of its process group. In production its parent
   // has just been killed with it, so init reaps it a moment later, and on a loaded Linux host that moment is long enough
   // for the keeper to see the group without its leader. Here a parent that has left the group delays the reap, which
@@ -265,11 +303,14 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     "$SIG{TERM} = 'IGNORE';",
     'my $member = fork(); die "fork: $!" unless defined $member;',
     "if (!$member) { sleep 60 if $mode eq 'ignores-term'; POSIX::_exit(0); }",
+    'my $leader = getpgrp();',
     'POSIX::setpgid(0, 0) or die "setpgid: $!";',
     'my $dead = sub { for (1 .. 600) { return 1 if `ps -o stat= -p $member` =~ /^\\s*Z/; select(undef, undef, undef, 0.1); } return 0 };',
     "$dead->() if $mode eq 'exits';",
     "open my $fh, '>', $marker or die; print {$fh} $member; close $fh;",
     "kill 'KILL', $member unless $dead->();",
+    // The delay starts when the leader is gone: only then does the wrapper ask for release, however slow the host.
+    'for (1 .. 600) { last unless kill 0, $leader; select(undef, undef, undef, 0.1) }',
     'select(undef, undef, undef, 1.5);',
     'waitpid $member, 0;',
   ].join('\n');
@@ -353,7 +394,7 @@ live('nightly runner through the real heavy-slot wrapper', () => {
     const pending = runThroughHeavySlot('nightly:leader-kill-test', [process.execPath, '-e', command], {
       cwd: repoRoot,
       env,
-      timeoutMs: 15000,
+      timeoutMs: 30000,
       drainGraceMs: 1000,
     });
     let record;
