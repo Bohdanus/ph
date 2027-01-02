@@ -15,6 +15,7 @@ import {
   isValidMarqueeSize,
 } from '../../../tools/ellipticalSelection.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
+import { copyFromToolbar, pasteFromToolbar } from '../selectionClipboardCommands.ts';
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
@@ -79,9 +80,7 @@ const EllipticalSelection: React.FC<{}> = () => {
   const handleCopy = () => {
     if (!activeSelection) return;
 
-    if (!copyActiveSelection(activeSelection)) {
-      console.error('Failed to copy elliptical selection');
-    }
+    copyFromToolbar(() => copyActiveSelection(activeSelection), 'Failed to copy elliptical selection');
   };
 
   const hint = (() => {
@@ -165,7 +164,11 @@ const EllipticalSelection: React.FC<{}> = () => {
         <button className={PRIMARY_BUTTON} disabled={!activeSelection} onClick={handleCopy}>
           Copy
         </button>
-        <button className={PRIMARY_BUTTON} disabled={!hasSelectionClipboard} onClick={pasteSelectionClipboard}>
+        <button
+          className={PRIMARY_BUTTON}
+          disabled={!hasSelectionClipboard}
+          onClick={() => void pasteFromToolbar(pasteSelectionClipboard)}
+        >
           Paste
         </button>
         <button className={SECONDARY_BUTTON} disabled={!activeSelection} onClick={clearSelections}>
