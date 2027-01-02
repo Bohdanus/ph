@@ -282,6 +282,38 @@ describe('PatchToolArea', () => {
   });
 
   describe('pointer move', () => {
+    it.each([
+      [60.25, 60],
+      [60, 59.6],
+      [60.4, 60.4],
+    ])('applies nothing when the donor rounds to the selection itself (%f, %f)', async (clientX, clientY) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX, clientY });
+      await act(async () => {
+        fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX, clientY });
+      });
+
+      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [61, 60],
+      [60, 59],
+      [60.5, 60],
+    ])('still patches once the donor may be another pixel (%f, %f)', async (clientX, clientY) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      await act(async () => {
+        fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX, clientY });
+      });
+
+      expect(state.updateLayerByTool).toHaveBeenCalledTimes(1);
+    });
+
     it('updates temp layer with donor point during drag', () => {
       const { area } = renderArea();
 

@@ -1,3 +1,4 @@
+import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeGif, visiblePixelSample } from '../gif-utils.ts';
 
@@ -825,6 +826,45 @@ describe('GIF bounded sampler across blocks (PEWORK-1061)', () => {
 
   it.each([0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY])('refuses a sample cap of %s', (cap) => {
     expect(() => visiblePixelSample(indexedFrame(4), cap)).toThrow(RangeError);
+  });
+});
+
+// PEWORK-2259: an opaque frame is sampled by position, and the file must be the one the counting sampler produced.
+describe('GIF opaque direct sample', () => {
+  const opaque = (pixels: number) => {
+    const data = new Uint8ClampedArray(pixels * 4);
+    for (let i = 0; i < pixels; i += 1) data.set([(i * 37) % 256, (i * 11) % 256, i % 3 === 0 ? 255 : 0, 255], i * 4);
+    return data;
+  };
+  const reference = (width: number, data: Uint8ClampedArray, cap: number) => {
+    const palette = quantize(visiblePixelSample(data, cap), 256, { format: 'rgb565', oneBitAlpha: false });
+    const encoder = GIFEncoder();
+    encoder.writeFrame(applyPalette(data, palette, 'rgb565'), width, data.length / 4 / width, {
+      palette,
+      transparent: false,
+      transparentIndex: 0,
+    });
+    encoder.finish();
+    return Array.from(encoder.bytes());
+  };
+
+  it.each([
+    [1, 1],
+    [7, 1],
+    [8, 1],
+    [9, 1],
+    [31, 8],
+    [32, 8],
+    [33, 8],
+    [1000, 7],
+    [1001, 300],
+  ])('encodes %i opaque pixels at cap %i exactly as before', async (pixels, cap) => {
+    const data = opaque(pixels);
+    expect(Array.from(await encodeBytes(pixels, 1, data, cap))).toEqual(reference(pixels, data, cap));
+  });
+
+  it('still refuses a cap that is not a positive integer', async () => {
+    await expect(encodeBytes(4, 1, opaque(4), 0)).rejects.toThrow('GIF sample cap must be a positive integer');
   });
 });
 
