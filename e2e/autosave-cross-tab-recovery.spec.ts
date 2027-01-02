@@ -5,6 +5,7 @@ import { E2E_DEFAULT_DOCUMENT_STORAGE_KEY } from '../src/testing/e2e-startup';
 import { expect, test as base, type BrowserContext, type Page } from './fixtures/extended-test';
 import { drawLine, getWorkspaceCanvas } from './helpers/canvas-helpers';
 import { ConsolePolice } from './helpers/console-police';
+import { acceptDiscardPrompt } from './helpers/discard-prompt';
 import { bandCentreY, canvasBands, visibleCanvasBox, waitForBands } from './helpers/history-helpers';
 import { AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { clickToolButton } from './helpers/toolbar-helpers';
@@ -28,13 +29,13 @@ const test = base.extend<{
         pages.set(tab, police);
         await tab.addInitScript(countSlotOps);
         await tab.addInitScript(
-          ({ key, bootWithCanvas }) => {
+          ({ key, reloadKey, bootWithCanvas }) => {
             localStorage.setItem('lightshopy_landing_viewed', 'true');
             localStorage.setItem('ph.firstUseTourSeen', 'true');
             localStorage.setItem('theme', 'light');
-            if (bootWithCanvas) sessionStorage.setItem(key, '1');
+            if (bootWithCanvas && !sessionStorage.getItem(reloadKey)) sessionStorage.setItem(key, '1');
           },
-          { key: E2E_DEFAULT_DOCUMENT_STORAGE_KEY, bootWithCanvas: startWithCanvas }
+          { key: E2E_DEFAULT_DOCUMENT_STORAGE_KEY, reloadKey: RECOVERY_RELOAD_KEY, bootWithCanvas: startWithCanvas }
         );
         await tab.route('https://www.googletagmanager.com/**', (route) =>
           route.fulfill({ contentType: 'application/javascript', body: '' })
@@ -134,6 +135,21 @@ async function waitForCopy(page: Page, description: string, match: (metadata: Au
     .toBe(true);
   if (!observed.copy) throw new Error('Matched recovery copy was not captured');
   return observed.copy;
+}
+
+/** Waits until the stored copy shows exactly these strokes, and returns it. */
+async function waitForStoredStrokes(page: Page, strokes: readonly boolean[]) {
+  const observed: { copy: StoredCopy | null } = { copy: null };
+  await expect
+    .poll(
+      async () => {
+        observed.copy = await readCopy(page);
+        return observed.copy && psdInkBands(observed.copy.psd);
+      },
+      { message: 'the strokes in the stored copy', timeout: 30_000 }
+    )
+    .toEqual(strokes);
+  return observed.copy!;
 }
 
 async function canvasGeometry(page: Page) {
@@ -361,6 +377,43 @@ test.describe('PEWORK-1632 two-tab recovery custody', () => {
     await expect(banner(peer)).toBeHidden();
     expect(await readCopy(peer)).toBeNull();
   });
+
+  // PEWORK-1651: the tab that took over answers the offer, and from then on the slot keeps that tab's work.
+  for (const { answer, strokes } of [
+    { answer: 'dismiss', strokes: [false, true, true] },
+    { answer: 'recover', strokes: [true, true, false] },
+  ] as const) {
+    test(`after ${answer} in the tab that took over, its next checkpoint is what a reload offers`, async ({
+      page,
+      context,
+      openTab,
+    }) => {
+      const original = await firstStroke(page);
+      const peer = await openTab(context, true);
+      await expect(slotNotice(peer)).toContainText(WAITING);
+      await drawInBand(peer, 2, [false, false, true]);
+
+      await page.close();
+      await expect(banner(peer)).toBeVisible();
+      // Past the autosave delay: the peer's unsaved work must not replace the copy while it is on offer.
+      await peer.waitForTimeout(2_500);
+      expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(original));
+
+      await peer.getByTestId(`autosave-recovery-${answer}-button`).click();
+      if (answer === 'recover') await acceptDiscardPrompt(peer);
+      await expect(banner(peer)).toBeHidden();
+      await drawInBand(peer, 1, strokes);
+      const kept = await waitForStoredStrokes(peer, strokes);
+
+      await reloadIntoRecovery(peer);
+      await expect(banner(peer)).toBeVisible();
+      expect(copyIdentity(await readCopy(peer))).toEqual(copyIdentity(kept));
+      await peer.getByTestId('autosave-recovery-recover-button').click();
+      await expect(banner(peer)).toBeHidden();
+      const { bands } = await canvasGeometry(peer);
+      await waitForBands(peer, bands, [...strokes], { description: 'the recovered picture after the second reload' });
+    });
+  }
 
   // No supported UI schedule lets a second tab write while a first one is offered a copy, so the two commit orders are
   // asked of the storage functions themselves, in the one tab that owns the slot.

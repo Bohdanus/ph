@@ -1244,6 +1244,35 @@ describe('calculateNewRect', () => {
     });
   });
 
+  describe('a turned point box (PEWORK-2212)', () => {
+    const turned = (rect: RectXYSorted, text: string, angle = 90) =>
+      ({ ...baseArgs, text, kind: 'point', fontSize: 20, lineHeight: 1, angle, rect, align: 'left' }) as TextToolArgs;
+
+    // Centred near the left and top edges, so the unturned box reaches past both.
+    const NEAR_CORNER = { x1: -130, y1: -15, x2: 170, y2: 25 };
+
+    it('stays centred where it was typed, which its own edges do not measure', () => {
+      for (const text of ['hello', '']) {
+        const result = calculateNewRect(turned(NEAR_CORNER, text), makeCanvasRef(100), imageSize)!;
+
+        expect(rectCenter(result).x).toBeCloseTo(rectCenter(NEAR_CORNER).x, 8);
+        expect(result.x1).toBeLessThan(0);
+      }
+      const typed = calculateNewRect(turned(NEAR_CORNER, 'hello'), makeCanvasRef(100), imageSize)!;
+      expect(rectCenter(typed).y).toBeCloseTo(rectCenter(NEAR_CORNER).y, 8);
+      expect(typed.y1).toBeLessThan(0);
+    });
+
+    it('is clamped like an upright box after a full turn', () => {
+      for (const text of ['hello', '']) {
+        const upright = calculateNewRect(turned(NEAR_CORNER, text, 0), makeCanvasRef(100), imageSize);
+
+        expect(calculateNewRect(turned(NEAR_CORNER, text, 360), makeCanvasRef(100), imageSize)).toEqual(upright);
+        expect(upright!.x1).toBe(0);
+      }
+    });
+  });
+
   describe('a turned paragraph box (PEWORK-2212)', () => {
     const turned = (rect: RectXYSorted, text: string) =>
       ({

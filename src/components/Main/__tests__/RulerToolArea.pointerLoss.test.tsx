@@ -9,12 +9,17 @@ import {
 } from '../../../tools/ruler-measurement-store.ts';
 import { RulerToolArea } from '../RulerToolArea.tsx';
 
-const state = vi.hoisted(() => ({
-  containerRef: { current: null as HTMLDivElement | null },
-  totalSize: { width: 300, height: 200 },
-  documentId: 'ruler-a',
-  documentFrame: { x: 0, y: 0, width: 300, height: 200 },
-}));
+const state = vi.hoisted(() => {
+  const store = {
+    containerRef: { current: null as HTMLDivElement | null },
+    totalSize: { width: 300, height: 200 },
+    documentId: 'ruler-a',
+    documentRevision: 0,
+    documentFrame: { x: 0, y: 0, width: 300, height: 200 },
+    getCurrentState: (): object => store,
+  };
+  return store;
+});
 
 vi.mock('../../../contexts/StoreContext.tsx', () => ({ useStore: () => [state, vi.fn()] }));
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
