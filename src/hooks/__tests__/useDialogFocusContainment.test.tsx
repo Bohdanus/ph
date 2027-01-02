@@ -57,6 +57,31 @@ afterEach(() => {
 });
 
 describe('useDialogFocusContainment', () => {
+  // PEWORK-2293: Escape that ends an IME composition belongs to the input, not to the dialog.
+  describe('Escape during a composition', () => {
+    const escape = (target: HTMLElement, isComposing: boolean) => {
+      const event = new KeyboardEvent('keydown', { key: 'Escape', isComposing, bubbles: true, cancelable: true });
+      target.dispatchEvent(event);
+      return event;
+    };
+
+    it.each(['inside', 'outside'])('leaves the dialog open and the default alone from %s the panel', (from) => {
+      const { panel, onEscape } = renderPanel({ controls: <input type="text" /> });
+      const target = from === 'inside' ? panel.querySelector('input')! : document.body;
+      const appListener = vi.fn();
+      window.addEventListener('keydown', appListener);
+
+      const composing = escape(target, true);
+      expect(onEscape).not.toHaveBeenCalled();
+      expect(composing.defaultPrevented).toBe(false);
+      expect(appListener).not.toHaveBeenCalled();
+
+      escape(target, false);
+      expect(onEscape).toHaveBeenCalledTimes(1);
+      window.removeEventListener('keydown', appListener);
+    });
+  });
+
   describe('mount focus', () => {
     it('moves focus to the first text-like control, never the header close button', () => {
       // The close button is first in DOM order, so a plain "first focusable" autofocus
