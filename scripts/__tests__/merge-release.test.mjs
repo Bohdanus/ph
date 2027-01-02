@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, mkdirSync, realpathSync, renameSync, writeFileSync, rmSync } from 'node:fs';
+import * as fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -708,6 +709,210 @@ describe('releaseMerged — the whole sweep a merge triggers', () => {
     const path = makeWorktree('noboard', { commit: true });
     git(['merge', '-q', '--no-ff', '-m', 'land noboard', 'feat/noboard'], repo);
     expect(() => releaseMerged({ repoRoot: repo, base: 'main', board: undefined })).toThrow(); // no board dir yet — the CLI layer catches this, and the test pins that it throws here
+  });
+});
+
+const simulatedMountInfo =
+  '1 0 0:1 / / rw - ext4 /dev/root rw\n2 1 0:2 / /merge-release-fixture-mount rw - 9p drvfs rw';
+
+it('reports incomplete cleanup for a foreign caller before reading the worktree roster or board', () => {
+  const roster = vi.fn();
+  const board = { listIssues: vi.fn(), locksHeldBy: vi.fn() };
+  const io = { lstatSync: vi.fn(() => ({ isSymbolicLink: () => false })) };
+  const result = releaseMerged({
+    repoRoot: '/merge-release-fixture-mount/not-a-native-checkout',
+    roster,
+    board,
+    dryRun: true,
+    wslPreflight: { wsl: true, mountInfo: simulatedMountInfo, io },
+  });
+  expect(result).toMatchObject([{ skipCode: 'wsl-checkout-preflight' }]);
+  expect(io.lstatSync.mock.calls.flat()).not.toContain('/merge-release-fixture-mount');
+  expect(roster).not.toHaveBeenCalled();
+  expect(board.listIssues).not.toHaveBeenCalled();
+  expect(formatReport(result, { dryRun: true }).join('\n')).toMatch(/INCOMPLETE.*claims stay held/);
+});
+
+describe.skipIf(process.platform === 'win32')('post-merge cleanup under the WSL preflight', () => {
+  function landed() {
+    const branch = 'feat/wsl-preflight';
+    const checkout = makeWorktree('wsl-preflight', { commit: true });
+    const previousBase = git(['rev-parse', 'main']);
+    git(['merge', '-q', '--no-ff', '-m', 'land wsl-preflight', branch]);
+    const transition = { previousBase, newBase: git(['rev-parse', 'main']) };
+    const board = boardFor(branch, checkout);
+    const id = board.createIssue({ title: 'hold during incomplete cleanup' }).id;
+    board.claimIssue(id, { leaseMs: 60_000 });
+    board.holdFiles([join(checkout, 'src/held.ts')], { issueId: id, leaseMs: 60_000 });
+    const firstRoster = () =>
+      parseRoster(execFileSync('git', ['worktree', 'list', '--porcelain', '-z'], { cwd: repo, encoding: 'utf8' }));
+    const gitDir = git(['rev-parse', '--absolute-git-dir'], checkout);
+    const wslPreflight = { wsl: true, mountInfo: simulatedMountInfo };
+    return { board, branch, checkout, firstRoster, gitDir, id, transition, wslPreflight };
+  }
+
+  it.each(['gitdir', 'HEAD', 'locked'])('defers cleanup when the roster has an unreadable %s marker', (name) => {
+    const { board, branch, gitDir, id, transition, wslPreflight } = landed();
+    const roster = vi.fn();
+    const marker = join(gitDir, name);
+    const io = {
+      ...fs,
+      statSync: (file) => (file === marker ? { isFile: () => false, isDirectory: () => false } : fs.statSync(file)),
+      readFileSync: vi.fn(fs.readFileSync),
+    };
+    const result = releaseMerged({ repoRoot: repo, board, transition, roster, wslPreflight: { ...wslPreflight, io } });
+    expect(result).toMatchObject([{ skipCode: 'wsl-roster-preflight' }]);
+    expect(roster).not.toHaveBeenCalled();
+    expect(io.readFileSync.mock.calls.some(([file]) => file === marker)).toBe(false);
+    expect(board.listIssues({ claimedBy: branch }).map((issue) => issue.id)).toEqual([id]);
+    expect(board.locksHeldBy(branch)).toHaveLength(1);
+    expect(git(['rev-parse', 'main'])).toBe(transition.newBase);
+  });
+
+  it('rechecks native roster metadata after listing it, before considering releases', () => {
+    const { board, branch, firstRoster, gitDir, id, transition, wslPreflight } = landed();
+    let listed = false;
+    const roster = vi.fn(() => {
+      const records = firstRoster();
+      listed = true;
+      return records;
+    });
+    const backlink = join(gitDir, 'gitdir');
+    const io = {
+      ...fs,
+      readFileSync: (file, ...args) =>
+        listed && file === backlink
+          ? '/merge-release-fixture-mount/retired-checkout/.git\n'
+          : fs.readFileSync(file, ...args),
+      lstatSync: vi.fn(fs.lstatSync),
+    };
+    const result = releaseMerged({ repoRoot: repo, board, transition, roster, wslPreflight: { ...wslPreflight, io } });
+    expect(roster).toHaveBeenCalledOnce();
+    expect(result).toMatchObject([{ skipCode: 'wsl-roster-preflight' }]);
+    expect(io.lstatSync.mock.calls.some(([file]) => file.startsWith('/merge-release-fixture-mount'))).toBe(false);
+    expect(board.listIssues({ claimedBy: branch }).map((issue) => issue.id)).toEqual([id]);
+    expect(board.locksHeldBy(branch)).toHaveLength(1);
+  });
+
+  it('reports an inaccessible roster as incomplete before listing any worktrees', () => {
+    const { board, branch, gitDir, id, transition, wslPreflight } = landed();
+    const roster = vi.fn();
+    const directory = join(gitDir, '..');
+    const io = {
+      ...fs,
+      accessSync: (file, mode) => {
+        if (file === directory) throw Object.assign(new Error('unreadable roster'), { code: 'EACCES' });
+        fs.accessSync(file, mode);
+      },
+    };
+    const result = releaseMerged({ repoRoot: repo, board, transition, roster, wslPreflight: { ...wslPreflight, io } });
+    expect(result).toMatchObject([
+      { skipCode: 'wsl-roster-preflight', skipped: expect.stringContaining('directory cannot be read') },
+    ]);
+    expect(roster).not.toHaveBeenCalled();
+    expect(board.listIssues({ claimedBy: branch }).map((issue) => issue.id)).toEqual([id]);
+    expect(board.locksHeldBy(branch)).toHaveLength(1);
+  });
+
+  it('keeps claims when native roster metadata is incomplete', () => {
+    const { board, branch, gitDir, id, transition, wslPreflight } = landed();
+    const roster = vi.fn();
+    const backlink = join(gitDir, 'gitdir');
+    const io = { ...fs, readFileSync: (file, ...args) => (file === backlink ? '' : fs.readFileSync(file, ...args)) };
+    const result = releaseMerged({ repoRoot: repo, board, transition, roster, wslPreflight: { ...wslPreflight, io } });
+    expect(result).toMatchObject([
+      { skipCode: 'wsl-roster-preflight', skipped: expect.stringContaining('incomplete') },
+    ]);
+    expect(roster).not.toHaveBeenCalled();
+    expect(board.listIssues({ claimedBy: branch }).map((issue) => issue.id)).toEqual([id]);
+    expect(board.locksHeldBy(branch)).toHaveLength(1);
+  });
+
+  it('rechecks each worktree before probing it after a prior board read', () => {
+    const { board, branch, checkout, id, transition, wslPreflight } = landed();
+    let examinedMain = false;
+    const fakeLink = realpathSync(checkout);
+    const io = {
+      ...fs,
+      lstatSync: vi.fn((file) =>
+        examinedMain && file === fakeLink ? { isSymbolicLink: () => true } : fs.lstatSync(file)
+      ),
+      readlinkSync: (file) =>
+        examinedMain && file === fakeLink ? '/merge-release-fixture-mount/retired-checkout' : fs.readlinkSync(file),
+    };
+    const realList = board.listIssues.bind(board);
+    vi.spyOn(board, 'listIssues').mockImplementation((opts) => {
+      if (opts.claimedBy === 'main') examinedMain = true;
+      return realList(opts);
+    });
+    try {
+      const result = releaseMerged({ repoRoot: repo, board, transition, wslPreflight: { ...wslPreflight, io } });
+      expect(result.find((row) => row.branch === branch)).toMatchObject({ skipCode: 'wsl-roster-preflight' });
+      expect(io.lstatSync.mock.calls.some(([file]) => file.startsWith('/merge-release-fixture-mount'))).toBe(false);
+      expect(board.listIssues({ claimedBy: branch }).map((issue) => issue.id)).toEqual([id]);
+      expect(board.locksHeldBy(branch)).toHaveLength(1);
+    } finally {
+      vi.mocked(board.listIssues).mockRestore();
+    }
+  });
+
+  it('defers before opening a configured board if its database resolves to a Windows mount', () => {
+    const { board, branch, id, transition, wslPreflight } = landed();
+    const boardFile = join(realpathSync(boardDir), 'board.db');
+    const io = {
+      ...fs,
+      lstatSync: vi.fn((file) => (file === boardFile ? { isSymbolicLink: () => true } : fs.lstatSync(file))),
+      readlinkSync: (file) =>
+        file === boardFile ? '/merge-release-fixture-mount/retired-board/board.db' : fs.readlinkSync(file),
+    };
+    vi.stubEnv('AGENT_BOARD_DIR', boardDir);
+    const open = vi.spyOn(Board.prototype, 'open');
+    try {
+      const result = releaseMerged({ repoRoot: repo, transition, wslPreflight: { ...wslPreflight, io } });
+      expect(result).toMatchObject([{ skipCode: 'wsl-board-preflight' }]);
+      expect(open).not.toHaveBeenCalled();
+      expect(io.lstatSync.mock.calls.some(([file]) => file.startsWith('/merge-release-fixture-mount'))).toBe(false);
+      expect(board.listIssues({ claimedBy: branch }).map((issue) => issue.id)).toEqual([id]);
+    } finally {
+      open.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('opens the board for the examined common directory despite an inherited Git override', () => {
+    boardDir = join(repo, '.git', 'agent-board');
+    clock = Date.now();
+    const { branch, id, transition, wslPreflight } = landed();
+    const unrelated = join(dir, 'unrelated-git');
+    mkdirSync(unrelated);
+    vi.stubEnv('AGENT_BOARD_DIR', '');
+    vi.stubEnv('GIT_COMMON_DIR', unrelated);
+    const openBoard = Board.prototype.open;
+    const open = vi.spyOn(Board.prototype, 'open').mockImplementation(function (options) {
+      const board = openBoard.call(this, options);
+      openBoards.push(board);
+      return board;
+    });
+    try {
+      const results = releaseMerged({ repoRoot: repo, transition, wslPreflight });
+      expect(results.find((result) => result.branch === branch)).toMatchObject({
+        releasedClaims: [id],
+        releasedLocks: ['src/held.ts'],
+      });
+    } finally {
+      open.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('releases the eligible claim and lock with a native roster and current pinned transition', () => {
+    const { board, branch, id, transition, wslPreflight } = landed();
+    const results = releaseMerged({ repoRoot: repo, board, transition, wslPreflight });
+    expect(results.find((result) => result.branch === branch)).toMatchObject({
+      releasedClaims: [id],
+      releasedLocks: ['src/held.ts'],
+    });
+    expect(board.locksHeldBy(branch)).toEqual([]);
   });
 });
 
