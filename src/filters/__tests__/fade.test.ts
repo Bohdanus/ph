@@ -1013,3 +1013,300 @@ describe('FADE_ALGORITHM_VERSION replay durability', () => {
     expect(FADE_ALGORITHM_VERSION).toBe(1);
   });
 });
+
+// PEWORK-2317: the arithmetic runs in bounded bands, and the bytes are those of the whole-raster form.
+
+/** The band of the module under test, in pixels. */
+const BAND = 16_384;
+
+/** Algorithm 1 over the whole raster at once, as it first ran: the reference the banded form must equal byte for byte. */
+function wholeRaster(
+  p0: Uint8ClampedArray,
+  f: Uint8ClampedArray,
+  mode: FadeModeId,
+  opacity: number,
+  coverage?: Uint8Array | Uint8ClampedArray
+): Uint8ClampedArray {
+  const channel = BLEND_MODE_REGISTRY.find((entry) => entry.id === mode)!.channel!;
+  const blended = new Uint8ClampedArray(p0.length);
+  for (let at = 0; at < p0.length; at += 4) {
+    for (let c = 0; c < 3; c++) {
+      blended[at + c] = Math.floor(channel(p0[at + c] / 255, f[at + c] / 255) * 255 + 0.5 + 1e-9);
+    }
+    blended[at + 3] = f[at + 3];
+  }
+  const full = replaceByCoverage(p0, blended, new Uint8Array(p0.length / 4).fill(kfFromOpacity(opacity)));
+  return coverage ? replaceByCoverage(p0, full, coverage) : full;
+}
+
+/** The first differing index, -1 for equal arrays, -2 for different lengths: a failure that prints at once. */
+function firstDifference(actual: ArrayLike<number>, expected: ArrayLike<number>): number {
+  if (actual.length !== expected.length) return -2;
+  for (let at = 0; at < actual.length; at++) if (actual[at] !== expected[at]) return at;
+  return -1;
+}
+
+/** Random pixels with the exact-half ties of Divide, Color Dodge and Color Burn on both sides of each band edge. */
+function bandedPixels(rand: () => number, count: number, side: 0 | 1): Uint8ClampedArray {
+  const out = randomPixels(rand, count);
+  const ties = [
+    [7, 70],
+    [1, 85],
+    [23, 240],
+  ];
+  for (let edge = BAND; edge <= count; edge += BAND) {
+    ties.forEach((tie, index) => {
+      for (const pixel of [edge - 1 - index, edge + index]) {
+        if (pixel < count) out.set([tie[side], tie[side], tie[side], 255], pixel * 4);
+      }
+    });
+  }
+  return out;
+}
+
+/**
+ * Coverage that differs from band to band: band 0 unselected, band 1 random, band 2 unselected but for its last
+ * pixel, band 3 unselected but for its first, then random again.
+ */
+function bandedCoverage(rand: () => number, count: number): Uint8Array {
+  const out = randomCoverage(rand, count);
+  out.fill(0, 0, BAND);
+  out.fill(0, 2 * BAND, 4 * BAND);
+  if (count >= 3 * BAND) out[3 * BAND - 1] = 200;
+  if (count > 3 * BAND) out[3 * BAND] = 77;
+  return out;
+}
+
+const coveragesFor = (rand: () => number, count: number): [string, Uint8Array | Uint8ClampedArray | undefined][] => [
+  ['absent', undefined],
+  ['none selected', new Uint8Array(count)],
+  ['all selected', new Uint8Array(count).fill(255)],
+  ['random', randomCoverage(rand, count)],
+  ['by band', new Uint8ClampedArray(bandedCoverage(rand, count))],
+];
+
+describe('bounded bands give the bytes of the whole-raster form', () => {
+  it('at every size around the band edge, with each kind of coverage, endpoints included', () => {
+    const rand = mulberry32(0x23170001);
+    for (const count of [0, 1, BAND - 1, BAND, BAND + 1, 3 * BAND + 7]) {
+      const p0 = bandedPixels(rand, count, 0);
+      const f = bandedPixels(rand, count, 1);
+      const coverages = coveragesFor(rand, count);
+      for (const mode of ['normal', 'soft-light', 'divide'] as const) {
+        for (const opacity of [0, 1, 50, 99, 100]) {
+          for (const [name, coverage] of coverages) {
+            const got = fadePixels(p0, f, { mode, opacity, coverage });
+            expect(
+              firstDifference(got, wholeRaster(p0, f, mode, opacity, coverage)),
+              `${count} ${mode} ${opacity} ${name}`
+            ).toBe(-1);
+          }
+        }
+      }
+    }
+  });
+
+  it('in every enabled mode over several bands and an odd tail', () => {
+    const rand = mulberry32(0x23170002);
+    const count = 4 * BAND + 5;
+    const p0 = bandedPixels(rand, count, 0);
+    const f = bandedPixels(rand, count, 1);
+    const coverage = bandedCoverage(rand, count);
+    for (const mode of ENABLED_IDS) {
+      for (const opacity of [50, 100]) {
+        for (const k of [undefined, coverage]) {
+          const got = fadePixels(p0, f, { mode, opacity, coverage: k });
+          expect(firstDifference(got, wholeRaster(p0, f, mode, opacity, k)), `${mode} ${opacity} ${!!k}`).toBe(-1);
+        }
+      }
+    }
+  });
+
+  it('reads inputs that are views at an offset, and leaves every byte of their buffers alone', () => {
+    const rand = mulberry32(0x23170003);
+    const count = 2 * BAND + 3;
+    const wideP0 = bandedPixels(rand, count + 10, 0);
+    const wideF = bandedPixels(rand, count + 10, 1);
+    const wideCoverage = randomCoverage(rand, count + 10);
+    const p0 = wideP0.subarray(3 * 4, (3 + count) * 4);
+    const f = wideF.subarray(7 * 4, (7 + count) * 4);
+    const coverage = wideCoverage.subarray(5, 5 + count);
+    const before = [wideP0.slice(), wideF.slice(), wideCoverage.slice()];
+    for (const mode of ['normal', 'multiply'] as const) {
+      for (const opacity of [0, 40, 100]) {
+        for (const k of [undefined, coverage]) {
+          const got = fadePixels(p0, f, { mode, opacity, coverage: k });
+          const expected = wholeRaster(p0.slice(), f.slice(), mode, opacity, k?.slice());
+          expect(firstDifference(got, expected), `${mode} ${opacity} ${!!k}`).toBe(-1);
+        }
+      }
+    }
+    expect(firstDifference(wideP0, before[0])).toBe(-1);
+    expect(firstDifference(wideF, before[1])).toBe(-1);
+    expect(firstDifference(wideCoverage, before[2])).toBe(-1);
+  });
+
+  it('accepts inputs that share memory with each other, and never returns that memory', () => {
+    const rand = mulberry32(0x23170004);
+    const count = BAND + 9;
+    const wide = bandedPixels(rand, count + 1, 0);
+    const p0 = wide.subarray(0, count * 4);
+    // F is P0 itself, or P0 one pixel along; the coverage is bytes of P0.
+    const shifted = wide.subarray(4);
+    const coverage = new Uint8Array(wide.buffer, 2, count);
+    const before = wide.slice();
+    for (const f of [p0, shifted]) {
+      for (const mode of ['normal', 'screen'] as const) {
+        for (const opacity of [0, 60, 100]) {
+          for (const k of [undefined, coverage]) {
+            const got = fadePixels(p0, f, { mode, opacity, coverage: k });
+            const expected = wholeRaster(p0.slice(), f.slice(), mode, opacity, k?.slice());
+            expect(firstDifference(got, expected), `${mode} ${opacity} ${!!k}`).toBe(-1);
+            expect(got.buffer).not.toBe(wide.buffer);
+          }
+        }
+      }
+    }
+    expect(firstDifference(wide, before)).toBe(-1);
+  });
+
+  it('returns a buffer of its own, of exactly the output size, on every path', () => {
+    const count = BAND + 1;
+    const rand = mulberry32(0x23170005);
+    const p0 = randomPixels(rand, count);
+    const f = randomPixels(rand, count);
+    for (const mode of ['normal', 'multiply'] as const) {
+      for (const opacity of [0, 50, 100]) {
+        for (const [name, coverage] of coveragesFor(rand, count)) {
+          const got = fadePixels(p0, f, { mode, opacity, coverage });
+          const label = `${mode} ${opacity} ${name}`;
+          expect(got.buffer === p0.buffer || got.buffer === f.buffer, label).toBe(false);
+          expect(got.byteOffset, label).toBe(0);
+          expect(got.buffer.byteLength, label).toBe(count * 4);
+        }
+      }
+    }
+  });
+
+  it('refuses bad inputs at the identity endpoints too, where no pixel has to be computed', () => {
+    const two = new Uint8ClampedArray(8);
+    for (const opacity of [0, 100]) {
+      const options: FadeOptions = { mode: 'normal', opacity };
+      expect(codeOf(() => fadePixels(new Uint8Array(8) as never, two, options))).toBe('bad-pixels');
+      expect(codeOf(() => fadePixels(two, new Uint8ClampedArray(6), options))).toBe('bad-pixels');
+      expect(codeOf(() => fadePixels(two, new Uint8ClampedArray(4), options))).toBe('size-mismatch');
+      expect(codeOf(() => fadePixels(two, two, { ...options, coverage: new Uint8Array(1) }))).toBe('bad-coverage');
+      expect(codeOf(() => fadePixels(two, two, { mode: 'hue', opacity }))).toBe('disabled-mode');
+    }
+  });
+});
+
+/** Every typed array `run` allocates, by constructor and length. A view over an existing buffer allocates nothing. */
+function allocationsOf(run: () => void): { kind: 'clamped' | 'bytes'; length: number }[] {
+  const log: { kind: 'clamped' | 'bytes'; length: number }[] = [];
+  const isView = (first: unknown) => Object.prototype.toString.call(first) === '[object ArrayBuffer]';
+  class CountedClamped extends Uint8ClampedArray {
+    constructor(...args: unknown[]) {
+      super(...(args as [number]));
+      if (!isView(args[0])) log.push({ kind: 'clamped', length: this.length });
+    }
+  }
+  class CountedBytes extends Uint8Array {
+    constructor(...args: unknown[]) {
+      super(...(args as [number]));
+      if (!isView(args[0])) log.push({ kind: 'bytes', length: this.length });
+    }
+  }
+  vi.stubGlobal('Uint8ClampedArray', CountedClamped);
+  vi.stubGlobal('Uint8Array', CountedBytes);
+  try {
+    run();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  return log;
+}
+
+describe('what a Fade allocates and evaluates', () => {
+  const count = 3 * BAND + 7;
+  const rand = mulberry32(0x23170006);
+  const p0 = randomPixels(rand, count);
+  const f = randomPixels(rand, count);
+  const partial = randomCoverage(rand, count);
+  const none = new Uint8Array(count);
+
+  const cases: [string, FadeOptions][] = [
+    ['Multiply 50, no coverage', { mode: 'multiply', opacity: 50 }],
+    ['Multiply 50, partial coverage', { mode: 'multiply', opacity: 50, coverage: partial }],
+    ['Multiply 50, nothing selected', { mode: 'multiply', opacity: 50, coverage: none }],
+    ['Normal 100, no coverage', { mode: 'normal', opacity: 100 }],
+    ['Normal 100, partial coverage', { mode: 'normal', opacity: 100, coverage: partial }],
+    ['opacity 0, partial coverage', { mode: 'multiply', opacity: 0, coverage: partial }],
+  ];
+
+  it.each(cases)('%s: one array of the output size, and no other above a band', (_name, options) => {
+    let out: Uint8ClampedArray | undefined;
+    const log = allocationsOf(() => {
+      out = fadePixels(p0, f, options);
+    });
+    expect(out).toHaveLength(count * 4);
+    expect(log.filter((entry) => entry.length > BAND * 4)).toEqual([{ kind: 'clamped', length: count * 4 }]);
+    expect(log.filter((entry) => entry.kind === 'bytes' && entry.length > BAND)).toEqual([]);
+  });
+
+  it.each(cases.filter(([name]) => !name.startsWith('Multiply 50')))('%s: allocates the output only', (_name, o) => {
+    expect(allocationsOf(() => void fadePixels(p0, f, o))).toEqual([{ kind: 'clamped', length: count * 4 }]);
+  });
+
+  it('builds no result band where nothing is selected: the output, one scratch band and one mask band', () => {
+    const log = allocationsOf(() => void fadePixels(p0, f, { mode: 'multiply', opacity: 50, coverage: none }));
+    expect(log).toEqual([
+      { kind: 'clamped', length: count * 4 },
+      { kind: 'clamped', length: BAND * 4 },
+      { kind: 'bytes', length: BAND },
+    ]);
+  });
+
+  it('evaluates no blend function on the identity paths, nor in a band with nothing selected', async () => {
+    let calls = 0;
+    vi.resetModules();
+    vi.doMock('../../util/blend-mode-registry.ts', async (importOriginal) => {
+      const real = await importOriginal<typeof import('../../util/blend-mode-registry.ts')>();
+      return {
+        ...real,
+        BLEND_MODE_REGISTRY: real.BLEND_MODE_REGISTRY.map((mode) => {
+          const { channel } = mode;
+          if (!channel) return mode;
+          return {
+            ...mode,
+            channel: (backdrop: number, source: number) => {
+              calls++;
+              return channel(backdrop, source);
+            },
+          };
+        }),
+      };
+    });
+    try {
+      const fresh = await import('../fade.ts');
+      const evaluations = (options: FadeOptions) => {
+        calls = 0;
+        fresh.fadePixels(p0, f, options);
+        return calls;
+      };
+      expect(evaluations({ mode: 'multiply', opacity: 0 })).toBe(0);
+      expect(evaluations({ mode: 'normal', opacity: 100 })).toBe(0);
+      expect(evaluations({ mode: 'normal', opacity: 100, coverage: partial })).toBe(0);
+      expect(evaluations({ mode: 'multiply', opacity: 50, coverage: none })).toBe(0);
+      const oneBand = new Uint8Array(count);
+      oneBand[2 * BAND - 1] = 1;
+      expect(evaluations({ mode: 'multiply', opacity: 50, coverage: oneBand })).toBe(3 * BAND);
+      expect(evaluations({ mode: 'multiply', opacity: 50 })).toBe(3 * count);
+      // Normal below 100 per cent is not an identity.
+      expect(evaluations({ mode: 'normal', opacity: 99 })).toBe(3 * count);
+    } finally {
+      vi.doUnmock('../../util/blend-mode-registry.ts');
+      vi.resetModules();
+    }
+  });
+});
