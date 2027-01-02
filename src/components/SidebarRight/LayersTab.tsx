@@ -7,6 +7,7 @@ import { getLiveLayer, getSortedLayersArray } from '../../contexts/layer-utils.t
 import { isLayerBlendMode, LAYER_BLEND_MODES, type Layer, type LayerId } from '../../contexts/layer-types.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
+import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
 import { useApp } from '../../hooks/useApp.ts';
 import { canConvertBackgroundLayer } from '../../hooks/raster-command-refusal.ts';
 import { beginLayerWork } from '../../hooks/layer-work.ts';
@@ -30,10 +31,14 @@ import LayerThumbnail from './LayerThumbnail.tsx';
 import { useLayerPercentGesture } from './useLayerPercentGesture.ts';
 
 type UpdateLayer = ReturnType<typeof useLayers>['updateLayer'];
-/** A layer as a row showed it: the exact object, its document and that document's replacement revision. */
-type AcceptedRow = { documentId: string; documentRevision: number; layer: Layer };
+/**
+ * A layer as a row showed it, in one document and replacement revision. `shown` is the rendered object, compared only with
+ * later rendered ones, and `accepted` is the object the Store held as the row was drawn, compared only with what it holds
+ * later: the Store computes its accepted state apart from the rendered one, so the two need not be one object.
+ */
+type RowTarget = { documentId: string; documentRevision: number; shown: Layer; accepted: Layer };
 /** A name being typed: the row it was opened on and the label that holds the text. */
-type RenameDraft = AcceptedRow & { label: HTMLElement };
+type RenameDraft = RowTarget & { label: HTMLElement };
 
 const ARRANGE_LAYER_COMMANDS = [
   ['bring-to-front', 'Bring to Front'],
@@ -367,15 +372,15 @@ export default function LayersTab() {
   const [isOverTrash, setIsOverTrash] = useState(false);
 
   const [editingLayerId, setEditingLayerId] = useState<LayerId | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<AcceptedRow | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<RowTarget | null>(null);
   const layersPanelRef = useRef<HTMLDivElement>(null);
   // A request a render shows to be stale is dropped for good, so that the layer coming back cannot reopen it.
   if (
     pendingDelete &&
     (pendingDelete.documentId !== documentId ||
       pendingDelete.documentRevision !== documentRevision ||
-      layers[pendingDelete.layer.id] !== pendingDelete.layer ||
-      textEditingLayerId === pendingDelete.layer.id)
+      layers[pendingDelete.shown.id] !== pendingDelete.shown ||
+      textEditingLayerId === pendingDelete.shown.id)
   ) {
     setPendingDelete(null);
   }
@@ -471,6 +476,12 @@ export default function LayersTab() {
   const dragImageRef = useRef<HTMLDivElement>(null);
   const dragImageNameRef = useRef<HTMLSpanElement>(null);
 
+  /** The accepted state behind what the panel shows, taken as the layers are drawn. */
+  const drawnRef = useRef<ReturnType<typeof getCurrentState> | null>(null);
+  useLayoutEffect(() => {
+    drawnRef.current = getCurrentState();
+  }, [documentId, documentRevision, layers, getCurrentState]);
+
   /** Who may still submit a typed name. A ref, so that a callback arriving before the next render sees it end. */
   const renameDraftRef = useRef<RenameDraft | null>(null);
   /** Ends the draft `label` holds. A callback from another label, or from an ended draft, ends nothing. */
@@ -482,16 +493,21 @@ export default function LayersTab() {
     return draft;
   };
   // A layer replaced or removed under a draft ends it for good, so that neither a late blur nor the layer coming back
-  // can bring the typed name back. React leaves the typed text where the name did not change, so it is written back.
+  // can bring the typed name back. A republish of the layer's bitmap or canvas alone is not a replacement, and keeps the
+  // draft. React leaves the typed text where the name did not change, so it is written back.
   useLayoutEffect(() => {
     const draft = renameDraftRef.current;
     if (!draft) return;
-    const { layer, label } = draft;
-    if (draft.documentId === documentId && draft.documentRevision === documentRevision && layers[layer.id] === layer) {
+    const { shown, label } = draft;
+    if (
+      draft.documentId === documentId &&
+      draft.documentRevision === documentRevision &&
+      sameLayerExceptPresentation(shown, layers[shown.id])
+    ) {
       return;
     }
     renameDraftRef.current = null;
-    label.textContent = layers[layer.id]?.name ?? layer.name;
+    label.textContent = layers[shown.id]?.name ?? shown.name;
     setEditingLayerId(null);
   }, [documentId, documentRevision, layers]);
 
@@ -626,40 +642,60 @@ export default function LayersTab() {
     }, 200);
   }
 
-  /** Whether the Store still holds exactly what a row showed, which it can stop doing before React renders again. */
-  const isAcceptedRow = (row: AcceptedRow) => {
+  /** Whether the Store still holds what a row was drawn from, which it can stop doing before React renders again. */
+  const isStillAccepted = ({ documentId: targetDocumentId, documentRevision: revision, accepted }: RowTarget) => {
+    const live = getCurrentState();
+    return live.documentRevision === revision && getLiveLayer(live, targetDocumentId, accepted.id) === accepted;
+  };
+
+  /** What the row of `shown` stands for, or `null` when the Store has moved past what the row was drawn from. */
+  const rowTarget = (shown: Layer): RowTarget | null => {
+    const drawn = drawnRef.current;
+    const accepted = drawn ? getLiveLayer(drawn, documentId, shown.id) : undefined;
+    // A write accepted after this render was computed can have been read with it: the row does not show that layer.
+    if (!accepted || !sameLayerExceptPresentation(shown, accepted)) return null;
+    const target = { documentId, documentRevision, shown, accepted };
+    return isStillAccepted(target) ? target : null;
+  };
+
+  /**
+   * Whether a draft may still be submitted. A name does not depend on the layer's pixels, which can be republished at any
+   * time while it is typed, so those alone may differ.
+   */
+  const canStillRename = ({ documentId: targetDocumentId, documentRevision: revision, accepted }: RowTarget) => {
     const live = getCurrentState();
     return (
-      live.documentRevision === row.documentRevision && getLiveLayer(live, row.documentId, row.layer.id) === row.layer
+      live.documentRevision === revision &&
+      sameLayerExceptPresentation(accepted, getLiveLayer(live, targetDocumentId, accepted.id))
     );
   };
 
-  const canRemoveRow = (row: AcceptedRow) =>
-    isAcceptedRow(row) && !row.layer.locked && textEditingLayerId !== row.layer.id;
+  const canRemoveRow = (target: RowTarget) =>
+    isStillAccepted(target) && !target.accepted.locked && textEditingLayerId !== target.shown.id;
 
   function requestLayerRemoval(layerId: LayerId, skipConfirmation = false) {
     const layer = layers[layerId];
     if (!layer) return;
-    const row = { documentId, documentRevision, layer };
-    if (!canRemoveRow(row)) return;
+    const target = rowTarget(layer);
+    if (!target || !canRemoveRow(target)) return;
     if (skipConfirmation) {
       removeLayer(layerId);
       return;
     }
-    setPendingDelete(row);
+    setPendingDelete(target);
   }
 
   function confirmLayerRemoval() {
     const request = pendingDelete;
     setPendingDelete(null);
-    if (request && canRemoveRow(request)) removeLayer(request.layer.id);
+    if (request && canRemoveRow(request)) removeLayer(request.shown.id);
   }
 
   function startRename(layer: Layer, label: HTMLElement) {
-    const row = { documentId, documentRevision, layer };
     // A row older than the accepted layer opens no edit: its name is not the one a submit would replace.
-    if (!isAcceptedRow(row)) return;
-    renameDraftRef.current = { ...row, label };
+    const target = rowTarget(layer);
+    if (!target) return;
+    renameDraftRef.current = { ...target, label };
     focusNameOnEditRef.current = true;
     setEditingLayerId(layer.id);
   }
@@ -679,8 +715,8 @@ export default function LayersTab() {
     // The draft ends before the write, so nothing the write sets off can submit it twice.
     const draft = takeRenameDraft(label);
     const trimmed = (label.textContent || '').trim();
-    if (draft && trimmed && trimmed !== draft.layer.name && isAcceptedRow(draft)) {
-      updateLayer(draft.layer.id, { name: trimmed }, RENAME_LAYER_ACTION);
+    if (draft && trimmed && trimmed !== draft.accepted.name && canStillRename(draft)) {
+      updateLayer(draft.accepted.id, { name: trimmed }, RENAME_LAYER_ACTION);
     }
     showAcceptedName(layer, label);
   }
@@ -1243,7 +1279,7 @@ export default function LayersTab() {
       {pendingDelete && (
         <ConfirmDialog
           title="Delete Layer?"
-          message={`Are you sure you want to delete "${pendingDelete.layer.name}"?`}
+          message={`Are you sure you want to delete "${pendingDelete.shown.name}"?`}
           confirmLabel="Delete"
           onConfirm={confirmLayerRemoval}
           onCancel={() => setPendingDelete(null)}

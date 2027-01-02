@@ -66,10 +66,10 @@ function Harness() {
 
 const live = () => editor.store.getCurrentState();
 
-const layer = (id: string, order: number, name: string): Layer => ({
+const layer = (id: string, order: number, name: string, color = '#ffffff'): Layer => ({
   ...createMockLayer({ id, name, order, isBedrock: false, pos: frame }),
   bitmap: createMockImageBitmap(size.width, size.height),
-  source: { kind: 'blank', color: '#ffffff', opacity: 1, isBedrock: false, pos: frame },
+  source: { kind: 'blank', color, opacity: 1, isBedrock: false, pos: frame },
 });
 
 function load(documentId: string, layers: LayersRecord) {
@@ -96,8 +96,8 @@ function open() {
 }
 
 const replaceLayers = (layers: LayersRecord) => editor.dispatch({ type: 'SET_LAYERS', payload: layers });
-/** Another object under the id `a`, in the same document and revision. */
-const replaceA = (name: string) => replaceLayers({ ...live().layers, a: layer('a', 1, name) });
+/** Another layer under the id `a`, with other content, in the same document and revision. */
+const replaceA = (name: string) => replaceLayers({ ...live().layers, a: layer('a', 1, name, '#00ff00') });
 
 const label = (id = 'a') =>
   screen
@@ -142,6 +142,36 @@ afterEach(() => {
   update.mockReset();
   vi.restoreAllMocks();
 });
+
+/** Gives `a` the canvas a stroke leaves, and returns what promotes it to a bitmap. */
+function paint() {
+  const canvas = document.createElement('canvas');
+  act(() => replaceLayers({ ...live().layers, a: { ...live().layers.a!, bitmap: null, tmpCanvas: canvas } }));
+  return () =>
+    editor.dispatch({
+      type: 'PROMOTE_LAYER_PRESENTATIONS',
+      payload: { promotions: [{ layerId: 'a', canvas, bitmap: createMockImageBitmap(size.width, size.height) }] },
+    });
+}
+
+/** Publications that swap only the bitmap of `a`: each returns what publishes it. */
+const SWAPS = [
+  ['a presentation promotion', paint],
+  [
+    'a background composition',
+    () => () =>
+      editor.store.publishRuntimePresentation({
+        ...live().layers,
+        a: { ...live().layers.a!, bitmap: createMockImageBitmap(size.width, size.height) },
+      }),
+  ],
+] as const;
+
+/** Writes whose reducer copies the layer once per run, so that no row then shows the accepted object. */
+const COPYING = [
+  ['a presentation promotion', () => act(paint())],
+  ['a reorder', () => void fireEvent.click(screen.getByTestId('layers-arrange-send-backward'))],
+] as const;
 
 describe.each(SUBMIT)('a draft submitted by %s', (_, submit) => {
   it('does not overwrite a layer replaced before React renders', () => {
@@ -216,6 +246,50 @@ describe('a draft whose layer a render shows to be replaced', () => {
   });
 });
 
+describe.each(SWAPS)('a draft while %s swaps only the bitmap', (_, prepare) => {
+  /** Opens a draft on `a` and returns the swap, with the bitmap it replaces. */
+  const drafting = () => {
+    open();
+    const swap = prepare();
+    type('Draft');
+    label().focus();
+    return { swap, bitmap: live().layers.a!.bitmap };
+  };
+
+  it('stays open and focused, and commits', () => {
+    const { swap, bitmap } = drafting();
+    act(() => void swap());
+    expect(live().layers.a!.bitmap).not.toBe(bitmap);
+    expect(editing()).toBe(true);
+    expect(document.activeElement).toBe(label());
+    expect(label().textContent).toBe('Draft');
+    fireEvent.blur(label());
+    expect(update).toHaveBeenCalledOnce();
+    expect(live().layers.a?.name).toBe('Draft');
+    expect(label().textContent).toBe('Draft');
+  });
+
+  it('commits when submitted before React renders the swap', () => {
+    const { swap, bitmap } = drafting();
+    act(() => {
+      swap();
+      expect(live().layers.a!.bitmap).not.toBe(bitmap);
+      fireEvent.blur(label());
+    });
+    expect(update).toHaveBeenCalledOnce();
+    expect(live().layers.a?.name).toBe('Draft');
+  });
+
+  it('is still ended by a replacement that follows', () => {
+    const { swap } = drafting();
+    act(() => void swap());
+    act(() => replaceA('Sky'));
+    expect(editing()).toBe(false);
+    fireEvent.blur(label());
+    expectRefused('Sky');
+  });
+});
+
 describe('a cancelled draft', () => {
   it('restores the accepted name on Escape, and a late blur writes nothing', () => {
     open();
@@ -276,6 +350,57 @@ describe('a draft on the accepted layer', () => {
     });
     expect(live().layers.a).toMatchObject({ name: 'Sky', source: a!.source });
     expect(label().textContent).toBe('Sky');
+  });
+
+  it('is renamed twice in a row, and again after an opacity change', () => {
+    open();
+    for (const name of ['Sea', 'Lake']) {
+      type(name);
+      fireEvent.blur(label());
+      expect(live().layers.a?.name).toBe(name);
+      expect(label().textContent).toBe(name);
+    }
+    const slider = screen.getByRole('slider', { name: 'Layer opacity' });
+    fireEvent.change(slider, { target: { value: '40' } });
+    fireEvent.keyUp(slider, { key: 'ArrowLeft' });
+    expect(live().layers.a?.opacity).toBe(0.4);
+    type('Pond');
+    fireEvent.blur(label());
+    expect(live().layers.a?.name).toBe('Pond');
+    expect(renames()).toHaveLength(3);
+  });
+
+  it('still ends a draft, and refuses a stale submit, on a layer that was already written', () => {
+    open();
+    type('Sea');
+    fireEvent.blur(label());
+    update.mockReset();
+    type('Draft');
+    act(() => {
+      replaceA('Newer');
+      fireEvent.blur(label());
+    });
+    expect(update).not.toHaveBeenCalled();
+    expect(live().layers.a?.name).toBe('Newer');
+    expect(label().textContent).toBe('Newer');
+    type('Draft');
+    act(() => replaceA('Newest'));
+    expect(editing()).toBe(false);
+    expect(label().textContent).toBe('Newest');
+  });
+
+  it.each(COPYING)('is renamed twice in a row after %s', (_, copy) => {
+    open();
+    copy();
+    expect(editor.store.layers.a).not.toBe(live().layers.a);
+    for (const name of ['Sea', 'Lake']) {
+      type(name);
+      expect(editing()).toBe(true);
+      fireEvent.blur(label());
+      expect(live().layers.a?.name).toBe(name);
+      expect(label().textContent).toBe(name);
+    }
+    expect(renames()).toHaveLength(2);
   });
 
   it.each([

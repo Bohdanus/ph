@@ -15,8 +15,15 @@ import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import type { Layer, LayersRecord } from '@/contexts/layer-types.ts';
 import { StoreProvider, useStore } from '@/contexts/StoreContext.tsx';
 import { useHistory } from '@/contexts/useHistory.ts';
+import { useLayers } from '@/contexts/useLayer.ts';
 import { resetDocumentGestures } from '@/hooks/document-gesture.ts';
-import { OPEN_DOCUMENT_ACTION, REMOVE_ACTION } from '@/util/constants.ts';
+import { defaultSettings } from '@/tools/settings.ts';
+import {
+  OPEN_DOCUMENT_ACTION,
+  REMOVE_ACTION,
+  RENAME_LAYER_ACTION,
+  SET_LAYER_OPACITY_ACTION,
+} from '@/util/constants.ts';
 import LayersTab from '../LayersTab.tsx';
 
 const tool = vi.hoisted(() => ({ args: {} as Record<string, unknown> }));
@@ -48,6 +55,20 @@ vi.mock('@/contexts/useLayer.ts', async (importOriginal) => {
   };
 });
 
+/** A write the Store has accepted and React has not drawn: while it is set, only `getCurrentState` answers with it. */
+const hold = vi.hoisted(() => ({ ahead: null as unknown }));
+vi.mock('@/contexts/StoreContext.tsx', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/contexts/StoreContext.tsx')>();
+  const ahead = () => hold.ahead as ReturnType<ReturnType<typeof real.useStore>[0]['getCurrentState']>;
+  return {
+    ...real,
+    useStore: () => {
+      const [state, dispatch] = real.useStore();
+      return [hold.ahead ? { ...state, getCurrentState: ahead } : state, dispatch] as const;
+    },
+  };
+});
+
 const size = { width: 80, height: 60 };
 const frame = { x: 0, y: 0, ...size };
 
@@ -55,12 +76,14 @@ let editor: {
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
   history: ReturnType<typeof useHistory>;
+  layers: ReturnType<typeof useLayers>;
 };
 function Harness() {
   const [store, dispatch] = useStore();
   const history = useHistory();
+  const layers = useLayers();
   useEffect(() => {
-    editor = { store, dispatch, history };
+    editor = { store, dispatch, history, layers };
   });
   return <LayersTab />;
 }
@@ -113,20 +136,19 @@ const transfer = () => ({ setData: vi.fn(), setDragImage: vi.fn(), effectAllowed
 
 /** Starts each direct removal of `a`, and returns what finishes it. */
 const DIRECT = [
-  ['an Alt-click on the trash', () => () => fireEvent.click(trash(), { altKey: true })],
+  ['an Alt-click on the trash', (_: HTMLElement) => () => fireEvent.click(trash(), { altKey: true })],
   [
     'a drop on the trash',
-    () => {
+    (source: HTMLElement) => {
       const dataTransfer = transfer();
-      fireEvent.dragStart(row('a'), { dataTransfer });
+      fireEvent.dragStart(source, { dataTransfer });
       fireEvent.dragOver(trash(), { dataTransfer });
       return () => fireEvent.drop(trash(), { dataTransfer });
     },
   ],
   [
     'a pen drag to the trash',
-    () => {
-      const node = row('a');
+    (node: HTMLElement) => {
       Object.assign(node, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn() });
       Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => trash() });
       const pen = { pointerType: 'pen', pointerId: 3 };
@@ -163,6 +185,7 @@ afterEach(() => {
   resetDocumentGestures();
   Reflect.deleteProperty(document, 'elementFromPoint');
   removal.mockReset();
+  hold.ahead = null;
   vi.restoreAllMocks();
 });
 
@@ -177,7 +200,7 @@ describe('a control that is older than the accepted layer', () => {
 
   it.each(DIRECT)('removes nothing on %s', (_, start) => {
     open();
-    const finish = start();
+    const finish = start(row('a'));
     useStale(replaceA, finish);
   });
 
@@ -243,6 +266,135 @@ describe('a prompt that a render shows to be stale', () => {
   });
 });
 
+/**
+ * What the app does after a stroke: the layer holds a canvas, which is then promoted to a bitmap. The reducer builds the
+ * promoted layer once for the accepted state and again for the rendered one, so a row never shows the accepted object.
+ */
+function paintAndPromote() {
+  const canvas = document.createElement('canvas');
+  act(() => replaceLayers({ ...live().layers, a: { ...live().layers.a!, bitmap: null, tmpCanvas: canvas } }));
+  act(() =>
+    editor.dispatch({
+      type: 'PROMOTE_LAYER_PRESENTATIONS',
+      payload: { promotions: [{ layerId: 'a', canvas, bitmap: createMockImageBitmap(size.width, size.height) }] },
+    })
+  );
+  expect(editor.store.layers.a?.tmpCanvas).toBeNull();
+  expect(editor.store.layers.a).not.toBe(live().layers.a);
+}
+
+/** Arrange > Send Backward: the reducer copies every layer once per run, so no row shows the accepted object. */
+function sendBackward() {
+  const entries = live().history.length;
+  fireEvent.click(screen.getByTestId('layers-arrange-send-backward'));
+  expect(live().history).toHaveLength(entries + 1);
+  expect(editor.store.layers.a).not.toBe(live().layers.a);
+}
+
+/**
+ * Accepted writes of `a`, each rendered afterwards. The Store computes the state it accepts apart from the state React
+ * renders, so the object a row then shows need not be the one the Store holds.
+ */
+const WRITES = [
+  ['a rename', () => editor.layers.updateLayer('a', { name: 'renamed' }, RENAME_LAYER_ACTION)],
+  ['an opacity change', () => editor.layers.updateLayer('a', { opacity: 0.5 }, SET_LAYER_OPACITY_ACTION)],
+  [
+    'a stroke',
+    () =>
+      void editor.layers.updateLayerByTool({
+        id: 'a',
+        toolArgs: {
+          ...defaultSettings.brush,
+          toolName: 'brush',
+          points: [
+            { x: 5, y: 5 },
+            { x: 30, y: 30 },
+          ],
+        } as never,
+      }),
+  ],
+] as const;
+
+/** Each write through a real writer is one History entry; the promotion adds none. */
+const WRITTEN = [
+  ...WRITES.map(
+    ([name, write]) =>
+      [
+        name,
+        () => {
+          const entries = live().history.length;
+          act(() => write());
+          expect(live().history).toHaveLength(entries + 1);
+        },
+      ] as const
+  ),
+  ['a promotion of painted pixels', paintAndPromote] as const,
+  ['a reorder', sendBackward] as const,
+];
+
+describe.each(WRITTEN)('a layer after %s', (_, write) => {
+  const written = () => {
+    open();
+    write();
+  };
+  const first = () => screen.getAllByTestId('layer-row').find((item) => item.dataset.layerId === 'a')!;
+
+  it('is removed by a confirmed prompt', () => {
+    written();
+    fireEvent.click(trash());
+    expect(dialog()).not.toBeNull();
+    fireEvent.click(confirmButton());
+    expect(Object.keys(live().layers)).toEqual(['b']);
+  });
+
+  it.each(DIRECT)('is removed by %s', (__, start) => {
+    written();
+    const finish = start(first().querySelector<HTMLElement>('[data-testid="layer-row-content"]')!);
+    act(() => void finish());
+    expect(Object.keys(live().layers)).toEqual(['b']);
+  });
+
+  it('still refuses a replacement accepted before React renders', () => {
+    written();
+    fireEvent.click(trash());
+    const confirm = confirmButton();
+    useStale(replaceA, () => fireEvent.click(confirm));
+  });
+});
+
+describe('a promotion accepted before React renders', () => {
+  it('is refused by the old prompt, which the render then drops', () => {
+    open();
+    const canvas = document.createElement('canvas');
+    act(() => replaceLayers({ ...live().layers, a: { ...live().layers.a!, bitmap: null, tmpCanvas: canvas } }));
+    fireEvent.click(trash());
+    const confirm = confirmButton();
+    useStale(
+      () =>
+        editor.dispatch({
+          type: 'PROMOTE_LAYER_PRESENTATIONS',
+          payload: { promotions: [{ layerId: 'a', canvas, bitmap: createMockImageBitmap(1, 1) }] },
+        }),
+      () => fireEvent.click(confirm)
+    );
+    expect(dialog()).toBeNull();
+  });
+});
+
+describe('a render that was computed before a later write', () => {
+  it('asks and removes nothing for the row it drew', () => {
+    open();
+    const drawn = live();
+    hold.ahead = { ...drawn, layers: { ...drawn.layers, a: layer('a', 1, '#00ff00') } };
+    // Draws `b` anew and the old `a`, while the Store already answers with another `a`.
+    act(() => replaceLayers({ ...drawn.layers, b: { ...drawn.layers.b!, opacity: 0.5 } }));
+    fireEvent.click(trash());
+    expect(dialog()).toBeNull();
+    fireEvent.click(trash(), { altKey: true });
+    expect(removal).not.toHaveBeenCalled();
+  });
+});
+
 describe('a control that shows the accepted layer', () => {
   it('removes exactly that layer on confirmation, as one History entry that Undo reverses', async () => {
     open();
@@ -264,7 +416,7 @@ describe('a control that shows the accepted layer', () => {
 
   it.each(DIRECT)('removes it on %s', (_, start) => {
     open();
-    const finish = start();
+    const finish = start(row('a'));
     act(() => void finish());
     expect(removal).toHaveBeenCalledExactlyOnceWith('a');
     expect(Object.keys(live().layers)).toEqual(['b']);
