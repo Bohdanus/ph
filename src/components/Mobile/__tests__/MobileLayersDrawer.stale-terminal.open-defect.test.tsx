@@ -5,10 +5,12 @@
  * then resolve the id against the accepted layers: the newer layer is deleted, or takes the obsolete opacity.
  *
  * Mounted drawer, Store, tool provider and hooks; nothing is mocked. A stale schedule is one `act`: the real Store accepts
- * a rename, another opacity edit, a visibility toggle or an undo, and the event reaches the control that is still on screen.
+ * a rename, another opacity edit, a visibility toggle, a brush stroke or a change in History, and the event reaches the control that is
+ * still on screen. The drawer may also render again from the older state before it renders what was accepted.
  * A kept handler is the other schedule: the handler of an earlier render called after the next one, which no DOM event can
  * do. Only a change to the layer itself makes an event stale: an edit of another layer must not get it refused, and neither
- * must a republish of the layer's raster cache.
+ * must a republish of the layer's raster cache. A brush stroke on a rasterized layer changes nothing but that raster, so
+ * what tells it from a republish is that History records it.
  *
  * The Store computes the state it has accepted apart from the one React renders. A layer that a reducer rebuilds, as a
  * reorder or a cache promotion does, is then equal on both sides and never the same object, so a check by identity can only
@@ -18,11 +20,13 @@
  * fixed, and the change that fixes it turns them into ordinary cases. The other cases are the controls.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useEffect } from 'react';
+import { Profiler, startTransition, useEffect, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import { MobileLayersDrawer } from '@/components/Mobile/MobileLayersDrawer.tsx';
+import { sameLayerExceptPresentation } from '@/contexts/layer-presentation.ts';
 import type { Layer, LayersRecord } from '@/contexts/layer-types.ts';
 import { StoreProvider, useStore } from '@/contexts/StoreContext.tsx';
 import { CurrentToolProvider } from '@/contexts/useCurrentTool.tsx';
@@ -47,16 +51,29 @@ let editor: {
   dispatch: ReturnType<typeof useStore>[1];
   layers: ReturnType<typeof useLayers>;
   history: ReturnType<typeof useHistory>;
+  /** Renders the drawer's parent again, urgently. */
+  redraw: () => void;
 };
+/** How many times React has committed the drawer. */
+let commits = 0;
+const countCommit = () => {
+  commits += 1;
+};
+const close = () => undefined;
 
 function Harness() {
   const [store, dispatch] = useStore();
   const layers = useLayers();
   const history = useHistory();
+  const [, setDraws] = useState(0);
   useEffect(() => {
-    editor = { store, dispatch, layers, history };
+    editor = { store, dispatch, layers, history, redraw: () => flushSync(() => setDraws((n) => n + 1)) };
   });
-  return <MobileLayersDrawer isOpen onClose={() => undefined} />;
+  return (
+    <Profiler id="drawer" onRender={countCommit}>
+      <MobileLayersDrawer isOpen onClose={close} />
+    </Profiler>
+  );
 }
 
 const live = () => editor.store.getCurrentState();
@@ -159,29 +176,71 @@ const TERMINALS = [
   ],
 ] as const;
 
-/** Accepted edits of the same document that put another object under the id `b`. */
+/** One brush stroke on `b`, which rasterizes the layer on the first. */
+const brush = (y: number) =>
+  editor.layers.updateLayerByTool({
+    id: 'b',
+    toolArgs: {
+      ...defaultSettings.draw,
+      points: [
+        { x: 5, y },
+        { x: 60, y },
+      ],
+    },
+  });
+
+/** A stroke that is over: accepted, its cache promoted and drawn. */
+const stroke = (y: number) => async () => {
+  const before = editor.store.layers.b!.bitmap;
+  await act(async () => {
+    expect(await brush(y)).toBe(true);
+  });
+  await waitFor(() => {
+    expect(editor.store.layers.b!.bitmap).not.toBe(before);
+    expect(editor.store.layers.b!.tmpCanvas).toBeNull();
+  });
+};
+
+const edit = (patch: Partial<Layer>, actionName: Parameters<typeof editor.layers.updateLayer>[2]) => () =>
+  act(() => editor.layers.updateLayer('b', patch, actionName));
+
+/**
+ * Accepted changes of the same document that put another object under the id `b`: the name, what to do first, the change, and
+ * whether the raster cache fields are all it touches.
+ */
 const SCHEDULES = [
-  [
-    'a rename of the layer',
-    () => undefined,
-    () => editor.layers.updateLayer('b', { name: 'renamed' }, RENAME_LAYER_ACTION),
-  ],
+  ['a rename of the layer', [], () => editor.layers.updateLayer('b', { name: 'renamed' }, RENAME_LAYER_ACTION), false],
   [
     'another opacity edit of the layer',
-    () => undefined,
+    [],
     () => editor.layers.updateLayer('b', { opacity: 0.8 }, SET_LAYER_OPACITY_ACTION),
+    false,
   ],
   [
     'a visibility toggle of the layer, which keeps its name and opacity',
-    () => undefined,
+    [],
     () => editor.layers.toggleVisibility('b'),
+    false,
   ],
   [
     'an undo of an earlier edit of the layer',
-    () => editor.layers.updateLayer('b', { opacity: 0.6 }, SET_LAYER_OPACITY_ACTION),
+    [edit({ opacity: 0.6 }, SET_LAYER_OPACITY_ACTION)],
     () => editor.history.undo(),
+    false,
+  ],
+  ['a second brush stroke on the rasterized layer', [stroke(10)], () => brush(30), true],
+  ['an undo of the second brush stroke', [stroke(10), stroke(30)], () => editor.history.undo(), true],
+  [
+    'hiding the first brush stroke in History, which leaves the cursor and its entry where they are',
+    [stroke(10), stroke(30)],
+    () => editor.history.toggleDisabled(editor.store.history[1]!.id),
+    true,
   ],
 ] as const;
+
+const arrange = async (steps: readonly (() => unknown)[]) => {
+  for (const step of steps) await step();
+};
 
 const snapshot = () => {
   const state = live();
@@ -201,7 +260,7 @@ const snapshot = () => {
  * Has the Store accept something and sends the event before the drawer renders it. A preview of `b` stands by, to show that
  * an event that is refused takes nothing else with it.
  */
-async function fireAfter(accept: () => unknown, fire: () => void) {
+async function fireAfter(accept: () => unknown, fire: () => void, renderOlder?: () => void) {
   let seen!: {
     before: ReturnType<typeof snapshot>;
     after: ReturnType<typeof snapshot>;
@@ -209,7 +268,11 @@ async function fireAfter(accept: () => unknown, fire: () => void) {
   };
   await act(async () => {
     const was = live().layers.b!;
-    const accepted = accept();
+    let accepted: unknown;
+    // A transition is left out of the urgent render that an event on the drawer asks for.
+    if (renderOlder) startTransition(() => void (accepted = accept()));
+    else accepted = accept();
+    renderOlder?.();
     const before = snapshot();
     const preview = { layer: live().layers.b ?? was };
     live().previewLayers.current.b = preview;
@@ -253,12 +316,17 @@ afterEach(() => {
   resetDocumentGestures();
 });
 
-describe.each(SCHEDULES)('after %s was accepted and before the drawer renders it', (_, prepare, accept) => {
+/** Renders the drawer again before it has what a transition holds: an urgent render leaves the transition out. */
+function renderAgain() {
+  const before = commits;
+  editor.redraw();
+  expect(commits).toBeGreaterThan(before);
+}
+
+describe.each(SCHEDULES)('after %s was accepted and before the drawer renders it', (_, prepare, accept, rasterOnly) => {
   it('the controls on screen are about a layer the Store no longer holds, in the same document', async () => {
     open();
-    act(() => {
-      prepare();
-    });
+    await arrange(prepare);
     const was = live().layers.b!;
     const { documentId, documentRevision } = live();
     const node = slider();
@@ -269,6 +337,7 @@ describe.each(SCHEDULES)('after %s was accepted and before the drawer renders it
       const accepted = accept();
       expect(live().layers.b).toBeDefined();
       expect(live().layers.b).not.toBe(was);
+      expect(sameLayerExceptPresentation(was, live().layers.b)).toBe(rasterOnly);
       expect(live().documentId).toBe(documentId);
       expect(live().documentRevision).toBe(documentRevision);
       expect(shown()).toEqual(rendered);
@@ -280,20 +349,50 @@ describe.each(SCHEDULES)('after %s was accepted and before the drawer renders it
   describe.each(TERMINALS)('%s', (__, actionName, arm) => {
     it.fails('is refused, and one made again on the newer layer is taken', async () => {
       open();
-      act(() => {
-        prepare();
-      });
+      await arrange(prepare);
       expectRefused(await fireAfter(accept, arm()));
       expect(screen.queryByTestId('confirm-dialog')).toBeNull();
       expectTakenOnce(actionName, arm);
     });
+
+    it.fails('is refused after the drawer has rendered the older state again', async () => {
+      open();
+      await arrange(prepare);
+      const fire = arm();
+      expectRefused(await fireAfter(accept, fire, renderAgain));
+    });
+  });
+
+  it('the drawer can render again from the older state', async () => {
+    open();
+    await arrange(prepare);
+    const node = slider();
+    const label = node.getAttribute('aria-label');
+    draw(node, 40);
+    await act(async () => {
+      let accepted: unknown;
+      startTransition(() => void (accepted = accept()));
+      renderAgain();
+      expect(node).toHaveAttribute('aria-label', label);
+      expect(node).toHaveAttribute('aria-valuetext', '40%');
+      await accepted;
+    });
+    expect(node).not.toHaveAttribute('aria-valuetext', '40%');
+  });
+
+  it.fails('a press after the drawer has rendered the older state again captures no pointer', async () => {
+    open();
+    await arrange(prepare);
+    const node = slider();
+    const capture = vi.fn();
+    Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: capture });
+    expectRefused(await fireAfter(accept, () => fireEvent.pointerDown(node, { pointerId: 1 }), renderAgain));
+    expect(capture).not.toHaveBeenCalled();
   });
 
   it.fails('a press on the slider on screen captures no pointer, and a press after the render does', async () => {
     open();
-    act(() => {
-      prepare();
-    });
+    await arrange(prepare);
     const node = slider();
     const capture = vi.fn();
     Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: capture });
@@ -490,6 +589,16 @@ describe('control: after a cache-only republish of the layer and before the draw
   it.each(TERMINALS)('%s is taken once', async (_, actionName, arm) => {
     const promote = openCached();
     const { before, after } = await fireAfter(promote, arm());
+    expect(after.history).toHaveLength(before.history.length + 1);
+    expect(after.history.at(-1)).toMatchObject({ layerId: 'b', actionName });
+    if (actionName === REMOVE_ACTION) expect(after.layers.b).toBeUndefined();
+    else expect(after.layers.b!.opacity).toBe(0.4);
+  });
+
+  it.each(TERMINALS)('%s is taken once after the drawer has rendered again without it', async (_, actionName, arm) => {
+    const promote = openCached();
+    const fire = arm();
+    const { before, after } = await fireAfter(promote, fire, renderAgain);
     expect(after.history).toHaveLength(before.history.length + 1);
     expect(after.history.at(-1)).toMatchObject({ layerId: 'b', actionName });
     if (actionName === REMOVE_ACTION) expect(after.layers.b).toBeUndefined();
