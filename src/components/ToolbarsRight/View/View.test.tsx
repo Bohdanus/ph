@@ -165,6 +165,30 @@ describe('view toolbar', () => {
     expect(slider).toHaveValue('0');
   });
 
+  it('leaves a keyboard-held floor alone when a press is refused', () => {
+    const { rerender } = render(<Zoom />);
+    const slider = screen.getByRole('slider', { name: /Zoom/ });
+    Object.defineProperty(slider, 'setPointerCapture', {
+      configurable: true,
+      value: vi.fn(() => {
+        throw new DOMException('no such pointer', 'NotFoundError');
+      }),
+    });
+
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    viewHarness.fitScale = 1;
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('399');
+
+    expect(fireEvent.pointerDown(slider, { pointerId: 3 })).toBe(false);
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('399');
+
+    fireEvent.keyUp(slider, { key: 'ArrowRight' });
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('0');
+  });
+
   it('keeps keyboard endings from releasing a pointer-owned floor and clears it on owner cancel', () => {
     const { rerender } = render(<Zoom />);
     const slider = screen.getByRole('slider', { name: /Zoom/ });

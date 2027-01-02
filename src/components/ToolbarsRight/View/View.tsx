@@ -157,10 +157,8 @@ function PhotoZoom() {
     } catch {
       // Capture is refused for a detached slider or a pointer the browser no longer has. No ending may then reach this
       // control, so the press is refused instead of being left as the slider's owner.
-      if (sliderPointerIdRef.current === event.pointerId) {
-        sliderPointerIdRef.current = null;
-        endSliderInteraction();
-      }
+      // This press froze no floor yet; one that is frozen belongs to a held key and stays.
+      sliderPointerIdRef.current = null;
       event.preventDefault();
       return;
     }
