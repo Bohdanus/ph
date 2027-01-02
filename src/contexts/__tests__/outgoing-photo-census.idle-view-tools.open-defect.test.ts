@@ -26,7 +26,7 @@ const size = { width: 800, height: 600 };
 const frame = documentFrameFromSize(size);
 let sequence = 0;
 
-function openWithTool(toolName: 'hand' | 'zoom' | 'rotateView') {
+function openWithTool(toolName: 'hand' | 'zoom' | 'rotate-view') {
   const documentId = `view-census-${++sequence}`;
   const source = new FakeImageBitmap(800, 600) as unknown as ImageBitmap;
   const layer: Layer = {
@@ -82,7 +82,7 @@ afterEach(() => {
 });
 
 describe('Add Photo census after an idle view tool', () => {
-  it.each(['hand', 'zoom', 'rotateView'] as const)(
+  it.each(['hand', 'zoom', 'rotate-view'] as const)(
     'refuses %s as unsupported while idle and admits the unchanged photo under Move',
     (toolName) => {
       const { result, sources, source } = openWithTool(toolName);
