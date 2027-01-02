@@ -19,7 +19,7 @@ import {
   RANGE_STEPS,
   rangeChecksPassed,
   resolvePushBases,
-  ROLLOUT_MARKER,
+  PRE_COALESCING_COMMIT,
   selectAttributionBase,
   selectPushBase,
 } from '../ci-push-base.mjs';
@@ -126,15 +126,6 @@ describe('selectPushBase', () => {
         )
       ).toEqual({ base: sha(2), reason: 'no-passed-range-checks' });
     }
-    // The push that starts coalescing: the floor is not older than its own `before`.
-    expect(
-      pick(
-        4,
-        [],
-        () => false,
-        () => sha(6)
-      ).base
-    ).toBe(sha(4));
   });
 
   it('refuses rather than keeping the push range when there is no floor either', () => {
@@ -245,29 +236,28 @@ describe('findRangeFloor', () => {
     };
     return { root, git, commit };
   }
-  const marked = `# ${ROLLOUT_MARKER}\n`;
 
-  it('is the main commit before the merge that brought coalescing in, not a commit of its branch', () => {
+  it('reads back to what the push shares with the pinned commit, on whichever line a merge put it', () => {
     const repo = repository();
-    repo.commit('old\n');
-    const before = repo.commit('old 2\n');
-    repo.git('checkout', '-q', '-b', 'task');
-    repo.commit(marked);
-    repo.commit(`${marked}more\n`);
-    repo.git('checkout', '-q', 'main');
-    repo.git('merge', '-q', '--no-ff', '-m', 'land', 'task');
-    repo.commit(`${marked}later\n`);
-    expect(findRangeFloor({ cwd: repo.root })).toBe(before);
+    const fork = repo.commit('old\n');
+    const pinned = repo.commit('pinned\n');
+    const later = repo.commit('later\n');
+    expect(findRangeFloor(later, { cwd: repo.root, pinned })).toBe(pinned);
+    repo.git('checkout', '-q', '-b', 'task', fork);
+    repo.git('commit', '-q', '--allow-empty', '-m', 'x');
+    const branch = repo.git('rev-parse', 'HEAD');
+    expect(findRangeFloor(branch, { cwd: repo.root, pinned })).toBe(fork);
+    repo.git('merge', '-q', '--no-ff', '-m', 'sync', later);
+    expect(findRangeFloor(repo.git('rev-parse', 'HEAD'), { cwd: repo.root, pinned })).toBe(pinned);
   });
 
-  it('keeps the first start when the marker is removed and added again, and is null without one', () => {
+  it('is null when history does not hold the pinned commit', () => {
     const repo = repository();
-    const before = repo.commit('old\n');
-    expect(findRangeFloor({ cwd: repo.root })).toBeNull();
-    repo.commit(marked);
-    repo.commit('reverted\n');
-    repo.commit(marked);
-    expect(findRangeFloor({ cwd: repo.root })).toBe(before);
+    expect(findRangeFloor(repo.commit('old\n'), { cwd: repo.root, pinned: sha(9) })).toBeNull();
+  });
+
+  it('pins a commit of this repository', () => {
+    expect(PRE_COALESCING_COMMIT).toMatch(/^[a-f0-9]{40}$/);
   });
 });
 
@@ -283,7 +273,6 @@ describe('the wiring of ci.yml', () => {
     expect(workflow.jobs['ci-checks'].name).toBe('CI checks');
     expect(workflow.jobs['ci-checks'].permissions).toEqual({ contents: 'read', actions: 'read' });
     expect(steps.indexOf(base)).toBeLessThan(steps.findIndex((step) => step.run === 'npm ci'));
-    expect(workflowText).toContain(`# ${ROLLOUT_MARKER}`);
   });
 
   /** Runs the shipped receipt writer the way its heredoc does, for one push event. */

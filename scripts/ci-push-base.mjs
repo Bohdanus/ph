@@ -21,8 +21,8 @@ const CHECKS_JOB = 'CI checks';
 const GATE_JOB = 'ci';
 /** The steps of `CI checks` that read the range of the push. */
 export const RANGE_STEPS = Object.freeze(['Reject new line-number citations', 'Verify export baseline provenance']);
-/** The comment in `ci.yml` whose first commit on main started coalescing main pushes. */
-export const ROLLOUT_MARKER = 'ci-main-coalescing:v1';
+/** A main commit from before main pushes were coalesced, up to which every push had a run of its own. */
+export const PRE_COALESCING_COMMIT = 'b750cf548a6900422c3d422c6c17c3cc32731f95';
 /** One page of the run list. */
 const PAGE_SIZE = 100;
 
@@ -51,20 +51,19 @@ function findProvenRun({ before, runs, conclusions, isAncestor, proven }) {
 
 /**
  * `runs` is newest first. The base is `before` or an ancestor of it, so the range only grows.
- * `floor` returns the commit before coalescing began, or null when history does not show it; it is asked only when no
- * run proves its range checks.
+ * `floor` returns the commit to read back to when no run proves its range checks, or null when history does not show
+ * it.
  */
 export function selectPushBase({ before, runs, isAncestor, checksPassed, floor }) {
   if (/^0{40}$/.test(before)) return { base: before, reason: 'branch-creation' };
   const conclusions = ['success', 'failure'];
   const found = findProvenRun({ before, runs, conclusions, isAncestor, proven: checksPassed });
   if (found) return { base: found.sha, reason: 'last-passed-range-checks' };
-  const start = floor();
+  const start = floor(before);
   if (!start) {
     throw new Error('No earlier run proves its range checks and history does not show where coalescing began');
   }
-  // A floor that is not older than `before` means this push itself starts coalescing.
-  return { base: isAncestor(start, before) ? start : before, reason: 'no-passed-range-checks' };
+  return { base: start, reason: 'no-passed-range-checks' };
 }
 
 /** `runs` is newest first. Null when no listed run on the history of `before` passed in full. */
@@ -76,16 +75,17 @@ export function selectAttributionBase({ before, runs, isAncestor, fullyPassed })
 
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
 
-/** The first parent of the first commit on the first-parent history of HEAD that added the marker to `ci.yml`. */
-export function findRangeFloor({ cwd = process.cwd() } = {}) {
-  const options = ['--first-parent', '--diff-merges=first-parent', '--no-patch', '--format=%H', `-S${ROLLOUT_MARKER}`];
-  const added = git(cwd, 'log', ...options, 'HEAD', '--', '.github/workflows/ci.yml')
-    .split('\n')
-    .filter(Boolean)
-    .at(-1);
-  if (!added) return null;
-  const parent = git(cwd, 'rev-parse', '--verify', `${added}^1`).trim().toLowerCase();
-  return SHA.test(parent) ? parent : null;
+/**
+ * What `before` shares with the history from before coalescing: never newer than `before`, whichever branch a merge
+ * put on the first-parent line. Null when history does not show it.
+ */
+export function findRangeFloor(before, { cwd = process.cwd(), pinned = PRE_COALESCING_COMMIT } = {}) {
+  try {
+    const base = git(cwd, 'merge-base', pinned, before).trim().toLowerCase();
+    return SHA.test(base) ? base : null;
+  } catch {
+    return null;
+  }
 }
 
 /**

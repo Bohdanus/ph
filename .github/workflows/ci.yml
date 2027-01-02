@@ -9,7 +9,6 @@ on:
   repository_dispatch:
     types: [mirror-e2e-full]
 
-# ci-main-coalescing:v1
 # A newer pull_request run cancels the older one. Main pushes share one group and never cancel a running run: one run
 # goes and one waits behind it, so a push replaced while waiting gets no jobs and no verdict (scripts/ci-push-base.mjs
 # widens the range checks over it). The group keeps arrival order, not commit order: an older push that arrives late

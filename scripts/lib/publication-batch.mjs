@@ -36,8 +36,8 @@ export const NON_CANCELLING_WORKFLOWS_TREE = 'df60e6a817c76a36ced854d0caf740264f
 /** A different promise than the one above, so it has a version and a kind of its own. */
 export const COALESCING_CI_PRECONDITION_VERSION = 2;
 /** Exact reviewed ci.yml blob: a main push never cancels a running run, but a newer arrival replaces a waiting one. */
-export const COALESCING_CI_WORKFLOW_BLOB = '555c43f032495d045f917d21c463ab438c3847d7';
-export const COALESCING_WORKFLOWS_TREE = '1a0a9ce95e46fb0502b0469730fcfe5b39a0217b';
+export const COALESCING_CI_WORKFLOW_BLOB = '0b0847c3dd300b8a79ecc7164aaa90570cdee38e';
+export const COALESCING_WORKFLOWS_TREE = 'aeb8e6484a38e708342540c4ec03f6e8613f0161';
 /** Every reviewed workflow state. A receipt means what its own version and kind say, never what a later one says. */
 const CI_PRECONDITIONS = Object.freeze([
   Object.freeze({

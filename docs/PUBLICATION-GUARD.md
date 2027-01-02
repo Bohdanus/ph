@@ -10,7 +10,7 @@ registration wait only when the candidate contains one of two exact reviewed wor
 | Receipt                           | Workflow directory tree                    | `ci.yml` blob                              | What a `main` push does                                 |
 | --------------------------------- | ------------------------------------------ | ------------------------------------------ | ------------------------------------------------------- |
 | version 1 `non-cancelling-ci`     | `df60e6a817c76a36ced854d0caf740264ff25645` | `ffd2185bd4098f0ae47864558fffd3015196a761` | Gets a run of its own                                   |
-| version 2 `pending-coalescing-ci` | `1a0a9ce95e46fb0502b0469730fcfe5b39a0217b` | `555c43f032495d045f917d21c463ab438c3847d7` | Waits behind the running run, replacing any waiting one |
+| version 2 `pending-coalescing-ci` | `aeb8e6484a38e708342540c4ec03f6e8613f0161` | `0b0847c3dd300b8a79ecc7164aaa90570cdee38e` | Waits behind the running run, replacing any waiting one |
 
 The whole directory is pinned because GitHub concurrency groups can be shared across workflows. The publisher writes
 the versioned local precondition receipt bound to both object IDs; the pre-push hook checks those candidate tree
