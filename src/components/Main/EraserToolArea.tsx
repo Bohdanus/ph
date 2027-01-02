@@ -1,7 +1,13 @@
 import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { ERASER_FLOW_DEFAULT, type EraserToolArgs } from '../../tools/eraser.ts';
+import { useGesturePreview } from '../../hooks/useGesturePreview.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -33,6 +39,7 @@ type EraserGestureReceipt = {
   documentRevision: number;
   historyIndex: number;
   branchRevision: number;
+  claimReceipt: DocumentGestureReceipt;
   layerId: string;
   layer: Layer | undefined;
 };
@@ -96,7 +103,9 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
   const anchorRef = useRef<AcceptedEraserAnchor | null>(null);
   const gestureGenerationRef = useRef(0);
   const gestureReceiptRef = useRef<EraserGestureReceipt | null>(null);
-  const pendingPreviewReceiptsRef = useRef(new Map<number, { layerId: string; record: LayerPreviewRecord }>());
+  const pendingPreviewReceiptsRef = useRef(
+    new Map<number, { layerId: string; record: LayerPreviewRecord; mayDrop: () => boolean }>()
+  );
   /**
    * Set while the Shift-click is being handled, so the drag that would otherwise start on the same
    * press, and the release that would otherwise commit its single point, both stand down. A ref
@@ -111,6 +120,8 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
    * claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
+  const gesturePreview = useGesturePreview();
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
   const previewRecordRef = useRef<LayerPreviewRecord | null>(null);
   const gestureLayerIdRef = useRef<typeof activeLayerId>(null);
@@ -203,22 +214,28 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     if (!gestureReceiptIsCurrent(gestureReceiptRef.current)) return;
 
     const layerId = gestureLayerIdRef.current ?? activeLayerId!;
-    const previewed = tempUpdateLayer({
-      id: layerId,
-      toolArgs: argsWithSelection(pointsRef.current),
-    });
+    const previewed = gesturePreview.write(() =>
+      tempUpdateLayer({
+        id: layerId,
+        toolArgs: argsWithSelection(pointsRef.current),
+      })
+    );
     if (previewed) previewRecordRef.current = store.previewLayers.current[layerId] ?? null;
   };
 
-  const cancelOwnedPreview = useCallback((layerId: string | null, record: LayerPreviewRecord | null) => {
-    if (layerId && record && storeRef.current.previewLayers.current[layerId] === record) {
-      cancelLayerPreviewRef.current(layerId);
-    }
-  }, []);
+  const cancelOwnedPreview = useCallback(
+    (layerId: string | null, record: LayerPreviewRecord | null, mayDrop: () => boolean) => {
+      if (layerId && record && mayDrop() && storeRef.current.previewLayers.current[layerId] === record) {
+        cancelLayerPreviewRef.current(layerId);
+      }
+    },
+    []
+  );
 
   const releaseDocumentClaim = useCallback(() => {
-    releaseDocumentGesture('eraser-stroke', claimedPointerIdRef.current);
+    releaseDocumentGesture('eraser-stroke', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }, []);
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -232,7 +249,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // `entries.slice(0, cursor + 1)` truncates the redo tail with no other symptom.
     // Claimed after `isPointerDownValid`, so a refused press claims nothing, and only
     // when the claim succeeded, so a loser never records an id it does not own.
-    if (!claimDocumentGesture('eraser-stroke', event.pointerId)) {
+    if (!claimDocumentGesture('eraser-stroke', event.pointerId, claimReceiptRef)) {
       releasePointer();
       return;
     }
@@ -245,19 +262,22 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
       targetLayerId !== activeLayerId ||
       (isEnabled && !targetLayer)
     ) {
-      releaseDocumentGesture('eraser-stroke', event.pointerId);
+      releaseDocumentGesture('eraser-stroke', event.pointerId, claimReceiptRef.current);
+      claimReceiptRef.current = null;
       releasePointer();
       return;
     }
     // Read only under the claim, so a refused press scans nothing. A layer that cannot be told apart gets no stroke.
     const backing = isEnabled ? readBacking(targetLayer!, liveAtPress.history) : 'ordinary';
     if (backing === 'unknown') {
-      releaseDocumentGesture('eraser-stroke', event.pointerId);
+      releaseDocumentGesture('eraser-stroke', event.pointerId, claimReceiptRef.current);
+      claimReceiptRef.current = null;
       releasePointer();
       return;
     }
     const backgroundPaint = backing === 'background' ? liveAtPress.backgroundColor : undefined;
     claimedPointerIdRef.current = event.pointerId;
+    gesturePreview.forget();
     gestureLayerIdRef.current = activeLayerId;
     gestureDocumentRef.current = gestureDocument;
     previewLayerIdRef.current = null;
@@ -273,14 +293,16 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     backgroundColorRef.current = backgroundPaint;
 
     const coords = getLocalCoords(event);
-
+    const claimReceipt = claimReceiptRef.current;
+    if (!claimReceipt || !targetLayerId || !targetLayer) return;
     const receipt: EraserGestureReceipt = {
       generation: ++gestureGenerationRef.current,
       documentId: liveAtPress.documentId,
       documentRevision: liveAtPress.documentRevision,
       historyIndex: liveAtPress.historyIndex,
       branchRevision: liveAtPress.branchRevision ?? 0,
-      layerId: targetLayerId ?? '',
+      claimReceipt,
+      layerId: targetLayerId,
       layer: targetLayer,
     };
     gestureReceiptRef.current = receipt;
@@ -301,14 +323,11 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // happens on the press rather than the release so the line appears under the cursor the
     // instant the user clicks, and so a press that is then abandoned has still committed the
     // stroke Photoshop would have committed.
-    if (event.shiftKey && usableAnchor && targetLayerId && targetLayer) {
+    if (event.shiftKey && usableAnchor) {
       const line = [usableAnchor.point, coords];
       lineCommittedRef.current = true;
       pointsRef.current = [];
       const commit = updateLayerByTool({ id: targetLayerId, toolArgs: argsWithSelection(line) });
-      // updateLayerByTool publishes synchronously and resolves its acceptance receipt as a Promise.
-      // Capture the exact post-publication layer so a later same-id replacement cannot inherit this
-      // click's anchor consumption.
       const committedState = store.getCurrentState();
       const committedLayer = committedState.layers[targetLayerId];
       void commit
@@ -346,7 +365,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (lineCommittedRef.current) return;
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
-    if (!gestureReceiptIsCurrent(gestureReceiptRef.current)) {
+    if (!holdsDocumentGesture(claimReceiptRef.current) || !gestureReceiptIsCurrent(gestureReceiptRef.current)) {
       cancelActiveGesture();
       return;
     }
@@ -355,14 +374,22 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
 
     if (frameRequested.current !== null) return;
 
-    frameRequested.current = requestAnimationFrame(flushDrawingFrame);
+    frameRequested.current = requestAnimationFrame(() => {
+      if (holdsDocumentGesture(claimReceiptRef.current) && gestureReceiptIsCurrent(gestureReceiptRef.current))
+        flushDrawingFrame();
+      else cancelActiveGesture();
+    });
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (args.toolName !== 'eraser') return;
     if (!isPointerUpValid(event)) return;
 
-    if (!lineCommittedRef.current && !gestureReceiptIsCurrent(gestureReceiptRef.current)) {
+    // A gesture whose claim was taken from it commits nothing: asked before the release below, which ends the claim.
+    if (
+      !holdsDocumentGesture(claimReceiptRef.current) ||
+      (!lineCommittedRef.current && !gestureReceiptIsCurrent(gestureReceiptRef.current))
+    ) {
       cancelActiveGesture();
       return;
     }
@@ -409,26 +436,23 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     if (isEnabled && pointsRef.current.length > 0) {
       const receipt = gestureReceiptRef.current;
       const committedPoints = pointsRef.current.map((point) => ({ ...point }));
-      if (receipt && receipt.layerId) {
+      if (receipt) {
         const previewLayerId = previewLayerIdRef.current;
         const previewRecord = previewRecordRef.current;
+        const mayDrop = gesturePreview.dropper(receipt.claimReceipt);
         if (previewLayerId && previewRecord) {
           pendingPreviewReceiptsRef.current.set(receipt.generation, {
             layerId: previewLayerId,
             record: previewRecord,
+            mayDrop,
           });
         }
-        // The target id and candidate anchor both come from pointer-down. The anchor changes only
-        // after the Store's acceptance receipt; refusal and rejection leave the last accepted one.
         let commit: Promise<boolean>;
         try {
-          commit = updateLayerByTool({
-            id: receipt.layerId,
-            toolArgs: argsWithSelection(committedPoints),
-          });
+          commit = updateLayerByTool({ id: receipt.layerId, toolArgs: argsWithSelection(committedPoints) });
         } catch {
           pendingPreviewReceiptsRef.current.delete(receipt.generation);
-          cancelOwnedPreview(previewLayerId, previewRecord);
+          cancelOwnedPreview(previewLayerId, previewRecord, mayDrop);
           commit = Promise.resolve(false);
         }
         const committedState = store.getCurrentState();
@@ -437,9 +461,8 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
           .then((accepted) => {
             pendingPreviewReceiptsRef.current.delete(receipt.generation);
             if (!accepted) {
-              // Preview ownership is fenced by the exact record below, independently from anchor
-              // generation. A newer Shift gesture may leave this record in place without previewing.
-              cancelOwnedPreview(previewLayerId, previewRecord);
+              // Keep cleanup separate from anchor generation: a later Shift gesture may leave the exact old preview in place.
+              cancelOwnedPreview(previewLayerId, previewRecord, mayDrop);
               return;
             }
             if (gestureGenerationRef.current !== receipt.generation) return;
@@ -469,9 +492,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
           })
           .catch(() => {
             pendingPreviewReceiptsRef.current.delete(receipt.generation);
-            // A refused or throwing stroke leaves the previous accepted anchor intact. Its exact
-            // staged preview is also retired unless a newer gesture has replaced it.
-            cancelOwnedPreview(previewLayerId, previewRecord);
+            cancelOwnedPreview(previewLayerId, previewRecord, mayDrop);
           });
       }
     }
@@ -487,6 +508,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
 
   const cancelActiveGesture = useCallback(() => {
     if (claimedPointerIdRef.current === null) return;
+    const mayDropPreview = gesturePreview.mayDrop(claimReceiptRef.current);
     releasePointer();
     releaseDocumentClaim();
     if (frameRequested.current !== null) {
@@ -498,7 +520,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     lineCommittedRef.current = false;
     if (!wasAlreadyCommitted) {
       const previewLayerId = previewLayerIdRef.current;
-      cancelOwnedPreview(previewLayerId, previewRecordRef.current);
+      cancelOwnedPreview(previewLayerId, previewRecordRef.current, () => mayDropPreview);
     }
 
     pointsRef.current = [];
@@ -508,7 +530,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     gestureLayerIdRef.current = null;
     gestureReceiptRef.current = null;
     gestureRasterBoundsRef.current = null;
-  }, [cancelOwnedPreview, releaseDocumentClaim, releasePointer]);
+  }, [cancelOwnedPreview, releaseDocumentClaim, releasePointer, gesturePreview]);
 
   useLayoutEffect(() => {
     // Every preview and the eventual raster replacement must address the same
@@ -549,9 +571,9 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // An unmount between claim and commit is an abort like any other. Paired with the provider-level
     // `resetDocumentGestures`, this is what bounds a leaked claim to the mount that leaked it.
     return () => {
+      const mayDropPreview = gesturePreview.mayDrop(claimReceiptRef.current);
       releaseDocumentClaim();
       selectionSnapshotRef.current = undefined;
-      gestureGenerationRef.current += 1;
 
       // A frame left pending across an unmount would write to a layer this component no longer
       // owns, so it is cancelled before the preview is rolled back.
@@ -559,12 +581,12 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
         cancelAnimationFrame(frameRequested.current);
         frameRequested.current = null;
       }
-      for (const { layerId, record } of pendingPreviewReceipts.values()) {
-        cancelOwnedPreview(layerId, record);
+      for (const { layerId, record, mayDrop } of pendingPreviewReceipts.values()) {
+        cancelOwnedPreview(layerId, record, mayDrop);
       }
       pendingPreviewReceipts.clear();
       const previewLayerId = previewLayerIdRef.current;
-      cancelOwnedPreview(previewLayerId, previewRecordRef.current);
+      cancelOwnedPreview(previewLayerId, previewRecordRef.current, () => mayDropPreview);
       previewLayerIdRef.current = null;
       previewRecordRef.current = null;
       pointsRef.current = [];
@@ -573,7 +595,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
       gestureReceiptRef.current = null;
       gestureRasterBoundsRef.current = null;
     };
-  }, [cancelOwnedPreview, releaseDocumentClaim]);
+  }, [cancelOwnedPreview, gesturePreview, releaseDocumentClaim]);
 
   return (
     <div
