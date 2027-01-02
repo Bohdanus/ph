@@ -136,6 +136,97 @@ describe('ci evidence reconciliation', () => {
     expect(report.issues.map(({ kind }) => kind)).toContain('source-boundary-missing');
   });
 
+  /** `jobs` answers every exact-attempt job listing; `attempts` answers the earlier-attempt lookups. */
+  function withJobs({ source, jobs, attempts = {} }) {
+    const fx = fixture({ source, sourceArtifacts: [] });
+    return reconcileCiEvidence({
+      repo: REPO,
+      now: NOW,
+      rolloutSha: ROLLOUT,
+      ancestorCheck: () => true,
+      getJson: (endpoint) => {
+        const listed = /\/actions\/runs\/10\/attempts\/(\d+)\/jobs\?/.exec(endpoint);
+        if (listed) return jobs(Number(listed[1]));
+        const earlier = /\/actions\/runs\/10\/attempts\/(\d+)$/.exec(endpoint);
+        return earlier ? attempts[earlier[1]] : fx.getJson(endpoint);
+      },
+    });
+  }
+  const noJobs = () => ({ total_count: 0, jobs: [] });
+
+  it('lists a cancelled attempt that never started a job, without asking for its evidence', () => {
+    const report = withJobs({ source: sourceRun({ conclusion: 'cancelled' }), jobs: noJobs });
+
+    expect(report).toMatchObject({ status: 'pass', checkedFailureAttempts: 0, issues: [] });
+    expect(report.unexecutedAttempts).toEqual([{ runId: '10', attempt: 1, headSha: HEAD }]);
+    expect(renderReconciliationMarkdown(report)).toContain(`Run 10, attempt 1: ${HEAD} has no result from it`);
+  });
+
+  it('judges each attempt by its own job list', () => {
+    const report = withJobs({
+      source: sourceRun({ run_attempt: 2, conclusion: 'success' }),
+      attempts: { 1: { ...sourceRun({ conclusion: 'cancelled' }), completed_at: OLD } },
+      jobs: noJobs,
+    });
+
+    expect(report.unexecutedAttempts).toEqual([{ runId: '10', attempt: 1, headSha: HEAD }]);
+    expect(report.checkedFailureAttempts).toBe(0);
+  });
+
+  it.each([
+    ['a started job', () => ({ total_count: 1, jobs: [{}] })],
+    ['an incomplete listing', () => ({ total_count: 0 })],
+    ['a listing that disagrees with itself', () => ({ total_count: 0, jobs: [{}] })],
+    [
+      'an unreadable listing',
+      () => {
+        throw new Error('HTTP 502');
+      },
+    ],
+  ])('keeps a cancellation with %s as a failed attempt', (_label, jobs) => {
+    const report = withJobs({ source: sourceRun({ conclusion: 'cancelled' }), jobs });
+
+    expect(report.checkedFailureAttempts).toBe(1);
+    expect(report.unexecutedAttempts).toEqual([]);
+  });
+
+  it('never treats a failure with an empty job list as unexecuted', () => {
+    const report = withJobs({ source: sourceRun(), jobs: noJobs });
+
+    expect(report.checkedFailureAttempts).toBe(1);
+  });
+
+  const tipFindings = (source) => {
+    const fx = fixture({ source, sourceArtifacts: [boundaryArtifact()], observerArtifacts: [reportArtifact()] });
+    const report = reconcileCiEvidence({
+      repo: REPO,
+      now: NOW,
+      rolloutSha: ROLLOUT,
+      getJson: fx.getJson,
+      ancestorCheck: () => true,
+      currentTipSha: HEAD,
+    });
+    return report.issues.filter(({ kind }) => kind === 'current-tip-unqualified');
+  };
+
+  it.each([
+    ['is running', { status: 'in_progress', conclusion: null }],
+    ['is waiting', { status: 'pending', conclusion: null }],
+    ['passed', { conclusion: 'success' }],
+    ['failed', {}],
+  ])('finds the current tip covered when its run %s', (_label, change) => {
+    expect(tipFindings(sourceRun(change))).toEqual([]);
+  });
+
+  it.each([
+    ['its waiting run was replaced', [sourceRun({ conclusion: 'cancelled' })]],
+    ['its run timed out', [sourceRun({ conclusion: 'timed_out' })]],
+    ['only an older commit has a passing run', [sourceRun({ head_sha: 'b'.repeat(40), conclusion: 'success' })]],
+    ['no run is listed', []],
+  ])('reports the current tip unqualified when %s', (_label, source) => {
+    expect(tipFindings(source)).toHaveLength(1);
+  });
+
   it('defers checks while the source completion is inside the delivery grace period', () => {
     const { fx, report } = run({ source: sourceRun({ updated_at: '2026-12-11T02:30:00.000Z' }) });
 

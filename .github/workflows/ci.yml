@@ -6,15 +6,20 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # A draft is not tested: validate-dispatch stops it before the expensive jobs. ready_for_review starts the full run
+    # on an unchanged head, and converted_to_draft supersedes a run already in flight.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   repository_dispatch:
     types: [mirror-e2e-full]
 
-# A newer pull_request run supersedes the older one. Every main push has a group of its own, so it cancels
-# nothing and the publisher need not wait for the previous run (scripts/lib/ci-push-guard.mjs reads this line).
-# Mirror repository dispatches are never cancelled.
+# A newer pull_request run cancels the older one. Main pushes share one group and never cancel a running run: one run
+# goes and one waits behind it, so a push replaced while waiting gets no jobs and no verdict (scripts/ci-push-base.mjs
+# widens the range checks over it). The group keeps arrival order, not commit order: an older push that arrives late
+# replaces a newer waiting one. A rerun and a mirror dispatch keep a group each. Each kind of run is tagged by event,
+# so no dispatch payload can name the group of the main pushes.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && github.sha || github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || 'automatic' }}
-  cancel-in-progress: ${{ github.event_name != 'repository_dispatch' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && (github.run_attempt == 1 && 'push-latest-pending' || format('push-rerun-{0}', github.run_id)) || github.event_name == 'repository_dispatch' && (github.event.client_payload.request_id && format('dispatch-id-{0}', github.event.client_payload.request_id) || format('dispatch-run-{0}', github.run_id)) || 'automatic' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Read-only by default. No job in this workflow needs to write to the repository,
 # and an un-scoped GITHUB_TOKEN inherits whatever the org default happens to be.
@@ -36,8 +41,18 @@ jobs:
           EXPECTED_WORKFLOW_SHA: ${{ github.event.client_payload.expected_workflow_sha }}
           WORKFLOW_SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
         shell: bash
         run: |
+          # Every expensive job needs this one, so stopping here keeps a draft off the hosted runners. It fails rather
+          # than skips: the `ci` check must never be green for a run that tested nothing.
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            case "$PR_DRAFT" in
+              false) ;;
+              true) echo "::error title=DRAFT_NOT_QUALIFIED::A draft is not tested. Mark it ready for review to run CI."; exit 1 ;;
+              *) echo "Refusing a pull request whose draft state cannot be read" >&2; exit 1 ;;
+            esac
+          fi
           if [[ "$GITHUB_EVENT_NAME" == "repository_dispatch" ]]; then
             [[ "$GITHUB_REPOSITORY" == "Bohdanus/ph" ]] || { echo "Refusing mirror validation outside Bohdanus/ph" >&2; exit 1; }
             [[ "$REF" == "refs/heads/main" ]] || { echo "Refusing mirror validation outside trusted main" >&2; exit 1; }
@@ -55,13 +70,20 @@ jobs:
   # ci-push-boundary-rollout:v1
   capture-push-boundary:
     name: Capture main push boundary
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    # After `CI checks` only for what it resolved about earlier runs. Without that the receipt says so, and failure
+    # attribution reports the range as unknown rather than too narrow.
+    needs: ci-checks
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     continue-on-error: true
     permissions: {}
     steps:
       - name: Write push event receipt
+        env:
+          RANGE_BASE: ${{ needs.ci-checks.outputs.range_base }}
+          RANGE_REASON: ${{ needs.ci-checks.outputs.range_reason }}
+          ATTRIBUTION_BASE: ${{ needs.ci-checks.outputs.attribution }}
         shell: bash
         run: |
           set -euo pipefail
@@ -87,6 +109,14 @@ jobs:
             throw new Error('GitHub push event did not contain a valid main-push boundary.');
           }
 
+          // Null means no earlier run that passed in full is known; the analyzer then attributes no range.
+          let attributionBase = null;
+          try {
+            attributionBase = JSON.parse(process.env.ATTRIBUTION_BASE || 'null');
+          } catch {
+            console.log('::warning::The attribution base could not be read');
+          }
+
           const directory = join(process.env.RUNNER_TEMP, 'ci-push-boundary');
           mkdirSync(directory, { recursive: true });
           const receipt = {
@@ -99,6 +129,9 @@ jobs:
             runAttempt: attempt,
             before: event.before.toLowerCase(),
             after: event.after.toLowerCase(),
+            attributionBase,
+            rangeBase: process.env.RANGE_BASE || null,
+            rangeReason: process.env.RANGE_REASON || null,
           };
           writeFileSync(join(directory, 'ci-push-boundary.json'), `${JSON.stringify(receipt)}\n`, {
             encoding: 'utf8',
@@ -117,6 +150,14 @@ jobs:
   ci-checks:
     name: CI checks
     needs: validate-dispatch
+    # `actions: read` is for the earlier runs behind the push base.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      range_base: ${{ steps.push-base.outputs.base }}
+      range_reason: ${{ steps.push-base.outputs.reason }}
+      attribution: ${{ steps.push-base.outputs.attribution }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -140,6 +181,15 @@ jobs:
           node-version-file: '.nvmrc'
           cache: 'npm'
 
+      - name: Resolve the push base
+        id: push-base
+        if: ${{ github.event_name == 'push' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: node scripts/ci-push-base.mjs --before "$PUSH_BEFORE"
+
       - name: Install dependencies
         run: npm ci
 
@@ -152,7 +202,7 @@ jobs:
         # Failing is deliberate: an empty or unrelated range shows no citation because it shows no batch.
         env:
           CITATION_PR_BASE: ${{ github.event.pull_request.base.sha }}
-          CITATION_PUSH_BEFORE: ${{ github.event.before }}
+          CITATION_PUSH_BEFORE: ${{ steps.push-base.outputs.base }}
           CITATION_SOURCE_SHA: ${{ needs.validate-dispatch.outputs.source_sha }}
         shell: bash
         run: |
@@ -195,7 +245,7 @@ jobs:
         # since that pin was recorded, and is inactive otherwise. See docs/TESTING.md.
         if: ${{ github.event_name == 'push' }}
         env:
-          PUSH_BASE: ${{ github.event.before }}
+          PUSH_BASE: ${{ steps.push-base.outputs.base }}
         shell: bash
         run: node scripts/check-export-baseline-provenance.mjs --event "$GITHUB_EVENT_NAME" --base "$PUSH_BASE" --head HEAD
 

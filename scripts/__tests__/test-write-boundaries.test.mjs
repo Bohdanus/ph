@@ -160,6 +160,11 @@ const REVIEWED = {
       'Pure adapter tests over injected transport callbacks and deterministic in-memory messages; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'ci-draft-defer.test.mjs': {
+    scope:
+      'Runs the validate-dispatch step of ci.yml under bash. Its only file is the step output file, inside a unique OS temporary directory removed after each test; the step runs no git or network command for the events given.',
+    patterns: `subprocess:spawnSync=2 filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1`,
+  },
   'ci-local-composite-failure.test.mjs': {
     scope:
       'Disposable repository trees under unique OS temporary directories, removed after each test; every file, directory and symbolic link is created inside such a tree (the links point at a second disposable tree, to prove an escape is refused); the inspector only reads them and never executes anything. The real workflow test only reads this repository ci.yml.',
@@ -767,6 +772,11 @@ const REVIEWED = {
       'Pure string transformations over fixed credential examples; no filesystem, network or subprocess operations.',
     patterns: '',
   },
+  'ci-push-base.test.mjs': {
+    scope:
+      'Base selection takes injected run and job lists. The floor cases run git in a throwaway repository with GIT_* removed, the receipt cases run the ci.yml receipt script under node, and the analysis step runs under bash with gh replaced by a shell function; every file is under a unique OS temporary directory removed after each test, and nothing reaches the network.',
+    patterns: `filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 subprocess:execFileSync=2 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=2 subprocess:spawnSync=2`,
+  },
   'ci-push-guard.test.mjs': {
     scope:
       'Workflow-run reads go to an injected fake GitHub transport; nothing touches the network or the filesystem. One test spawns the guard CLI with a missing argument to prove the usage error; it exits before any network call and writes nothing.',
@@ -1035,7 +1045,7 @@ const REVIEWED = {
   'publication-batch.test.mjs': {
     scope:
       'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts and approved workflow fixture bytes are copied from this repository (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
-    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=17 subprocess:execFileSync=1 subprocess:spawnSync=6`,
+    patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=4 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=18 subprocess:execFileSync=1 subprocess:spawnSync=6`,
   },
   'pinned-git-transport.test.mjs': {
     scope:

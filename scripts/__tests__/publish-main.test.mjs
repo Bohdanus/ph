@@ -3,6 +3,9 @@ import { describeError, describeOutcome, describeTransport, parseArgs, publishMa
 import { DELIVERY_WAIT, exitCodeFor, OUTCOME } from '../lib/publication-guard.mjs';
 import {
   CI_PRECONDITION_VERSION,
+  COALESCING_CI_PRECONDITION_VERSION,
+  COALESCING_CI_WORKFLOW_BLOB,
+  COALESCING_WORKFLOWS_TREE,
   NON_CANCELLING_CI_WORKFLOW_BLOB,
   NON_CANCELLING_WORKFLOWS_TREE,
 } from '../lib/publication-batch.mjs';
@@ -534,7 +537,39 @@ describe('publishMain temp-space preflight: it protects a gate run, never a no-o
       });
     });
 
+    const coalescingTree = '040000 tree ' + COALESCING_WORKFLOWS_TREE + '\t.github/workflows\n';
+    const coalescingEntry = '100644 blob ' + COALESCING_CI_WORKFLOW_BLOB + '\t.github/workflows/ci.yml\n';
+
+    it('records the coalescing workflow under its own version and kind', async () => {
+      const { harness, waits, result } = await asks([
+        { status: 0, stdout: coalescingTree },
+        { status: 0, stdout: coalescingEntry },
+      ]);
+      expect(waits).toEqual([]);
+      expect(result.outcome).toBe(OUTCOME.PUBLISHED);
+      expect(harness.proof.load().ciPrecondition).toEqual({
+        version: COALESCING_CI_PRECONDITION_VERSION,
+        kind: 'pending-coalescing-ci',
+        workflowBlob: COALESCING_CI_WORKFLOW_BLOB,
+        workflowTree: COALESCING_WORKFLOWS_TREE,
+      });
+    });
+
     it.each([
+      [
+        'the coalescing tree with the legacy CI blob',
+        [
+          { status: 0, stdout: coalescingTree },
+          { status: 0, stdout: exactEntry },
+        ],
+      ],
+      [
+        'the legacy tree with the coalescing CI blob',
+        [
+          { status: 0, stdout: exactTree },
+          { status: 0, stdout: coalescingEntry },
+        ],
+      ],
       [
         'a changed workflows directory',
         [

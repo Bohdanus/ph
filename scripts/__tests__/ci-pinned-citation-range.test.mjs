@@ -230,7 +230,7 @@ const hasBash =
 function runStep(repo, event, { prBase = '', before = '', source } = {}) {
   const expressions = {
     '${{ github.event.pull_request.base.sha }}': prBase,
-    '${{ github.event.before }}': before,
+    '${{ steps.push-base.outputs.base }}': before,
     '${{ needs.validate-dispatch.outputs.source_sha }}': source ?? repo.git('rev-parse', 'HEAD'),
   };
   const env = { ...repo.env, GITHUB_EVENT_NAME: event };

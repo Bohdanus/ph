@@ -1347,8 +1347,9 @@ describe('CI Failure Analysis workflow artifact contract', () => {
     const workflow = readFileSync(workflowPath, 'utf8');
     for (const expression of [
       'capture-push-boundary:',
-      "if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
+      "if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}",
       'continue-on-error: true',
+      'ATTRIBUTION_BASE: ${{ needs.ci-checks.outputs.attribution }}',
       'permissions: {}',
       'GITHUB_EVENT_PATH',
       'event.before',

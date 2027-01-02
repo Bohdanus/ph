@@ -3,21 +3,41 @@
 PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main` through the existing protected process. Other sessions may prepare/review and hand off; no other session merges or pushes either main. Every publication still follows the guard below.
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
-A new push must not destroy the CI evidence of the previous publication. The publisher skips its pre-push hosted-CI
+A new push must not cancel the running CI of a previous publication. The publisher skips its pre-push hosted-CI
 registration wait only when the candidate contains one of the exact reviewed pairs of workflow directory tree and
 `ci.yml` Git blob, at regular-file path `.github/workflows/ci.yml`:
 
-| Workflow tree                              | `ci.yml` blob                              | Reviewed for                                  |
-| ------------------------------------------ | ------------------------------------------ | --------------------------------------------- |
-| `df60e6a817c76a36ced854d0caf740264ff25645` | `ffd2185bd4098f0ae47864558fffd3015196a761` | per-commit `main` runs                        |
-| `1a67f8a768b1c7228e1fbb38dededa27edace8ae` | `9053fbc6be49278021407c6590b6b8d24ba43128` | the same, with draft pull requests kept cheap |
+| Receipt                           | Workflow directory tree                    | `ci.yml` blob                              | Reviewed for                                                        |
+| --------------------------------- | ------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------- |
+| version 1 `non-cancelling-ci`     | `df60e6a817c76a36ced854d0caf740264ff25645` | `ffd2185bd4098f0ae47864558fffd3015196a761` | per-commit `main` runs                                              |
+| version 1 `non-cancelling-ci`     | `1a67f8a768b1c7228e1fbb38dededa27edace8ae` | `9053fbc6be49278021407c6590b6b8d24ba43128` | the same, with draft pull requests kept cheap                       |
+| version 2 `pending-coalescing-ci` | `c9df9f919d560b4815f76776923c3340ffbc743e` | `e1df72fe134671c1a135dfa42d7f9e78d123fb6e` | draft pull requests kept cheap, and waiting `main` runs replaceable |
 
-A tree is accepted only with its own blob. This pins every
-workflow file because GitHub concurrency groups can be shared across workflows. It writes a versioned local precondition
-receipt bound to both object IDs; the pre-push hook checks those candidate tree entries and receipt again for each leg. This is a local publication precondition, not a CI registration or success
-claim. Every other, missing, unreadable or changed workflow keeps the full hosted-CI registration and idle wait. The
-pinned workflow gives every `main` push its own concurrency group, so successive runs may overlap and share hosted
-runner limits with pull requests.
+A tree is accepted only with its own blob. The whole directory is pinned because GitHub concurrency groups can be shared
+across workflows. The publisher writes the versioned local precondition receipt bound to both object IDs; the pre-push
+hook checks those candidate tree entries and the receipt again for each leg, so a receipt never stands for the other
+policy. This is a local publication precondition, not a CI registration or success claim. Every other, missing,
+unreadable or changed workflow keeps the full hosted-CI registration and idle wait, as does an older publisher that does
+not know the newer pin.
+
+### Coalesced `main` runs
+
+Under the version 2 workflow a running `main` run is never cancelled, and one newer arrival waits behind it. A push
+that arrives while one is waiting replaces it. The replaced run started no job: its commit has no CI result, and it is
+never green. Reruns and mirror dispatches each keep a group of their own.
+
+- **Arrival order, not commit order.** GitHub queues by arrival at the concurrency group, so a delayed older push can
+  replace the waiting run of the current tip. Nothing repairs this by itself. The manual reconciliation workflow
+  reports `current-tip-unqualified` when the dispatched `main` commit has no push run with a result or still waiting;
+  rerunning that commit's push run replaces nothing. A later run that contains a replaced commit is evidence about
+  that later tree, not about the replaced commit.
+- **Range checks** (`scripts/ci-push-base.mjs`) read back to the last `main` push run whose citation and
+  export-baseline steps both passed, and without one to the commit before coalescing began. They never fall back to
+  the push's own `before`.
+- **Failure attribution** reads from the last `main` push run that passed in full. Without one the boundary receipt
+  carries `attributionBase: null` and no range is attributed; `before` stays what the push event said.
+- **Never-started runs.** A cancelled attempt with a complete, empty job list is listed as unexecuted and is not
+  analyzed. Why it was cancelled is not established.
 
 ## Outcomes
 
