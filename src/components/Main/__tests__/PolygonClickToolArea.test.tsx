@@ -155,7 +155,10 @@ function renderArea(overlayCtxRef: { current: CanvasRenderingContext2D | null })
   const { container, unmount } = render(
     <PolygonClickToolArea overlayCtxRef={overlayCtxRef} className="test-polygon-click-area" />
   );
-  return { ctx: container.firstElementChild as HTMLDivElement, unmount };
+  const ctx = container.firstElementChild as HTMLDivElement;
+  ctx.setPointerCapture = vi.fn();
+  ctx.releasePointerCapture = vi.fn();
+  return { ctx, unmount };
 }
 
 /**
@@ -1130,6 +1133,43 @@ describe('PolygonClickToolArea', () => {
    * NOT mocked here even though `useKeyboardEvents` is.
    */
   describe('document gesture gate', () => {
+    it.each([
+      { tool: 'freehand-lasso', x: 250, y: 250 },
+      { tool: 'polygonal-lasso', x: 80, y: 40 },
+      { tool: 'polygonal-lasso', x: 10, y: 10 },
+    ])('refuses a failed initial capture for $tool at $x,$y', ({ tool, x, y }) => {
+      toolState.toolArgs = { toolName: tool };
+      if (tool !== 'freehand-lasso') storeState.selections = [committedTriangle()];
+      const { ctx: area, unmount } = renderArea({ current: createMockContext() });
+      area.setPointerCapture = vi.fn(() => {
+        throw new DOMException('capture failed', 'NotFoundError');
+      });
+      const release = vi.fn();
+      area.releasePointerCapture = release;
+      dispatchMock.mockClear();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 7, clientX: x, clientY: y });
+      expect(area.setPointerCapture).toHaveBeenCalledWith(7);
+      expect(readDocumentGesture()).toBeNull();
+      expect(mockDraft.current.status).toBe('idle');
+      expect(readSelectionDragPreview()).toBeNull();
+      fireEvent.pointerMove(area, { pointerId: 7, clientX: x + 20, clientY: y + 20 });
+      fireEvent.pointerLeave(area, { pointerId: 7, clientX: x + 20, clientY: y + 20 });
+      fireEvent.pointerUp(area, { pointerId: 7, clientX: x + 20, clientY: y + 20 });
+      expect(selectionEdits()).toHaveLength(0);
+      expect(dispatchMock).not.toHaveBeenCalled();
+      expect(release).not.toHaveBeenCalled();
+
+      area.setPointerCapture = vi.fn();
+      fireEvent.pointerDown(area, { button: 0, pointerId: 8, clientX: x, clientY: y });
+      expect(readDocumentGesture()).toEqual({
+        kind: tool === 'freehand-lasso' ? 'freehand-lasso' : 'polygon-selection',
+        pointerId: 8,
+      });
+      fireEvent.pointerCancel(area, { pointerId: 8 });
+      expect(readDocumentGesture()).toBeNull();
+      unmount();
+    });
     it('claims the document for the length of a body drag and releases it on the release', () => {
       storeState.selections = [committedTriangle()];
       const toolArea = renderArea({ current: createMockContext() }).ctx;
@@ -1404,6 +1444,8 @@ describe('PolygonClickToolArea', () => {
         <PolygonClickToolArea overlayCtxRef={overlayCtxRef} className="test-polygon-click-area" />
       );
       const toolArea = container.firstElementChild as HTMLDivElement;
+      toolArea.setPointerCapture = vi.fn();
+      toolArea.releasePointerCapture = vi.fn();
 
       fireEvent.pointerDown(toolArea, { button: 0, pointerId: 6, clientX: 80, clientY: 40 });
       fireEvent.pointerMove(toolArea, { pointerId: 6, clientX: 90, clientY: 55 });
