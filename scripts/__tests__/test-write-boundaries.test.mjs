@@ -633,6 +633,11 @@ const REVIEWED = {
       'Creates and removes unique temp directories under os.tmpdir() holding small Markdown fixtures and symlinks used to prove path containment; no repository writes, network or database access.',
     patterns: `filesystem-write:mkdtempSync=3 filesystem-write:mkdirSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=3 filesystem-write:symlinkSync=2`,
   },
+  'king-pr-custody.test.mjs': {
+    scope:
+      'Runs the planned SQL and a checked-in King function snapshot in an in-memory PostgreSQL WASM database, and drives git in a bare remote and clones under a unique os.tmpdir() directory that each test removes, with an environment built from scratch; no repository writes, network or live King access.',
+    patterns: `subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1 filesystem-write:rmSync=1`,
+  },
   'king-pr-handoff.test.mjs': {
     scope:
       'Pure in-memory PR handoff planner, mock King rows and CLI reader/writers; no filesystem writes, subprocesses, network or database access.',

@@ -130,6 +130,7 @@ const BUDGETED = [
   'king-landed.test.mjs',
   'king-reconcile-trailers.test.mjs',
   'king-pickup-report.test.mjs',
+  'king-pr-custody.test.mjs',
   'install-no-hooks.test.mjs',
   'landing-cas.test.mjs',
   'landing-converge-identity.test.mjs',

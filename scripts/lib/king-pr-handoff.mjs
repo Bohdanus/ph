@@ -19,9 +19,9 @@ export const MAX_SNAPSHOT_AGE_MS = 30 * 60_000;
 export const PULL_REQUEST_FIELDS =
   'number,state,isDraft,headRefOid,baseRefOid,baseRefName,updatedAt,author,headRepository,headRepositoryOwner';
 
-const CODE = /^PEWORK-(?:[1-9][0-9]{0,15}|R7)$/;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const SCOPE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const CODE = /^PEWORK-(?:[1-9][0-9]{0,15}|R7)$/;
+export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export const SCOPE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const KEY = /^bohdanus\/ph#([1-9][0-9]{0,5}):PEWORK-(?:[1-9][0-9]{0,15}|R7)(?:\/[a-z0-9][a-z0-9-]{0,31})?$/;
 const ACTIVE_STATES = new Set(['Claimed', 'In progress', 'Ready for publication']);
 const MODES = { 'actionable-unowned-lead': 'deliver', 'actionable-draft-review-lead': 'review' };
@@ -152,7 +152,12 @@ function ticket({ number, row, lead, key, mode, distinct, priority }) {
   const title = `[PR${number}-INTAKE] ${verb} ${scope}`;
   const body = [
     `${priority} | ${verb} one bounded scope of PR${number} ${row.url} at ${row.headSha}, parent ${lead.parentCode}.`,
-    ...(mode === 'review' ? ['Draft: review only. Do not land or publish it, and do not mark it ready.'] : []),
+    ...(mode === 'review'
+      ? [
+          'Draft: review only. Do not land or publish it. An incomplete or held draft stays a draft; a reviewed, complete',
+          'head is marked ready only by the custodian that `--custody` records.',
+        ]
+      : []),
     '',
     'Scope: ' + scope,
     ...(lead.changedPaths
@@ -444,7 +449,7 @@ export function handoffCardsSql(parentCodes = []) {
   ].join('\n');
 }
 
-function literal(value) {
+export function literal(value) {
   if (typeof value !== 'string' || value.includes('\0')) invalid('text');
   return "'" + value.replaceAll("'", "''") + "'";
 }

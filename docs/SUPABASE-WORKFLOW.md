@@ -339,6 +339,28 @@ Notes are appended to a card's body. The one exception is a delivery note, writt
 
 A card that passes still needs an overlap check (`git log` on its files, other agents' open branches) before the claim. `docs/handoffs/prescreen-triage-20261217.md` records the verdicts for the prescreen cards so they need no second triage. A shared view with the same predicate needs an owner-rehearsed schema change and is not part of this note.
 
+## Passing a PR's writer to a reviewer and back
+
+One custody card per PR and scope records who gave which exact head back; its state, owner and attempt say who may write. `--custody` plans one step and prints SQL; it runs nothing.
+
+1. `node scripts/king-pr-intake.mjs --custody-cards-sql PR PEWORK-PARENT` prints a read-only query; its rows are `cards`.
+2. Read `observed` immediately before planning: `headRepository`, `branch`, `headSha`, `baseSha` and `isDraft` from `gh pr view`, `remoteHead` from `git ls-remote`, `treeSha` from `git rev-parse <head>^{tree}`, and `fastForward` from `git merge-base --is-ancestor <recorded head> <head>`.
+3. `node scripts/king-pr-intake.mjs --custody AGENT_UUID INPUT.json` answers `planned`, `done`, `clear` or `refused` (exit 3). Send `sql` as one request, so it is one transaction, and compare the returned row with `expect`. After a lost reply send the same SQL again.
+
+| `op`      | Who and when                                                                                                        | Extra input                                                                                       |
+| --------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `handoff` | The author, after a successful push. Holding the parent, or with it in `Review` for the first release.              | `parentAttempt`, `pushedSha`, `readiness`, `about`, `paths`, `acceptance`, `proof`, `limitations` |
+| `review`  | A reviewer who authored none of the delta. Read-only, no claim.                                                     | `verdict` (`pass` or `changes`), `receipt`                                                        |
+| `claim`   | The reviewer who will fix a recorded `changes` verdict.                                                             | `reservedPaths`; `recovery` after an expired lease                                                |
+| `push`    | The holder, immediately before a normal non-force push.                                                             | `attempt`                                                                                         |
+| `release` | The holder, after the push, or without one to give the work back.                                                   | `attempt`, `pushedSha` after a push, `readiness`, `disposition`, `proof`, `limitations`           |
+| `ready`   | The worker who will mark a reviewed, complete draft ready. Run `toggle` only if the returned line is `expect.line`. | `hold` to keep it a draft                                                                         |
+| `facts`   | Anyone, for the review queue's `handoff` and `review` evidence.                                                     | none                                                                                              |
+
+Every step but `facts` also takes `number`, `parentCode`, optional `scopeId`, `observed` and `cards`. `coAuthors` names other authors of a delta.
+
+`review`, `claim`, `release` and `handoff` are refused when what they read no longer matches. A base that moved needs a new `review` on the new base, then the claim. A branch that moved under no claim is not repaired here: the author takes the parent back (`Review` to `In progress`) and hands off what the branch holds. King and Git are not one transaction, so a claim does not stop anyone with push access. The custody card is kept out of `pickup()`, but a `claim_work_item` by name still succeeds on it, and no step checks that a prerequisite is published.
+
 ## Implementation and publication
 
 - Work in a task worktree. Bring current canonical `origin/main` into the candidate, review the combined tree, and use the repository's pinned `main:landing` procedure.
