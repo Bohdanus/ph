@@ -275,7 +275,7 @@ export const calculateNewRect = (
   // A turned box's edges are measured in its own unturned frame, where the document's edges say nothing about what is on
   // screen, and cutting the box there would move the whole of it (PEWORK-2212). So a turned paragraph is not clamped.
   const angle = newArgs.angle ?? 0;
-  const isTurnedParagraph = isParagraph && angle !== 0;
+  const isTurnedParagraph = isParagraph && angle % 360 !== 0;
   const holdsFirstLine = isTurnedParagraph && !keepOrigin;
 
   // The empty draft is a box with NO ink in it, so nothing can be lost by clamping all four of its
@@ -302,12 +302,13 @@ export const calculateNewRect = (
     // `new OffscreenCanvas`. `resolveTextStyle` is the one seam that folds both, and every other
     // measurement in this file already goes through it.
     const { fontSize: size, lineHeight } = resolveTextStyle(newArgs);
-    const draft = atLeastMinParagraphWidth(
-      isTurnedParagraph ? sortRect(rect) : trimRect2({ ...rect, x1: rect.x1 - inset, x2: rect.x2 + inset }, imageSize),
-      isParagraph
-    );
+    const dragged = isTurnedParagraph
+      ? sortRect(rect)
+      : trimRect2({ ...rect, x1: rect.x1 - inset, x2: rect.x2 + inset }, imageSize);
+    const draft = atLeastMinParagraphWidth(dragged, isParagraph);
     const oneLine = { ...draft, y2: draft.y1 + size * lineHeight + 2 * TEXT_PADDING };
-    return holdsFirstLine ? keepTurnedBoxStill(draft, oneLine, angle) : oneLine;
+    // Measured from the dragged box, so widening to the minimum is held still along with the new height.
+    return holdsFirstLine ? keepTurnedBoxStill(dragged, oneLine, angle) : oneLine;
   }
 
   // A paragraph box's width is the width the user dragged, so it is clamped BEFORE anything is
@@ -416,7 +417,8 @@ export const calculateNewRect = (
   // document edge belongs to the layer even though the canvas cannot show it.
   if (!isParagraph) return newRect;
   const widened = atLeastMinParagraphWidth(newRect, true);
-  return isTurnedParagraph ? widened : trimRect2(widened, imageSize);
+  if (!isTurnedParagraph) return trimRect2(widened, imageSize);
+  return holdsFirstLine ? keepTurnedBoxStill(newRect, widened, angle) : widened;
 };
 
 /** The wrap width a box of this kind offers its text: the box's own for paragraph, unbounded for point. */
