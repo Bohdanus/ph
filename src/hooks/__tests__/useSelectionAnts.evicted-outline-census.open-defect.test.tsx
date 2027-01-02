@@ -7,8 +7,8 @@
  * and what the census reports, not native memory use. The byte limit evicts the same way: two outlines
  * of a 4000 x 3000 mask are 48 MB each against a 65 MiB cache.
  *
- * `it.fails` states the behaviour wanted. It starts failing, as expected, once the census counts an
- * outline for as long as a reader holds it.
+ * `it.fails` states the behaviour wanted. Once the census counts an outline for as long as a reader
+ * holds it, that expected failure becomes an unexpected pass, and the case turns into a plain `it`.
  */
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
