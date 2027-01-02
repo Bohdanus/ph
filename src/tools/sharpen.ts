@@ -1,4 +1,4 @@
-import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireScratch } from '../contexts/retire-scratch.ts';
 import { gaussianWeights } from '../filters/gaussian.ts';
 import { UNSHARP_MIN_AMOUNT, unsharpMask } from '../filters/unsharp-mask.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
@@ -480,7 +480,8 @@ export const sharpen =
 
       return [canvas];
     } catch (error) {
-      releaseCanvas(canvas);
+      // A reset that does not take stays owed to the page; the failure keeps its own error.
+      retireScratch(canvas);
       throw error;
     }
   };

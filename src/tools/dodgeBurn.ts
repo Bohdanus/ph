@@ -3,7 +3,7 @@ import { buildRegionalStrokeCoverage, forEachStrokeRow } from '../util/stroke-co
 import { computeLuma } from '../util/magneticLasso.ts';
 import { clampChannel, forEachPixelInSize, readRgba, writeRgba } from '../util/pixels.ts';
 import { MAX_EXPOSURE_EV, applyToneToRgba8 } from '../util/scene-linear-tonal.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireScratch } from '../contexts/retire-scratch.ts';
 import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import type { Rgba } from '../util/pixels.ts';
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
@@ -386,7 +386,8 @@ const applyDodgeBurn = (
 
     return [canvas];
   } catch (error) {
-    releaseCanvas(canvas);
+    // A reset that does not take stays owed to the page; the failure keeps its own error.
+    retireScratch(canvas);
     throw error;
   }
 };
