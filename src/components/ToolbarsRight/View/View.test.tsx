@@ -417,11 +417,53 @@ describe('view toolbar', () => {
     fireEvent.change(input, { target: { value: '-181' } });
     expect(store.setViewState).toHaveBeenLastCalledWith({ rotation: 179 });
 
+    // The field sanitizes both to an empty entry, which is not an angle and writes nothing (PEWORK-2296).
+    store.setViewState.mockClear();
     fireEvent.change(input, { target: { value: 'NaN' } });
-    expect(store.setViewState).toHaveBeenLastCalledWith({ rotation: 0 });
-
     fireEvent.change(input, { target: { value: 'Infinity' } });
-    expect(store.setViewState).toHaveBeenLastCalledWith({ rotation: 0 });
+    expect(store.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('does not blank the field again when the angle or the document returns', () => {
+    const at = (rotation: number) => ({ zoom: 1, fitScaleCompensation: 1, rotation, panX: 0, panY: 0 });
+    const document = store as { documentRevision?: number };
+    store.viewState = at(20);
+    const { rerender } = render(<RotateView />);
+    const input = screen.getByTestId('rotate-view-angle');
+
+    fireEvent.change(input, { target: { value: '' } });
+    store.viewState = at(30);
+    rerender(<RotateView />);
+    store.viewState = at(20);
+    rerender(<RotateView />);
+    expect(input).toHaveValue(20);
+
+    fireEvent.change(input, { target: { value: '' } });
+    document.documentRevision = 1;
+    rerender(<RotateView />);
+    expect(input).toHaveValue(20);
+    delete document.documentRevision;
+  });
+
+  it('keeps an emptied angle field empty without rotating, and shows the accepted angle after blur', () => {
+    store.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 35, panX: 0, panY: 0 };
+    store.setViewState.mockClear();
+    const { rerender } = render(<RotateView />);
+    const input = screen.getByTestId('rotate-view-angle');
+
+    fireEvent.change(input, { target: { value: '' } });
+    expect(store.setViewState).not.toHaveBeenCalled();
+    expect(input).toHaveValue(null);
+
+    // An angle that arrives from elsewhere replaces the unfinished entry.
+    store.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 90, panX: 0, panY: 0 };
+    rerender(<RotateView />);
+    expect(input).toHaveValue(90);
+
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue(90);
+    expect(store.setViewState).not.toHaveBeenCalled();
   });
 
   it('resets RotateView rotation to zero', () => {
