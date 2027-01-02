@@ -241,7 +241,7 @@ export const softThreshold = (x: number, t: number): number => {
 const medianOf = (values: Float64Array): number => {
   const n = values.length;
   if (n === 0) return 0;
-  const sorted = Float64Array.from(values).sort();
+  const sorted = values.sort();
   const m = n >> 1;
   return n % 2 ? sorted[m] : 0.5 * (sorted[m - 1] + sorted[m]);
 };
@@ -249,6 +249,10 @@ const medianOf = (values: Float64Array): number => {
 /** Robust standard deviation: median(|x - median(x)|) / 0.6745. Exact for Gaussian data. */
 export const madSigma = (values: ArrayLike<number>): number => {
   const v = Float64Array.from(values as ArrayLike<number>);
+  return madSigmaOwned(v);
+};
+
+const madSigmaOwned = (v: Float64Array): number => {
   const med = medianOf(v);
   for (let i = 0; i < v.length; i++) v[i] = Math.abs(v[i] - med);
   return medianOf(v) * MAD_TO_SIGMA;
@@ -288,11 +292,24 @@ export interface SwtDenoiseResult {
   thresholds: number[][];
 }
 
-const channelSlice = (band: Float32Array, channels: number, channel: number): Float32Array => {
-  if (channels === 1) return band;
-  const out = new Float32Array(band.length / channels);
-  for (let i = 0; i < out.length; i++) out[i] = band[i * channels + channel];
-  return out;
+const madSigmaChannel = (band: Float32Array, channels: number, channel: number): number => {
+  const values = new Float64Array(band.length / channels);
+  for (let i = 0; i < values.length; i++) values[i] = band[i * channels + channel];
+  return madSigmaOwned(values);
+};
+
+const bayesShrinkChannel = (band: Float32Array, channels: number, channel: number, noiseStd: number): number => {
+  let sq = 0;
+  let max = 0;
+  const count = band.length / channels;
+  for (let i = channel; i < band.length; i += channels) {
+    sq += band[i] * band[i];
+    max = Math.max(max, Math.abs(band[i]));
+  }
+  const varY = count ? sq / count : 0;
+  const varX = varY - noiseStd * noiseStd;
+  if (!(varX > 0)) return max;
+  return (noiseStd * noiseStd) / Math.sqrt(varX);
 };
 
 export const swtDenoise = (img: FloatImage, options: SwtDenoiseOptions = {}): SwtDenoiseResult => {
@@ -328,17 +345,16 @@ export const swtDenoise = (img: FloatImage, options: SwtDenoiseOptions = {}): Sw
   const pixels = img.width * img.height;
   const sigmas: number[] = [];
   for (let c = 0; c < channels; c++) {
-    sigmas.push(given ? given[c] : madSigma(channelSlice(dec.details[0], channels, c)) / gain.detail[0]);
+    sigmas.push(given ? given[c] : madSigmaChannel(dec.details[0], channels, c) / gain.detail[0]);
   }
   const thresholds: number[][] = [];
   for (let j = 0; j < levels; j++) {
     const row: number[] = [];
     for (let c = 0; c < channels; c++) {
       const bandStd = sigmas[c] * gain.detail[j];
-      const band = channelSlice(dec.details[j], channels, c);
       const base =
         method === 'bayes'
-          ? bayesShrinkThreshold(band, bandStd)
+          ? bayesShrinkChannel(dec.details[j], channels, c, bandStd)
           : bandStd * Math.sqrt(2 * Math.log(Math.max(2, pixels)));
       const t = base * strength;
       row.push(t);
