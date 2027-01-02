@@ -39,6 +39,8 @@ const ROTATABLE_SHAPE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'line',
 ]);
 const ROTATION_FRAME_EPSILON = 1e-8;
+// Far above the rounding of a translated edge pair, far below the smallest resize a pointer can express.
+const EXTENT_ROUNDING_NOISE = 1e-6;
 
 function isRotatableShapeLayer(layer: Layer | null | undefined): layer is Layer {
   if (layer?.source?.kind !== 'tool' || !ROTATABLE_SHAPE_TOOL_NAMES.has(layer.source.args.toolName)) return false;
@@ -390,7 +392,12 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     const oldPos = interactionStartBoundsRef.current ?? (layers[layerId] && getLayerRect(layers[layerId]));
     if (!oldPos) return false;
 
-    return oldPos.width !== newPos.width || oldPos.height !== newPos.height;
+    // A drag of the body adds one delta to both edges, so the extent comes back off by rounding noise on a fractional
+    // frame. That is not a resize: recorded as one, it would rescale the layer and everything derived from its size.
+    return (
+      Math.abs(oldPos.width - newPos.width) > EXTENT_ROUNDING_NOISE ||
+      Math.abs(oldPos.height - newPos.height) > EXTENT_ROUNDING_NOISE
+    );
   }
 
   // todo in future when optimizing this do cache all the layers below the active one and above, to only  reposition the current
