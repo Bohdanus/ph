@@ -562,6 +562,21 @@ describe('GradientToolArea against the real store (PEWORK-2394)', () => {
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
+  it("a refused draft keeps the accepted one as this drag's own, so returning to the start retires it", () => {
+    mountGradient();
+    press(60, 60);
+    drag(90, 60);
+    refuse = true;
+    drag(100, 60);
+
+    drag(60, 60);
+
+    expect(preview()).toBeUndefined();
+    release(60, 60);
+    expect(live().store.history).toEqual([]);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
   it('a commit the document refuses leaves no draft, and the next drag commits once', async () => {
     mountGradient();
     press(60, 60);

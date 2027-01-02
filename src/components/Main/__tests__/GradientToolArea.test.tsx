@@ -287,7 +287,11 @@ describe('GradientToolArea', () => {
       fireEvent.pointerMove(toolArea, across);
       toolState.toolArgs = { ...gradientArgs(), alpha: 0 };
       rerender(area());
-      if (seenAt === 'a further move') fireEvent.pointerMove(toolArea, release);
+      if (seenAt === 'a further move') {
+        fireEvent.pointerMove(toolArea, release);
+        // At the move itself: the stroke stays in flight and drops the draft without waiting for the release.
+        expect(cancelLayerPreviewMock).toHaveBeenCalledExactlyOnceWith('base');
+      }
       fireEvent.pointerUp(toolArea, release);
 
       expect(tempUpdateLayerMock).toHaveBeenCalledOnce();
