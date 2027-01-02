@@ -147,6 +147,7 @@ const BUDGETED = [
   'landing-attempt-fence.test.mjs',
   'mutation-fixture.test.mjs',
   'named-path-receipt.test.mjs',
+  'pr-ci-qualification.test.mjs',
   'nightly-hardening-drain.test.mjs',
   'orphan-branches.test.mjs',
   'ownership-orchestration.test.mjs',

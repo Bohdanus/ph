@@ -92,6 +92,11 @@ const REVIEWED = {
       'Pure in-memory board and planner tests with an injected clock and timers; the CLI tests pass a fake reader and writer, so nothing touches the filesystem or the environment.',
     patterns: ``,
   },
+  'pr-ci-qualification.test.mjs': {
+    scope:
+      'Creates one disposable Git repository in a unique OS temporary directory, with scrubbed Git configuration, fixture identity and disabled hooks. Commits, merges, and all fixture file writes are confined to that repository; GitHub transport and checkout provenance are in-memory observations. The fixture is removed after the suite.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=5 subprocess:execFileSync=1 filesystem-write:mkdirSync=1 filesystem-write:rmSync=1`,
+  },
   'named-path-receipt.test.mjs': {
     scope:
       'Creates and removes a disposable Git repository in a unique OS temporary directory. Git fixture commands and file writes target that directory only; the receipt reader is exercised without network access or writes to the project repository.',
