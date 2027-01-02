@@ -109,8 +109,8 @@ type Mode = 'ignores' | 'throws on' | 'takes and then throws on';
 /** Makes the emptying of `sides` of this one canvas fail, and says which of them were asked for. */
 function spoil(canvas: TrackedCanvas, mode: Mode, sides: readonly Side[]) {
   const reached = new Set<Side>();
-  for (const side of sides) {
-    const own = Object.getOwnPropertyDescriptor(canvas, side)!;
+  const originals = sides.map((side) => [side, Object.getOwnPropertyDescriptor(canvas, side)!] as const);
+  for (const [side, own] of originals) {
     Object.defineProperty(canvas, side, {
       configurable: true,
       get: own.get,
@@ -122,7 +122,18 @@ function spoil(canvas: TrackedCanvas, mode: Mode, sides: readonly Side[]) {
       },
     });
   }
-  return reached;
+  const heal = () => originals.forEach(([side, own]) => Object.defineProperty(canvas, side, own));
+  return { reached, heal };
+}
+
+/** The same cut is owed, nothing heavy is admitted beside it, and once it behaves one retry empties it. */
+function expectOwedUntilRetried(held: TrackedCanvas, heal: () => void) {
+  const page = pageView();
+  expect(page.retirementStarted(held)).toBe(true);
+  expect(page.holdHeavy('the next producer')).toBeNull();
+  heal();
+  expect(page.retryUnsettledMemory()).toBe(false);
+  expect([held.width, held.height]).toEqual([0, 0]);
 }
 
 /** One preview made, so one cut is held. */
@@ -154,7 +165,7 @@ describe('a held cut that empties', () => {
 
   it.each(SIDES)('control: one that takes its %s and then throws leaves nothing held', async (_, sides) => {
     const { preview, held } = await holdingACut();
-    const reached = spoil(held, 'takes and then throws on', sides);
+    const { reached } = spoil(held, 'takes and then throws on', sides);
 
     expect(preview(move(snapshot(), 2))).toBe(true);
 
@@ -169,7 +180,7 @@ describe.each(['ignores', 'throws on'] as const)('a held cut that %s an emptying
     it('control: keeps that side, and the document is untouched', async () => {
       const { preview, held, result } = await holdingACut();
       const before = result.current.store.getCurrentState();
-      const reached = spoil(held, mode, sides);
+      const { reached } = spoil(held, mode, sides);
 
       expect(preview(move(snapshot(), 2))).toBe(true);
 
@@ -179,22 +190,24 @@ describe.each(['ignores', 'throws on'] as const)('a held cut that %s an emptying
       expect(result.current.store.getCurrentState().history).toBe(before.history);
     });
 
-    it.fails('is owed to the page when the selection is cut again', async () => {
+    it.fails('is owed until retried when the selection is cut again, and Move then works', async () => {
       const { preview, held } = await holdingACut();
-      spoil(held, mode, sides);
+      const { heal } = spoil(held, mode, sides);
 
       preview(move(snapshot(), 2));
 
-      expect(pageView().hasUnsettledMemory()).toBe(true);
+      expectOwedUntilRetried(held, heal);
+      expect(preview(move(snapshot(), 3))).toBe(true);
+      expect(cuts()).toHaveLength(1);
     });
 
-    it.fails('is owed to the page when the preview is cancelled', async () => {
+    it.fails('is owed until retried when the preview is cancelled', async () => {
       const { result, held } = await holdingACut();
-      spoil(held, mode, sides);
+      const { heal } = spoil(held, mode, sides);
 
       act(() => result.current.layers.cancelLayerPreview());
 
-      expect(pageView().hasUnsettledMemory()).toBe(true);
+      expectOwedUntilRetried(held, heal);
     });
   });
 
