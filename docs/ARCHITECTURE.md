@@ -414,13 +414,26 @@ held by the child alone (`recovering()`), refuses new commands with `recovery-re
 `recover()` makes one attempt per call by the rollback authority with nothing new allocated, one
 at a time. A putting back that was made, or that found the canvas no longer the command's (one
 coalesced redraw of the accepted state), lets the child go and the page with it. `dispose()` is
-the owner's last act (its Store unmounts): one last attempt, which writes nothing once the owner
-is gone, the copy given up (it stays owed to the page when it will not empty), the redraw mark
-unless the old pixels are back, and the child let go (asked inside an attempt, it is carried out when
-the attempt is over). The host takes the two authorities as two ports, `holdsTarget` (forward) and
-`holdsRollback` (default: the forward one), each with the identity of the canvas it captured, and
-`giveUp()` is its half of `dispose`: the copy is given back without a write and the answer is
-`left`. It has no production caller yet, and the ledger admission of the paint's own backing is
+the end of the runner's lifetime (its Store unmounts), for good and at once: the copy of a kept
+putting back is given up, never put back and never drawn to a canvas that may be detached or a
+successor's (it stays owed to the page when it will not empty), and the child is let go. From
+then on nothing is started, kept, said, redrawn or retried for that runner: `run` ends
+`unmounted` without a notice, a command still running ends by itself and gives up a putting
+back it could not make (never a recovery nobody can ask for), a result it published stays
+accepted, and a successor owns the notices and the redraw mark. The end also revokes the
+command's own operation (the release is idempotent; the physical children keep the page
+draining until what they started has settled), and every stage (after the wait, after the
+flush, after the plan, at the attachment and the start of the child) asks again, so nothing
+that was not yet started is started whether or not the Store has revoked the operation by
+then; an offer already made is judged by the Store as it is (it refuses what the operation no
+longer owns, and what it accepted stays). The host's forward authority closes with the
+lifetime; its way back does not, so a paint already made is still put back while the canvas is
+the Store's and the end never leaves pixels that were not accepted. A remount makes a fresh runner,
+built in the effect's setup (never in render or a memo whose cleanup disposed it); a disposed
+one is never reused. Asked inside an attempt, the attempt's end gives up what it left. The host
+takes the two authorities as two ports, `holdsTarget` (forward) and `holdsRollback` (default: the
+forward one), each with the identity of the canvas it captured, and `giveUp()` is its half of
+`dispose`: the copy is given back without a write and the answer is `left`. It has no production caller yet, and the ledger admission of the paint's own backing is
 the `admit` its caller passes.
 
 A canvas that cannot be read as the accepted presentation says so, explicitly
