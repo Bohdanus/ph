@@ -398,6 +398,10 @@ const REVIEWED = {
       'The Git fixture is a unique temporary repository that is removed afterwards; Git is run with an explicit cwd.',
     patterns: `subprocess:execFileSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=4 filesystem-write:rmSync=1`,
   },
+  'delivery-checkpoint-docs.test.mjs': {
+    scope: 'Read-only document checks; no filesystem mutations, subprocesses, or database access.',
+    patterns: '',
+  },
   'docs-index.test.mjs': {
     scope: 'Subprocess invocation is part of the docs-index contract; review its command and cwd.',
     patterns: `subprocess:execFileSync=1`,
