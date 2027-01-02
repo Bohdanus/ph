@@ -7,7 +7,8 @@ import {
 } from './affine-transform.ts';
 import { getSortedLayersArray } from './layer-utils.ts';
 import type { Layer, LayerId, LayerOperation, LayersRecord, ToolLayerSource } from './layer-types.ts';
-import type { Point, Pos } from './general-types.ts';
+import type { Point, Pos, RectXY } from './general-types.ts';
+import { sortRect } from '../util/rect.ts';
 import type { TextToolArgs } from '../tools/text.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 
@@ -51,6 +52,21 @@ export function isValidTextLayerGeometry(
   pos: Pos
 ): rect is NonNullable<TextToolArgs['rect']> {
   return isValidTextRect(rect) && isValidTextPosition(pos);
+}
+
+/**
+ * Whether a draft's box starts where the layer's text box does. The raster's own corner does not say: turning the text
+ * moves it.
+ */
+export function startsAtTextOrigin(layer: Layer, box: RectXY, frame: DocumentFrame): boolean {
+  const source = layer.source;
+  if (source?.kind !== 'tool' || source.args.toolName !== 'text') return false;
+  const local = (source.args as TextToolArgs).rect;
+  if (!local) return false;
+  const at = documentToCanvasPos(layer.pos, frame);
+  const held = sortRect(local);
+  const drafted = sortRect(box);
+  return Math.abs(at.x + held.x1 - drafted.x1) < 1e-6 && Math.abs(at.y + held.y1 - drafted.y1) < 1e-6;
 }
 
 /**

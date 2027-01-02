@@ -10,6 +10,7 @@ import { canvasToDocumentPos, documentFrameFromSize, documentToCanvasPos } from 
 import {
   isTextLayerSource,
   isTextOriginPinned,
+  startsAtTextOrigin,
   isValidTextLayerGeometry,
   isValidTextRect,
   textLayerEditRefusal,
@@ -378,8 +379,7 @@ const Text: React.FC<{}> = () => {
       onChange(clearTextDraftArgs(persistedArgs));
     };
     const editsActiveLayer =
-      activeTextLayer !== null &&
-      (Boolean(editingLayerId) || (pos.x === activeTextLayer.pos.x && pos.y === activeTextLayer.pos.y));
+      activeTextLayer !== null && (Boolean(editingLayerId) || startsAtTextOrigin(activeTextLayer, measuredRect, frame));
     if (editsActiveLayer && activeLayer && activeTextLayer) {
       // Layer-LOCAL rect, as the create arm stores it and as the creator renders it: the raster is
       // built at `pos` size and the type is drawn at the rect's own coordinates. An unreduced

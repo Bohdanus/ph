@@ -1,4 +1,5 @@
 import { act, renderHook } from '@testing-library/react';
+import { textRasterBox } from '../../util/rect.ts';
 import type { ReactNode } from 'react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolArgs } from '../tool-types.ts';
@@ -1145,9 +1146,15 @@ describe('useLayers text commit idempotency boundary', () => {
     expect(vi.mocked(createLayerSource)).toHaveBeenCalledTimes(2);
     expect(Object.keys(result.current.store.layers)).toHaveLength(1);
     expect(Object.values(result.current.store.layers).map((layer) => layer.id)).toEqual(['mock-layer-1']);
+    // Turned, the layer holds the box as it is drawn, and the source keeps it unturned inside.
+    const box = { ...(argsB as TextToolArgs).rect!, y2: 80.4 };
+    const raster = textRasterBox(box, 29);
     expect(Object.values(result.current.store.layers)[0]?.source).toMatchObject({
       kind: 'tool',
-      args: { ...argsB, rect: { ...(argsB as TextToolArgs).rect, y2: 80.4 } },
+      args: {
+        ...argsB,
+        rect: { x1: box.x1 - raster.x1, y1: box.y1 - raster.y1, x2: box.x2 - raster.x1, y2: box.y2 - raster.y1 },
+      },
     });
     expect(result.current.store.currentArgs.current).toMatchObject({
       angle: 0,
