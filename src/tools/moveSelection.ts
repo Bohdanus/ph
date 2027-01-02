@@ -116,13 +116,21 @@ function readSelectedRegion(
     width: Math.min(raster.width, Math.ceil((bounds.x + bounds.width) * scale.x)) - x0,
     height: Math.min(raster.height, Math.ceil((bounds.y + bounds.height) * scale.y)) - y0,
   };
+  // Which logical cell each raster column and row belongs to, as an offset into the mask, or -1 outside it. Worked out
+  // once per line, so that asking again for a pixel costs no more than a lookup and no plane of answers is kept.
+  const columnOf = Int32Array.from({ length: Math.max(0, region.width) }, (_, x) => {
+    const column = Math.floor((region.x + x + 0.5) / scale.x) - bounds.x;
+    return column < 0 || column >= bounds.width ? -1 : column;
+  });
+  const rowOf = Int32Array.from({ length: Math.max(0, region.height) }, (_, y) => {
+    const row = Math.floor((region.y + y + 0.5) / scale.y) - bounds.y;
+    return row < 0 || row >= bounds.height ? -1 : row * bounds.width;
+  });
   /** Selection coverage of the logical cell a raster pixel belongs to. */
   const coverageAt = (x: number, y: number): number => {
-    const column = Math.floor((region.x + x + 0.5) / scale.x) - bounds.x;
-    const row = Math.floor((region.y + y + 0.5) / scale.y) - bounds.y;
-    return column < 0 || row < 0 || column >= bounds.width || row >= bounds.height
-      ? 0
-      : alpha[row * bounds.width + column];
+    const column = columnOf[x];
+    const row = rowOf[y];
+    return column < 0 || row < 0 ? 0 : alpha[row + column];
   };
 
   // Only the pixels read from it go on, so the surface is given back straight away.
