@@ -102,8 +102,8 @@ export function convertTextKind(
   }
 
   converted = { ...converted, rect: box };
-  // The box has to be one the next commit keeps: unturned paragraph boxes are clamped to the canvas, and a
-  // point box cannot start outside it.
+  // The box has to be one the next commit keeps: an unturned paragraph box is clamped to the canvas, and an
+  // unturned point box cannot start outside it.
   const settled = calculateNewRect(converted, canvasRef, imageSize, !isIdentityAffineTransform(linear));
   if (
     !settled ||

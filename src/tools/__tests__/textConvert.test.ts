@@ -232,6 +232,25 @@ describe('paragraph text to point text', () => {
   });
 });
 
+describe('a turned paragraph whose unturned box reaches past the canvas (PEWORK-2212)', () => {
+  it('converts to point text without moving, its ink being inside the canvas', () => {
+    // Turned a quarter, the line stands upright about the box's centre, well inside the document.
+    const paragraph = base({
+      kind: 'paragraph',
+      text: 'a'.repeat(37),
+      angle: 90,
+      rect: { x1: -90, y1: 300, x2: 310, y2: 400 },
+    });
+
+    const result = convertTextKind(paragraph, canvasRef, IMAGE);
+
+    expect(result).toMatchObject({ ok: true });
+    if (!result.ok) return;
+    expect(result.args.rect!.x1).toBeLessThan(0);
+    expectSameDrawing(result.args, paragraph);
+  });
+});
+
 describe('conversion with a fixed leading', () => {
   const steps = (args: TextToolArgs) => {
     const ys = drawn(args).map(({ y }) => y);
