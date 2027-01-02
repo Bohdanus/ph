@@ -276,6 +276,16 @@ export function useCanvasTouchNavigation() {
       tracked.clientX = event.clientX;
       tracked.clientY = event.clientY;
       tracked.target = event.target;
+      if (gesture.phase !== 'pending') {
+        // Navigation already cancelled or consumed this stream. A reused id cannot
+        // safely resume the old pinch/pan or start a new tool stroke until drain.
+        event.preventDefault();
+        event.stopPropagation();
+        gesture.phase = 'blocked';
+        gesture.pinchIds = null;
+        gesture.pinch = null;
+        gesture.pan = null;
+      }
       return;
     }
 
@@ -330,12 +340,21 @@ export function useCanvasTouchNavigation() {
     // A third touch intentionally suspends navigation until every contact is lifted; this avoids
     // changing which pair controls the canvas halfway through one gesture.
     gesture.phase = 'blocked';
+    gesture.pinchIds = null;
     gesture.pinch = null;
     gesture.pan = null;
     try {
       event.currentTarget.setPointerCapture(event.pointerId);
-    } catch {
-      // The third pointer never reached a tool surface, so a failed capture cannot strand a tool.
+    } catch (error) {
+      // Only NotFoundError proves that this contact is no longer active and will not lift.
+      // Other capture failures may still represent a live contact and must drain normally.
+      if ((error as { name?: unknown } | null)?.name === 'NotFoundError') {
+        gesture.points.delete(event.pointerId);
+        if (gesture.points.size === 0) {
+          gestureRef.current = { ...IDLE_GESTURE, points: new Map() };
+          captureRootRef.current = null;
+        }
+      }
     }
   };
 
