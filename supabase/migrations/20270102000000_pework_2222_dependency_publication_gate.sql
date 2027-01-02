@@ -44,14 +44,17 @@ create table public.publication_receipts (
   scope_paths text[] not null default '{}',
   recorded_by uuid not null references public.agents(id),
   recorded_at timestamptz not null default now(),
-  -- The card's newest work item event when the row was written; set by trigger.
-  after_event_id bigint not null default 0,
+  -- What the recorder read from King before it looked at git: publication_rework_mark(card) and the card's newest
+  -- receipt id (0 for none). A published row is refused unless both still hold when it is written.
+  rework_event_id bigint,
+  replaces_receipt_id bigint,
   note text,
   check (status <> 'published' or (
     coalesce(candidate_sha ~ '^[0-9a-f]{40}$', false)
     and coalesce(origin_main_sha ~ '^[0-9a-f]{40}$', false)
     and coalesce(mirror_main_sha ~ '^[0-9a-f]{40}$', false)
-    and cardinality(scope_paths) > 0 and array_position(scope_paths, null) is null)),
+    and cardinality(scope_paths) > 0 and array_position(scope_paths, null) is null
+    and rework_event_id is not null and replaces_receipt_id is not null)),
   check (status <> 'revoked' or coalesce(btrim(note) <> '', false))
 );
 create index publication_receipts_current on public.publication_receipts (work_item_code, id desc);
@@ -81,8 +84,18 @@ create trigger publication_receipts_serialization before insert on public.public
 create trigger dependency_requirements_serialization
   before insert or update or delete or truncate on public.dependency_requirements
   for each statement execute function public.lock_publication_proof();
--- A receipt is recorded only while its card is settled; a withdrawal at any time. Rework after the mark stops the
--- receipt counting, with nothing to revoke.
+-- The card's newest return from a settled state to work, or 0. Other card events do not change it.
+create function public.publication_rework_mark(p_code text) returns bigint
+language sql stable security invoker set search_path = public, pg_temp as $$
+  select coalesce(max(e.id), 0)
+  from public.work_item_events e join public.work_items w on w.id = e.work_item_id
+  where w.code = p_code
+    and e.from_state in ('Review', 'Ready for publication', 'Done')
+    and e.to_state not in ('Review', 'Ready for publication', 'Done')
+$$;
+
+-- A receipt is recorded only while its card is settled and only against the card as the recorder read it; a
+-- withdrawal at any time. Rework after that stops the receipt counting, with nothing to revoke.
 create function public.stamp_publication_receipt() returns trigger
 language plpgsql volatile set search_path = public, pg_temp as $$
 declare
@@ -90,19 +103,23 @@ declare
   card_state text;
 begin
   if new.status = 'published' then
-    -- FOR SHARE waits for an uncommitted state change and keeps the card settled until this row commits.
-    select w.state into card_state from public.work_items w where w.code = new.work_item_code for share;
+    if current_setting('transaction_isolation') <> 'read committed' then
+      raise exception 'publication receipt: requires READ COMMITTED' using errcode = '25001';
+    end if;
+    -- FOR SHARE keeps the card settled until this row commits. NOWAIT because this transaction already holds the
+    -- proof lock, and a claim that holds the card waits for that lock: waiting here would deadlock the two.
+    select w.state into card_state from public.work_items w where w.code = new.work_item_code for share nowait;
     if card_state is null or card_state not in ('Review', 'Ready for publication', 'Done') then
       raise exception 'publication receipt: % is not in Review, Ready for publication or Done', new.work_item_code
         using errcode = 'check_violation';
     end if;
-  end if;
-  new.after_event_id := coalesce((
-    select max(e.id) from public.work_item_events e join public.work_items w on w.id = e.work_item_id
-    where w.code = new.work_item_code), 0);
-  if new.status = 'published' then
     select * into previous from public.publication_receipts
       where work_item_code = new.work_item_code order by id desc limit 1;
+    if new.rework_event_id is distinct from public.publication_rework_mark(new.work_item_code)
+       or new.replaces_receipt_id is distinct from coalesce(previous.id, 0) then
+      raise exception 'publication receipt: % changed since it was read; read it again and reprint', new.work_item_code
+        using errcode = 'check_violation';
+    end if;
     if previous.status = 'published' and not new.scope_paths @> previous.scope_paths then
       raise exception 'publication receipt: % must keep the published paths %; revoke first to drop one',
         new.work_item_code, previous.scope_paths using errcode = 'check_violation';
@@ -142,10 +159,7 @@ language sql stable security invoker set search_path = public, pg_temp as $$
         when receipt.id is null then 'publication-receipt-missing:' || edge.code
         when receipt.status <> 'published' then 'publication-receipt-revoked:' || edge.code
         when receipt.attempt <> prerequisite.attempt then 'publication-receipt-wrong-attempt:' || edge.code
-        when exists (select 1 from public.work_item_events e
-               where e.work_item_id = prerequisite.id and e.id > receipt.after_event_id
-                 and e.from_state in ('Review', 'Ready for publication', 'Done')
-                 and e.to_state not in ('Review', 'Ready for publication', 'Done'))
+        when public.publication_rework_mark(edge.code) > receipt.rework_event_id
           then 'publication-receipt-before-rework:' || edge.code
         when requirement.candidate_sha <> receipt.candidate_sha
           then 'publication-receipt-wrong-candidate:' || edge.code
@@ -207,6 +221,7 @@ begin
   revoke all on function public.guard_dependency_publication() from public;
   revoke all on function public.stamp_publication_receipt() from public;
   revoke all on function public.dependency_publication_blockers(text, text[]) from public;
+  revoke all on function public.publication_rework_mark(text) from public;
   foreach role_name in array array['anon', 'authenticated', 'service_role'] loop
     if exists (select 1 from pg_roles where rolname = role_name) then
       execute format('revoke all on public.publication_receipts, public.dependency_requirements from %I', role_name);
@@ -215,11 +230,13 @@ begin
       execute format('revoke all on function public.guard_dependency_publication() from %I', role_name);
       execute format('revoke all on function public.stamp_publication_receipt() from %I', role_name);
       execute format('revoke all on function public.dependency_publication_blockers(text, text[]) from %I', role_name);
+      execute format('revoke all on function public.publication_rework_mark(text) from %I', role_name);
     end if;
   end loop;
   if exists (select 1 from pg_roles where rolname = 'service_role') then
     grant select on public.publication_receipts, public.dependency_requirements to service_role;
     grant execute on function public.dependency_publication_blockers(text, text[]) to service_role;
+    grant execute on function public.publication_rework_mark(text) to service_role;
   end if;
 end
 $grants$;

@@ -4,7 +4,10 @@
  * (public.dependency_publication_blockers) releases dependents only on such a row.
  *
  *   node scripts/king-publication-receipt.mjs --ticket PEWORK-n --attempt N --candidate <full sha>
- *        --recorded-by <agent uuid> --path <repo path> [--path <repo path> ...] [--repo PATH]
+ *        --rework-event N --replaces N --recorded-by <agent uuid> --path <repo path> [--path ...] [--repo PATH]
+ *
+ * Read --rework-event and --replaces from King before running this (docs/KING-DISPATCH-VALIDATOR.md), so that the git
+ * observation is newer than the card they describe. The database refuses the statement if either has moved since.
  *
  * Read-only: `git remote -v`, `ls-remote`, `merge-base` and `ls-tree`; no fetch, push or database connection. It prints
  * a statement only when canonical origin/main and mirror/main both contain the candidate and every named path is still,
@@ -23,16 +26,19 @@ import { isEntryPoint } from './lib/entrypoint.mjs';
 
 const USAGE =
   'usage: node scripts/king-publication-receipt.mjs --ticket PEWORK-n --attempt N --candidate <sha> ' +
-  '--recorded-by <agent uuid> --path <repo path> [--path ...] [--repo PATH]\n';
+  '--rework-event N --replaces N --recorded-by <agent uuid> --path <repo path> [--path ...] [--repo PATH]\n';
 const GITHUB = String.raw`^(?:git@github\.com:|ssh://git@github\.com/|https://github\.com/)`;
 const CANONICAL_URL = new RegExp(String.raw`${GITHUB}drguz69/lightshopy\.com(?:\.git)?/?$`, 'i');
 const MIRROR_URL = new RegExp(String.raw`${GITHUB}Bohdanus/ph(?:\.git)?/?$`, 'i');
 const TICKET = /^PEWORK-[1-9][0-9]{0,15}$/;
 const ATTEMPT = /^(0|[1-9][0-9]{0,8})$/;
+const KING_ID = /^(0|[1-9][0-9]{0,17})$/;
 const SHA = /^[0-9a-f]{40}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 // No quote, backslash or control character, so a path is safe inside the printed statement.
 const PATH = /^(?!-)(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9_.@+ ()[\]-]+(?:\/[A-Za-z0-9_.@+ ()[\]-]+)*$/;
+
+const VALUE_FLAGS = ['ticket', 'attempt', 'candidate', 'rework-event', 'replaces', 'recorded-by', 'repo'];
 
 export function parseArgs(argv) {
   const flags = { path: [] };
@@ -41,14 +47,15 @@ export function parseArgs(argv) {
     const value = argv[i + 1];
     if (!argv[i].startsWith('--') || value === undefined) return null;
     if (name === 'path') flags.path.push(value);
-    else if (['ticket', 'attempt', 'candidate', 'recorded-by', 'repo'].includes(name) && flags[name] === undefined)
-      flags[name] = value;
+    else if (VALUE_FLAGS.includes(name) && flags[name] === undefined) flags[name] = value;
     else return null;
   }
   const valid =
     TICKET.test(flags.ticket ?? '') &&
     ATTEMPT.test(flags.attempt ?? '') &&
     SHA.test(flags.candidate ?? '') &&
+    KING_ID.test(flags['rework-event'] ?? '') &&
+    KING_ID.test(flags.replaces ?? '') &&
     UUID.test(flags['recorded-by'] ?? '') &&
     flags.path.length > 0 &&
     flags.path.every((path) => PATH.test(path));
@@ -108,9 +115,10 @@ export function publicationStatement(flags, { git, now = new Date().toISOString(
     statement:
       `-- Replaces the earlier receipts of ${flags.ticket}: --path must list every path still published.\n` +
       'insert into public.publication_receipts\n' +
-      '  (work_item_code, attempt, status, candidate_sha, origin_main_sha, mirror_main_sha, scope_paths, recorded_by)\n' +
+      '  (work_item_code, attempt, status, candidate_sha, origin_main_sha, mirror_main_sha, scope_paths, recorded_by,\n' +
+      '   rework_event_id, replaces_receipt_id)\n' +
       `values ('${flags.ticket}', ${flags.attempt}, 'published', '${flags.candidate}', '${origin.sha}', ` +
-      `'${copy.sha}',\n  array[${paths}], '${flags['recorded-by']}');`,
+      `'${copy.sha}',\n  array[${paths}], '${flags['recorded-by']}', ${flags['rework-event']}, ${flags.replaces});`,
   };
 }
 

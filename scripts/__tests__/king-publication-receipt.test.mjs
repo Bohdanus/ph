@@ -52,6 +52,7 @@ function record(candidate, paths = ['feature.txt'], git_ = reporting(GITHUB_URLS
   const out = [];
   const err = [];
   const argv = ['--ticket', ticket, '--attempt', '2', '--candidate', candidate, '--recorded-by', ISSUER];
+  argv.push('--rework-event', '41', '--replaces', '0');
   for (const path of paths) argv.push('--path', path);
   const code = main(argv, {
     git: git_,
@@ -86,7 +87,8 @@ describe('the publication receipt statement', () => {
     expect(result).toMatchObject({ code: 0, err: '' });
     expect(result.out).toMatch(/^-- Replaces the earlier receipts of PEWORK-7: --path must list every path/);
     expect(result.out).toContain(
-      `values ('PEWORK-7', 2, 'published', '${candidate}', '${later}', '${candidate}',\n  array['feature.txt'], '${ISSUER}');`
+      `values ('PEWORK-7', 2, 'published', '${candidate}', '${later}', '${candidate}',\n` +
+        `  array['feature.txt'], '${ISSUER}', 41, 0);`
     );
   });
 
@@ -142,11 +144,18 @@ describe('the publication receipt statement', () => {
   });
 
   it('accepts no argument that could change the printed statement', () => {
-    const good = ['--ticket', 'PEWORK-7', '--attempt', '0', '--candidate', 'a'.repeat(40), '--recorded-by', ISSUER];
+    const read = ['--rework-event', '0', '--replaces', '12'];
+    const card = ['--ticket', 'PEWORK-7', '--attempt', '0', '--candidate', 'a'.repeat(40), '--recorded-by', ISSUER];
+    const good = [...card, ...read];
     expect(parseArgs([...good, '--path', 'src/components/[id]/a b.tsx'])).not.toBeNull();
     for (const path of ["a'b", '../x', 'a/./b', '-x', 'a/', '/etc/x', 'a\nb', 'a\\b'])
       expect(parseArgs([...good, '--path', path]), path).toBeNull();
     expect(parseArgs(good)).toBeNull();
+    // A statement cannot be printed without what was read from King first.
+    for (const partial of [[], read.slice(0, 2), read.slice(2)])
+      expect(parseArgs([...card, ...partial, '--path', 'a']), partial.join(' ')).toBeNull();
+    for (const value of ['-1', '1.5', '01', '1)', 'now()'])
+      expect(parseArgs([...card, '--rework-event', value, '--replaces', '0', '--path', 'a']), value).toBeNull();
     expect(parseArgs([...good, '--ticket', 'PEWORK-8', '--path', 'a'])).toBeNull();
     expect(main(['--ticket', 'PEWORK-7'], { err: () => {} })).toBe(2);
   });

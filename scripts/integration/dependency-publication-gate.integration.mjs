@@ -76,6 +76,8 @@ before(async () => {
   assert.equal(await md5(SIGNATURE), live.pickup.digest, 'fixture pickup is the deployed one');
   assert.equal(await md5('public.claim_work_item(text,uuid,interval)'), live.claim_work_item.digest);
   await db.query('insert into agents(id,active) values ($1,true)', [ACTOR]);
+  // A live move between two settled states that the shared fixture does not list.
+  await db.query("insert into state_rules values ('Review','Ready for publication')");
   // Supabase can grant new objects to these roles by default; the migration has to take that back.
   await db.query(`
     create role anon;
@@ -98,6 +100,8 @@ after(async () => {
 
 // The proof tables are append-only by trigger; the rehearsal owner disables it only to empty them between cases.
 beforeEach(async () => {
+  // A failed case must not leave its locks behind for the rest.
+  await Promise.all(clients.map((client) => client.query('rollback')));
   await db.query(`
     alter table publication_receipts disable trigger publication_receipts_no_truncate;
     truncate publication_receipts, dependency_requirements, work_item_events, work_items, messages, decisions
@@ -130,12 +134,25 @@ const require_ = (dependent, dependency, paths = ['src/a.ts'], candidate = null)
      values ($1,$2,$3,$4,$5)`,
     [dependent, dependency, paths, candidate, ACTOR]
   );
-const publish = (code, { attempt = 1, candidate = SHA, paths = ['src/a.ts'], client = db } = {}) =>
-  client.query(
+// What a publisher reads from King before it looks at git.
+const basis = async (code) =>
+  (
+    await db.query(
+      `select publication_rework_mark($1)::text as rework,
+         coalesce((select max(id) from publication_receipts where work_item_code = $1), 0)::text as replaces`,
+      [code]
+    )
+  ).rows[0];
+const publish = async (code, { attempt = 1, candidate = SHA, paths = ['src/a.ts'], client = db, read } = {}) => {
+  const { rework, replaces } = read ?? (await basis(code));
+  return client.query(
     `insert into publication_receipts(work_item_code,attempt,status,candidate_sha,origin_main_sha,mirror_main_sha,
-       scope_paths,recorded_by) values ($1,$2,'published',$3,$4,$4,$5,$6)`,
-    [code, attempt, candidate, TIP, paths, ACTOR]
+       scope_paths,recorded_by,rework_event_id,replaces_receipt_id)
+     values ($1,$2,'published',$3,$4,$4,$5,$6,$7,$8)`,
+    [code, attempt, candidate, TIP, paths, ACTOR, rework, replaces]
   );
+};
+const STALE = { code: '23514', message: /changed since it was read/ };
 const revoke = (code, client = db) =>
   client.query(
     `insert into publication_receipts(work_item_code,attempt,status,recorded_by,note)
@@ -323,13 +340,20 @@ test('receipts are owner-written, paired and append-only', async () => {
     await assert.rejects(
       db.query(
         `insert into publication_receipts(work_item_code,attempt,status,candidate_sha,origin_main_sha,
-           mirror_main_sha,scope_paths,recorded_by) values ('PEWORK-1',1,'published',$1,$2,$3,'{a}',$4)`,
+           mirror_main_sha,scope_paths,recorded_by,rework_event_id,replaces_receipt_id)
+         values ('PEWORK-1',1,'published',$1,$2,$3,'{a}',$4,0,0)`,
         [SHA, origin, mirror, ACTOR]
       ),
       { code: '23514' }
     );
   }
   await assert.rejects(publish('PEWORK-1', { paths: [] }), { code: '23514' });
+  for (const read of [
+    { rework: null, replaces: 0 },
+    { rework: 0, replaces: null },
+  ]) {
+    await assert.rejects(publish('PEWORK-1', { read }), STALE);
+  }
   await publish('PEWORK-1');
   await assert.rejects(db.query("update publication_receipts set status='published'"), /append-only/);
   await assert.rejects(db.query('delete from publication_receipts'), /append-only/);
@@ -341,7 +365,7 @@ test('no role can execute or write what it was not granted, whatever the default
     select p.proname || ':' || r.rolname as grant
     from pg_proc p, pg_roles r
     where p.proname in ('dependency_publication_blockers','guard_dependency_publication','lock_publication_proof',
-        'stamp_publication_receipt')
+        'stamp_publication_receipt','publication_rework_mark')
       and r.rolname in ('anon','authenticated','service_role') and has_function_privilege(r.rolname, p.oid, 'execute')
     union all
     select c.relname || ':' || r.rolname || ':write'
@@ -349,10 +373,10 @@ test('no role can execute or write what it was not granted, whatever the default
     where c.relname in ('publication_receipts','dependency_requirements')
       and r.rolname in ('anon','authenticated','service_role')
       and has_table_privilege(r.rolname, c.oid, 'insert,update,delete,truncate')`);
-  assert.deepEqual(
-    rows.map((found) => found.grant),
-    ['dependency_publication_blockers:service_role']
-  );
+  assert.deepEqual(rows.map((found) => found.grant).sort(), [
+    'dependency_publication_blockers:service_role',
+    'publication_rework_mark:service_role',
+  ]);
 });
 
 const setState = (code, state, client = service) =>
@@ -393,7 +417,7 @@ test('a receipt run after rework committed is refused, and the earlier one stays
   await revoke('PEWORK-1');
 });
 
-test('a receipt waits for uncommitted rework and is then refused', async () => {
+test('a receipt is refused at once while rework is uncommitted', async () => {
   await item('PEWORK-1', 'Review');
   await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
   await require_('PEWORK-2', 'PEWORK-1');
@@ -401,12 +425,58 @@ test('a receipt waits for uncommitted rework and is then refused', async () => {
   const publisher = await connect();
   await author.query('begin');
   await setState('PEWORK-1', 'In progress', author);
-  const recording = assert.rejects(publish('PEWORK-1', { client: publisher }), NOT_SETTLED);
-  await waitsForLock(publisher);
+  await assert.rejects(publish('PEWORK-1', { client: publisher }), { code: '55P03' });
   await author.query('commit');
-  await recording;
+  await assert.rejects(publish('PEWORK-1', { client: publisher }), NOT_SETTLED);
   await setState('PEWORK-1', 'Review');
   assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-missing:PEWORK-1']);
+});
+
+test('a statement read before a rework is refused after the card settles again', async () => {
+  await item('PEWORK-1', 'Review');
+  await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
+  await require_('PEWORK-2', 'PEWORK-1', ['src/a.ts'], SHA);
+  const read = await basis('PEWORK-1');
+  await setState('PEWORK-1', 'In progress');
+  await setState('PEWORK-1', 'Review');
+  await assert.rejects(publish('PEWORK-1', { read }), STALE);
+  assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-missing:PEWORK-1']);
+  await assertRefused('PEWORK-2', /receipt-missing/);
+});
+
+test('a replayed statement cannot restore a revoked receipt or displace a newer one', async () => {
+  await item('PEWORK-1', 'Done');
+  await item('PEWORK-2', 'Proposed', ['PEWORK-1']);
+  await require_('PEWORK-2', 'PEWORK-1');
+  const first = await basis('PEWORK-1');
+  await publish('PEWORK-1', { read: first });
+  await assert.rejects(publish('PEWORK-1', { read: first }), STALE);
+  await revoke('PEWORK-1');
+  await assert.rejects(publish('PEWORK-1', { read: first }), STALE);
+  assert.deepEqual(await blockers('PEWORK-2'), ['publication-receipt-revoked:PEWORK-1']);
+
+  const second = await basis('PEWORK-1');
+  await publish('PEWORK-1', { read: second });
+  await publish('PEWORK-1', { candidate: OTHER });
+  await assert.rejects(publish('PEWORK-1', { read: second }), STALE);
+  const newest = await db.query('select candidate_sha from publication_receipts order by id desc limit 1');
+  assert.equal(newest.rows[0].candidate_sha, OTHER);
+});
+
+test('a card change that is not rework leaves a read basis usable', async () => {
+  await item('PEWORK-1', 'Review');
+  const read = await basis('PEWORK-1');
+  await service.query("update work_items set evidence='reviewed' where code='PEWORK-1'");
+  await setState('PEWORK-1', 'Ready for publication');
+  await publish('PEWORK-1', { read });
+});
+
+test('a receipt needs READ COMMITTED, where it sees a revocation committed while it waited', async () => {
+  await item('PEWORK-1', 'Done');
+  const publisher = await connect();
+  await publisher.query('begin isolation level repeatable read');
+  await assert.rejects(publish('PEWORK-1', { client: publisher }), { code: '25001' });
+  await publisher.query('rollback');
 });
 
 test('a later receipt cannot silently drop a published path', async () => {
@@ -483,6 +553,37 @@ test('a revocation waits for an in-flight claim, which keeps its lease', async (
   await service.query('commit');
   await revoking;
   assert.equal((await row('PEWORK-2')).state, 'Claimed');
+});
+
+// pickup() locks the card it selects before the claim asks for the proof lock; a receipt takes them the other way round.
+test('a receipt for a card being claimed is refused instead of deadlocking the claim', async () => {
+  await item('PEWORK-1', 'Done');
+  await item('PEWORK-2', 'Proposed', ['PEWORK-1'], { attempt: 1 });
+  await require_('PEWORK-2', 'PEWORK-1');
+  await publish('PEWORK-1');
+  const publisher = await connect();
+  await service.query('begin');
+  try {
+    await service.query("select 1 from work_items where code='PEWORK-2' for update");
+    let done = false;
+    const recording = publish('PEWORK-2', { client: publisher })
+      .then(
+        () => 'recorded',
+        (error) => error.code
+      )
+      .finally(() => {
+        done = true;
+      });
+    for (let i = 0; i < 100 && !done; i += 1) {
+      const state = await db.query('select wait_event_type from pg_stat_activity where pid=$1', [publisher.processID]);
+      if (state.rows[0]?.wait_event_type === 'Lock') break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.equal((await claim('PEWORK-2')).rows[0].state, 'Claimed');
+    assert.equal(await recording, '55P03');
+  } finally {
+    await service.query('commit');
+  }
 });
 
 // Runs last: it removes the gate.

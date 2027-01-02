@@ -124,7 +124,7 @@ is not proof, so verify again instead of feeding it back as trust.
 
 ## Publication gate (PEWORK-2222)
 
-`supabase/migrations/20270102000000_pework_2222_dependency_publication_gate.sql` is **not applied** by merging it; applying it needs owner authorization. It adds one predicate, `public.dependency_publication_blockers(code, dependencies)`, used by `pickup()`, by a trigger on every transition into `Claimed`, and by the query above. A held claim is not revoked, and resumption (`Blocked` or `Review` back to `In progress`) is not re-checked. There is no exemption for review or recovery claims.
+`supabase/migrations/20270102000000_pework_2222_dependency_publication_gate.sql` is **not applied** by merging it; applying it needs owner authorization. It adds one predicate, `public.dependency_publication_blockers(code, dependencies)`, used by `pickup()`, by a trigger on every transition into `Claimed`, and by the query above. A held claim is not revoked, and resumption (`Blocked`, `Review` or `Ready for publication` back to `In progress`) is not re-checked: such a card passed `Claimed` when it was started, and an expired lease on `Claimed` or `In progress` returns it to `Proposed`, where it is checked again. There is no exemption for review or recovery claims. The trigger judges dependencies only; a `HOLD` note on a card does not stop `claim_work_item`, as before.
 
 On application, every card with a `PEWORK-` dependency is refused until each edge has both rows below. A `PEDEC-` dependency needs only an `Approved`, unsuperseded decision. Other tokens are refused. Both statements are run by the database owner.
 
@@ -135,20 +135,30 @@ On application, every card with a `PEWORK-` dependency is refused until each edg
    values ('PEWORK-2', 'PEWORK-1', array['scripts/lib/a.mjs'], null, '<agent uuid>');
    ```
 
-2. After publication, the publisher fetches both remotes and prints the receipt, then runs it. Both remotes must be the `github.com` repositories; a local copy or another host is refused:
+2. After publication, the publisher first reads the card from King:
+
+   ```sql
+   select w.attempt, public.publication_rework_mark(w.code) as rework_event,
+     coalesce((select max(r.id) from public.publication_receipts r where r.work_item_code = w.code), 0) as replaces
+   from public.work_items w where w.code = 'PEWORK-1';
+   ```
+
+3. Then it fetches both remotes, prints the receipt with those values and runs it. Both remotes must be the `github.com` repositories; a local copy or another host is refused:
 
    ```sh
    node scripts/king-publication-receipt.mjs --ticket PEWORK-1 --attempt 2 --candidate <full sha> \
-     --recorded-by <agent uuid> --path scripts/lib/a.mjs
+     --rework-event <rework_event> --replaces <replaces> --recorded-by <agent uuid> --path scripts/lib/a.mjs
    ```
 
-A receipt is recorded only while its card is `Review`, `Ready for publication` or `Done`; in any other state the insert is refused, while a revoke row is always accepted. A statement printed before a rework and run after the card has settled again is not detected, so print it just before running it.
+The order matters: the git observation has to be newer than what was read. The insert is refused if the card has been reworked since, or has another receipt (a newer publication or a revoke), so a statement that waited too long or is run twice records nothing; read again and print again. Never edit the values in a printed statement. A receipt is recorded only while its card is `Review`, `Ready for publication` or `Done`, while a revoke row is always accepted.
 
-Run the receipt statement in its own transaction. A transaction that also changes the card can deadlock with a claim of a dependent.
+Run one receipt per transaction and nothing else in it: one that also changes a card or a requirement can deadlock with a claim of a dependent. It needs `READ COMMITTED`, and it does not wait for a card that another session is changing: `could not obtain lock on row` means run it again.
 
 The newest receipt of a card is its current state. **Paths are cumulative**: each receipt replaces the earlier ones, so name every path still published. One that drops a path is refused; to drop a renamed or deleted path, revoke first. A receipt counts only for the card's current attempt while the card is `Review`, `Ready for publication` or `Done`, and stops counting once the card has gone from those states back to work: record a new one after the rework is published. A replacement made without leaving those states is not seen.
 
-Some prerequisites cannot be proven, and their dependents stay refused: a `PEWORK-` card with no repository deliverable, a code that is not `PEWORK-<number>` (such as `PEWORK-R7`), free text in `dependencies`, and a scope that only deletes files. The proof model does not widen for them; whether such an edge should be removed or replaced by a `PEDEC-` decision is the owner's call.
+A requirement with a `candidate_sha` is met only by the prerequisite's newest receipt. Two dependents that pin different candidates of one prerequisite therefore cannot both be met; leave `candidate_sha` null unless one dependent needs it. Nothing checks that a receipt's candidate is the card's latest accepted work: it proves that the named commit and paths are published.
+
+Some prerequisites cannot be proven, and their dependents stay refused: a `PEWORK-` card with no repository deliverable, a code that is not `PEWORK-<number>` (such as `PEWORK-R7`), free text in `dependencies`, and a scope that only deletes files. Every `PEWORK-` edge asks for published paths, also when the dependent is a recovery or verification task that only needs the prerequisite's outcome. The proof model does not widen for them; whether such an edge should be removed or replaced by a `PEDEC-` decision is the owner's call, best settled before the migration is applied.
 
 The database cannot see git, so **a later revert or replacement must be withdrawn by hand**:
 
@@ -157,7 +167,7 @@ insert into public.publication_receipts (work_item_code, attempt, status, record
 values ('PEWORK-1', 2, 'revoked', '<agent uuid>', 'reverted on main by <sha>');
 ```
 
-Only the database owner can write these tables. Anyone connected as the owner can therefore record a false receipt; `recorded_by` is attribution, not authentication. Rehearse with `PG_BIN=<postgresql 17 bin> node --test scripts/integration/dependency-publication-gate.integration.mjs`, which uses only a temporary local cluster. Roll back with `supabase/rollback/pework_2222_dependency_publication_gate.sql`.
+Only the database owner can write these tables. Anyone connected as the owner can therefore record a false receipt; `recorded_by` is attribution, not authentication. There is no protected publisher step yet: the receipt is as trustworthy as whoever read the values, ran the script and ran the statement, and the report's `publicationBlockers` is a copy from the moment of the snapshot. Rehearse with `PG_BIN=<postgresql 17 bin> node --test scripts/integration/dependency-publication-gate.integration.mjs`, which uses only a temporary local cluster. Roll back with `supabase/rollback/pework_2222_dependency_publication_gate.sql`.
 
 ## Edge kinds (the `classification` object)
 
