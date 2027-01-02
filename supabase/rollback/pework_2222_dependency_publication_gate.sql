@@ -1,12 +1,12 @@
--- Restores the pickup() deployed on 30 December 2026 and removes the PEWORK-2222 claim gate. The two proof tables
--- and their rows are kept as evidence. Reapplying the migration then needs them renamed or a forward repair.
+-- Restores the pickup() deployed on 30 December 2026 and removes the PEWORK-2222 claim gate. The three proof
+-- tables and their rows are kept as evidence. Reapplying the migration then needs them renamed or a forward repair.
 begin;
 set local lock_timeout = '5s';
 
 do $preflight$
 begin
   if pg_catalog.md5(pg_catalog.pg_get_functiondef('public.pickup(text,text,interval)'::regprocedure))
-       is distinct from '53a9cece34038c8fa2e4faab4be3ad65' then
+       is distinct from '51b885f29bbddb8eafb030df85e1c5a2' then
     raise exception 'pickup changed after this migration; write a forward repair instead of restoring over it';
   end if;
 end;

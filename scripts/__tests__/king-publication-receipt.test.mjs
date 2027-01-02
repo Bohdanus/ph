@@ -48,11 +48,13 @@ function reporting(urls) {
   return (args) => (args[0] === 'remote' ? { status: 0, stdout } : real(args));
 }
 
-function record(candidate, paths = ['feature.txt'], git_ = reporting(GITHUB_URLS), ticket = 'PEWORK-7') {
+const KING = { scope: ['--rework-event', '41', '--replaces', '3'], receipt: ['--scope', '4', '--replaces', '0'] };
+
+function run(mode, candidate, paths, git_) {
   const out = [];
   const err = [];
-  const argv = ['--ticket', ticket, '--attempt', '2', '--candidate', candidate, '--recorded-by', ISSUER];
-  argv.push('--rework-event', '41', '--replaces', '0');
+  const argv = [mode, '--ticket', 'PEWORK-7', '--attempt', '2', '--candidate', candidate, '--recorded-by', ISSUER];
+  argv.push(...KING[mode]);
   for (const path of paths) argv.push('--path', path);
   const code = main(argv, {
     git: git_,
@@ -61,6 +63,9 @@ function record(candidate, paths = ['feature.txt'], git_ = reporting(GITHUB_URLS
   });
   return { code, out: out.join('\n'), err: err.join('\n') };
 }
+const record = (candidate, paths = ['feature.txt'], git_ = reporting(GITHUB_URLS)) =>
+  run('receipt', candidate, paths, git_);
+const accept = (candidate, paths = ['feature.txt']) => run('scope', candidate, paths, reporting({}));
 
 let base;
 let candidate;
@@ -85,10 +90,10 @@ describe('the publication receipt statement', () => {
     push('mirror', candidate);
     const result = record(candidate);
     expect(result).toMatchObject({ code: 0, err: '' });
-    expect(result.out).toMatch(/^-- Replaces the earlier receipts of PEWORK-7: --path must list every path/);
+    const blob = git(caller, 'rev-parse', `${candidate}:feature.txt`);
     expect(result.out).toContain(
-      `values ('PEWORK-7', 2, 'published', '${candidate}', '${later}', '${candidate}',\n` +
-        `  array['feature.txt'], '${ISSUER}', 41, 0);`
+      `values ('PEWORK-7', 2, 'published', 'paired-main/1', 4, 0, '${candidate}',\n` +
+        `  '${later}', '${candidate}',\n  '{"feature.txt":"100644 blob ${blob}"}'::jsonb, '${ISSUER}')`
     );
   });
 
@@ -144,19 +149,42 @@ describe('the publication receipt statement', () => {
   });
 
   it('accepts no argument that could change the printed statement', () => {
-    const read = ['--rework-event', '0', '--replaces', '12'];
     const card = ['--ticket', 'PEWORK-7', '--attempt', '0', '--candidate', 'a'.repeat(40), '--recorded-by', ISSUER];
-    const good = [...card, ...read];
-    expect(parseArgs([...good, '--path', 'src/components/[id]/a b.tsx'])).not.toBeNull();
-    for (const path of ["a'b", '../x', 'a/./b', '-x', 'a/', '/etc/x', 'a\nb', 'a\\b'])
-      expect(parseArgs([...good, '--path', path]), path).toBeNull();
-    expect(parseArgs(good)).toBeNull();
-    // A statement cannot be printed without what was read from King first.
-    for (const partial of [[], read.slice(0, 2), read.slice(2)])
-      expect(parseArgs([...card, ...partial, '--path', 'a']), partial.join(' ')).toBeNull();
-    for (const value of ['-1', '1.5', '01', '1)', 'now()'])
-      expect(parseArgs([...card, '--rework-event', value, '--replaces', '0', '--path', 'a']), value).toBeNull();
-    expect(parseArgs([...good, '--ticket', 'PEWORK-8', '--path', 'a'])).toBeNull();
-    expect(main(['--ticket', 'PEWORK-7'], { err: () => {} })).toBe(2);
+    for (const [mode, read] of Object.entries(KING)) {
+      const good = [mode, ...card, ...read];
+      expect(parseArgs([...good, '--path', 'src/components/[id]/a b.tsx'])).not.toBeNull();
+      for (const path of ["a'b", 'a"b', '../x', 'a/./b', '-x', 'a/', '/etc/x', 'a\nb', 'a\\b'])
+        expect(parseArgs([...good, '--path', path]), path).toBeNull();
+      expect(parseArgs(good)).toBeNull();
+      // A statement cannot be printed without what was read from King first.
+      for (const partial of [[], read.slice(0, 2), read.slice(2)])
+        expect(parseArgs([mode, ...card, ...partial, '--path', 'a']), partial.join(' ')).toBeNull();
+      for (const value of ['-1', '1.5', '01', '1)', 'now()'])
+        expect(parseArgs([mode, ...card, read[0], value, '--replaces', '0', '--path', 'a']), value).toBeNull();
+      expect(parseArgs([...good, '--ticket', 'PEWORK-8', '--path', 'a'])).toBeNull();
+    }
+    // One mode's basis is not the other's, and there is no default mode.
+    expect(parseArgs(['receipt', ...card, ...KING.scope, '--path', 'a'])).toBeNull();
+    expect(parseArgs([...card, ...KING.receipt, '--path', 'a'])).toBeNull();
+    expect(main([], { err: () => {} })).toBe(2);
+  });
+});
+
+describe('the accepted scope statement', () => {
+  it('names the exact commit, tree and object of every path, without asking a remote', () => {
+    const result = accept(later, ['feature.txt', 'other.txt', 'feature.txt']);
+    expect(result).toMatchObject({ code: 0, err: '' });
+    const [tree, feature, other] = ['^{tree}', ':feature.txt', ':other.txt'].map((suffix) =>
+      git(caller, 'rev-parse', `${later}${suffix}`)
+    );
+    expect(result.out).toContain(
+      `values ('PEWORK-7', 2, 41, 3, '${later}', '${tree}',\n` +
+        `  '{"feature.txt":"100644 blob ${feature}","other.txt":"100644 blob ${other}"}'::jsonb, '${ISSUER}')`
+    );
+  });
+
+  it('is refused for a path or commit that git does not have', () => {
+    expect(accept(base)).toMatchObject({ code: 1, out: '', err: expect.stringContaining('no such path: feature.txt') });
+    expect(accept('a'.repeat(40))).toMatchObject({ code: 1, out: '' });
   });
 });

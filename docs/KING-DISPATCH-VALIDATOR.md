@@ -124,50 +124,74 @@ is not proof, so verify again instead of feeding it back as trust.
 
 ## Publication gate (PEWORK-2222)
 
-`supabase/migrations/20270102000000_pework_2222_dependency_publication_gate.sql` is **not applied** by merging it; applying it needs owner authorization. It adds one predicate, `public.dependency_publication_blockers(code, dependencies)`, used by `pickup()`, by a trigger on every transition into `Claimed`, and by the query above. A held claim is not revoked, and resumption (`Blocked`, `Review` or `Ready for publication` back to `In progress`) is not re-checked: such a card passed `Claimed` when it was started, and an expired lease on `Claimed` or `In progress` returns it to `Proposed`, where it is checked again. There is no exemption for review or recovery claims. The trigger judges dependencies only; a `HOLD` note on a card does not stop `claim_work_item`, as before.
+`supabase/migrations/20270102000000_pework_2222_dependency_publication_gate.sql` is **not applied** by merging it; applying it needs owner authorization. It adds one predicate, `public.dependency_publication_blockers(code, dependencies)`, used by `pickup()`, by the query above, and by a trigger on every start of work: a move into `Claimed`, and a resume from `Blocked`, `Review` or `Ready for publication` to `In progress`. Work that is already `Claimed` or `In progress` is not judged again: its lease can be renewed after the proof is withdrawn. The trigger judges dependencies only; a `HOLD` note on a card does not stop `claim_work_item`, as before.
 
-On application, every card with a `PEWORK-` dependency is refused until each edge has both rows below. A `PEDEC-` dependency needs only an `Approved`, unsuperseded decision. Other tokens are refused. Both statements are run by the database owner.
+On application, every card with a `PEWORK-` dependency is refused until each edge has the rows below. That includes cards now in `Blocked`, `Review` or `Ready for publication`, which could not go back to work. A `PEDEC-` dependency needs only an `Approved`, unsuperseded decision. Other tokens are refused. The database owner runs every statement here, one per transaction.
 
-1. Declare what the dependent needs from the prerequisite: the repository paths, and optionally one exact candidate.
-
-   ```sql
-   insert into public.dependency_requirements (dependent_code, dependency_code, required_paths, candidate_sha, declared_by)
-   values ('PEWORK-2', 'PEWORK-1', array['scripts/lib/a.mjs'], null, '<agent uuid>');
-   ```
-
-2. After publication, the publisher first reads the card from King:
+1. **Accept a scope.** When the prerequisite is settled (`Review`, `Ready for publication` or `Done`), its reviewer reads the card:
 
    ```sql
    select w.attempt, public.publication_rework_mark(w.code) as rework_event,
-     coalesce((select max(r.id) from public.publication_receipts r where r.work_item_code = w.code), 0) as replaces
+     coalesce((select max(s.id) from public.accepted_scopes s where s.work_item_code = w.code), 0) as scope,
+     coalesce((select max(r.id) from public.publication_receipts r where r.work_item_code = w.code), 0) as receipt
    from public.work_items w where w.code = 'PEWORK-1';
    ```
 
-3. Then it fetches both remotes, prints the receipt with those values and runs it. Both remotes must be the `github.com` repositories; a local copy or another host is refused:
+   and then prints and runs the record of the exact accepted commit, its tree, and the git object of every path in scope:
 
    ```sh
-   node scripts/king-publication-receipt.mjs --ticket PEWORK-1 --attempt 2 --candidate <full sha> \
-     --rework-event <rework_event> --replaces <replaces> --recorded-by <agent uuid> --path scripts/lib/a.mjs
+   node scripts/king-publication-receipt.mjs scope --ticket PEWORK-1 --attempt 2 --rework-event <rework_event> \
+     --replaces <scope> --candidate <full sha> --recorded-by <agent uuid> --path scripts/lib/a.mjs
    ```
 
-The order matters: the git observation has to be newer than what was read. The insert is refused if the card has been reworked since, or has another receipt (a newer publication or a revoke), so a statement that waited too long or is run twice records nothing; read again and print again. Never edit the values in a printed statement. A receipt is recorded only while its card is `Review`, `Ready for publication` or `Done`, while a revoke row is always accepted.
+   It returns the `accepted_scope_id`. Cite that number in the handoff: it is the scope generation. **Whenever the accepted commit or required paths change, record a new scope, also when the card stays settled.** The newest scope is the current one and every receipt for an earlier one stops counting at once. Going back to work also spends the scope.
 
-Run one receipt per transaction and nothing else in it: one that also changes a card or a requirement can deadlock with a claim of a dependent. It needs `READ COMMITTED`, and it does not wait for a card that another session is changing: `could not obtain lock on row` means run it again.
+2. **Declare the edge.** For implementation work, name the paths the dependent needs, as they are in one accepted scope:
 
-The newest receipt of a card is its current state. **Paths are cumulative**: each receipt replaces the earlier ones, so name every path still published. One that drops a path is refused; to drop a renamed or deleted path, revoke first. A receipt counts only for the card's current attempt while the card is `Review`, `Ready for publication` or `Done`, and stops counting once the card has gone from those states back to work: record a new one after the rework is published. A replacement made without leaving those states is not seen.
+   ```sql
+   insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, accepted_scope_id, required_paths, declared_by)
+   values ('PEWORK-2', 'PEWORK-1', 'implementation', 12, array['scripts/lib/a.mjs'], '<agent uuid>');
+   ```
 
-A requirement with a `candidate_sha` is met only by the prerequisite's newest receipt. Two dependents that pin different candidates of one prerequisite therefore cannot both be met; leave `candidate_sha` null unless one dependent needs it. Nothing checks that a receipt's candidate is the card's latest accepted work: it proves that the named commit and paths are published.
+   A later scope of the prerequisite satisfies the edge only if it still has the same git object at each of these paths. Otherwise the blocker is `required-scope-changed`, and somebody has to look at the change and declare the edge again.
 
-Some prerequisites cannot be proven, and their dependents stay refused: a `PEWORK-` card with no repository deliverable, a code that is not `PEWORK-<number>` (such as `PEWORK-R7`), free text in `dependencies`, and a scope that only deletes files. Every `PEWORK-` edge asks for published paths, also when the dependent is a recovery or verification task that only needs the prerequisite's outcome. The proof model does not widen for them; whether such an edge should be removed or replaced by a `PEDEC-` decision is the owner's call, best settled before the migration is applied.
+3. **Record the publication.** After the paired publication the publisher reads the card again (the query in step 1), fetches both remotes, and prints and runs the receipt for the current scope, with that scope's commit and every one of its paths:
 
-The database cannot see git, so **a later revert or replacement must be withdrawn by hand**:
+   ```sh
+   node scripts/king-publication-receipt.mjs receipt --ticket PEWORK-1 --attempt 2 --scope <scope> \
+     --replaces <receipt> --candidate <full sha> --recorded-by <agent uuid> --path scripts/lib/a.mjs
+   ```
+
+   Both remotes must be the `github.com` repositories; a local copy or another host is refused. So is any other commit, path or object than the accepted ones.
+
+Read from King first and look at git second, and never edit a printed statement. If the card has been reworked, or has a newer scope or receipt than was read, the insert is refused and records nothing: read and print again. The same statement run twice is refused the second time.
+
+### Work that does not need the publication
+
+Some work on a dependent changes no product code: repairing or reviewing its own open pull request, a read-only inventory, a test. It is released only by an explicit row with a reason, never by words in the card:
 
 ```sql
-insert into public.publication_receipts (work_item_code, attempt, status, recorded_by, note)
-values ('PEWORK-1', 2, 'revoked', '<agent uuid>', 'reverted on main by <sha>');
+insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, note, declared_by)
+values ('PEWORK-2', 'PEWORK-1', 'read-only-recovery', 'reviews the open pull request 55', '<agent uuid>');
 ```
 
-Only the database owner can write these tables. Anyone connected as the owner can therefore record a false receipt; `recorded_by` is attribution, not authentication. There is no protected publisher step yet: the receipt is as trustworthy as whoever read the values, ran the script and ran the statement, and the report's `publicationBlockers` is a copy from the moment of the snapshot. Rehearse with `PG_BIN=<postgresql 17 bin> node --test scripts/integration/dependency-publication-gate.integration.mjs`, which uses only a temporary local cluster. Roll back with `supabase/rollback/pework_2222_dependency_publication_gate.sql`.
+`work_scope` is `read-only-recovery` or `test-only`. The row covers one edge, and the prerequisite must still be settled. `pickup()` returns such edges in `non_implementation_dependencies`; whoever claims by name has to read the row. The database cannot see what the worker then does, so update the row to `implementation` before the card turns into implementation work.
+
+### Limits
+
+- Lock order: a session may wait for its own card and then for the proof lock, never for another card while it holds either. A claim, resume, scope or receipt that meets a card another session is changing fails at once with `could not obtain lock on row` (`55P03`) and has changed nothing: run it again. A transaction that also changes a card after writing proof breaks that order. All of them need `READ COMMITTED`.
+- Some prerequisites cannot be proven, and their implementation dependents stay refused: a `PEWORK-` card with no repository deliverable, a code that is not `PEWORK-<number>` (such as `PEWORK-R7`), free text in `dependencies`, and a scope that only deletes files. Whether such an edge should be removed or replaced by a `PEDEC-` decision is the owner's call, best settled before the migration is applied.
+- A receipt says `paired-main/1`: both `origin/main` and `mirror/main` had the scope. If the repositories change roles, that needs a new policy name in the script, the constraint and the predicate. Old receipts keep their meaning, and a receipt under a name the predicate does not know releases nothing.
+- The database cannot see git. An accepted commit that changed without a new scope row is not noticed, and **a later revert or replacement on main must be withdrawn by hand**. A revoke row is accepted at any time:
+
+  ```sql
+  insert into public.publication_receipts (work_item_code, attempt, status, recorded_by, note)
+  values ('PEWORK-1', 2, 'revoked', '<agent uuid>', 'reverted on main by <sha>');
+  ```
+
+- Anyone connected as the database owner can record a false row; `recorded_by` is attribution, not authentication. `scripts/publish-main.mjs` does not record or withdraw receipts: it has no King connection and does not know the tickets in a batch. The report's `publicationBlockers` is a copy from the moment of the snapshot.
+
+Rehearse with `PG_BIN=<postgresql 17 bin> node --test scripts/integration/dependency-publication-gate.integration.mjs`, which uses only a temporary local cluster. Roll back with `supabase/rollback/pework_2222_dependency_publication_gate.sql`.
 
 ## Edge kinds (the `classification` object)
 

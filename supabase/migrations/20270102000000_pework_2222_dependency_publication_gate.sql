@@ -1,15 +1,20 @@
 -- PEWORK-2222 / PEDEC-53: a dependent card is claimable only when each prerequisite's required scope is published
 -- on both canonical origin/main and mirror/main. Done or Review alone no longer satisfies a dependency.
 --
--- One predicate, public.dependency_publication_blockers, serves pickup() selection, every transition into Claimed
--- (pickup, claim_work_item, direct SQL) and read-only reports.
+-- One predicate, public.dependency_publication_blockers, serves pickup() selection, every start of work (into Claimed,
+-- and Blocked, Review or Ready for publication back to In progress) and read-only reports. Work already Claimed or
+-- In progress is not judged again.
+--
+-- Lock order, the same for pickup(), a named claim, a resume and the recorders: a session may wait for its own card,
+-- then for the proof lock, and never for another card while it holds either. Where it would have to, it is refused
+-- with 55P03 and has changed nothing.
 --
 -- Deployment needs owner authorization. Apply this file alone, as the database owner: the dispatch-admission files
 -- beside it are not deployed, and this preflight refuses to stack on them. Roll back with
 -- supabase/rollback/pework_2222_dependency_publication_gate.sql.
 --
 -- On application every card with a PEWORK dependency is refused until its edges have a declared requirement and its
--- prerequisites have a recorded receipt. Held claims are not touched. Nothing is backfilled here.
+-- prerequisites have a recorded accepted scope and receipt. Held claims are not touched. Nothing is backfilled here.
 begin;
 set local lock_timeout = '5s';
 
@@ -30,48 +35,77 @@ begin
 end;
 $preflight$;
 
+-- What was accepted for one card: the exact commit, its tree, and the git entry of every path in scope. The newest row
+-- is the card's current scope and its id is the scope generation, to be cited in the handoff. Any newer row, also one
+-- written while the card stays settled, leaves the receipts of the earlier scope without effect.
+-- The database cannot read git: scopes and receipts are the recorder's assertions (scripts/king-publication-receipt.mjs)
+-- and only the database owner may insert them.
+create table public.accepted_scopes (
+  id bigint generated always as identity primary key,
+  work_item_code text not null check (work_item_code ~ '^PEWORK-[1-9][0-9]*$'),
+  attempt integer not null,
+  -- publication_rework_mark(card) and the card's newest scope id (0 for none), as read before looking at git.
+  rework_event_id bigint not null,
+  replaces_scope_id bigint not null,
+  candidate_sha text not null check (candidate_sha ~ '^[0-9a-f]{40}$'),
+  tree_sha text not null check (tree_sha ~ '^[0-9a-f]{40}$'),
+  -- {"path": "<mode> <type> <object id>"}, as git ls-tree reports it at the candidate.
+  manifest jsonb not null check (jsonb_typeof(manifest) = 'object' and manifest <> '{}'),
+  recorded_by uuid not null references public.agents(id),
+  recorded_at timestamptz not null default now()
+);
+create index accepted_scopes_current on public.accepted_scopes (work_item_code, id desc);
+
 -- The current publication state of one card is its newest row. A revoke row withdraws it; a new published row
--- restores it, and so has to list every path still published. The database cannot read git: a row is the recorder's assertion (scripts/king-publication-receipt.mjs)
--- and only the database owner may insert one.
+-- restores it.
 create table public.publication_receipts (
   id bigint generated always as identity primary key,
   work_item_code text not null check (work_item_code ~ '^PEWORK-[1-9][0-9]*$'),
   attempt integer not null check (attempt >= 0),
   status text not null check (status in ('published', 'revoked')),
+  -- What "published" meant when this was recorded: both canonical origin/main and mirror/main. Another publication
+  -- policy is another value, which the predicate must be taught; it never re-reads these rows under a new meaning.
+  policy text check (policy in ('paired-main/1')),
+  accepted_scope_id bigint references public.accepted_scopes(id),
   candidate_sha text,
+  manifest jsonb,
   origin_main_sha text,
   mirror_main_sha text,
-  scope_paths text[] not null default '{}',
   recorded_by uuid not null references public.agents(id),
   recorded_at timestamptz not null default now(),
-  -- What the recorder read from King before it looked at git: publication_rework_mark(card) and the card's newest
-  -- receipt id (0 for none). A published row is refused unless both still hold when it is written.
-  rework_event_id bigint,
+  -- The card's newest receipt id (0 for none), as read before looking at git.
   replaces_receipt_id bigint,
   note text,
   check (status <> 'published' or (
-    coalesce(candidate_sha ~ '^[0-9a-f]{40}$', false)
+    policy is not null and accepted_scope_id is not null and candidate_sha is not null and manifest is not null
     and coalesce(origin_main_sha ~ '^[0-9a-f]{40}$', false)
     and coalesce(mirror_main_sha ~ '^[0-9a-f]{40}$', false)
-    and cardinality(scope_paths) > 0 and array_position(scope_paths, null) is null
-    and rework_event_id is not null and replaces_receipt_id is not null)),
+    and replaces_receipt_id is not null)),
   check (status <> 'revoked' or coalesce(btrim(note) <> '', false))
 );
 create index publication_receipts_current on public.publication_receipts (work_item_code, id desc);
 
 -- What one dependent needs from one PEWORK prerequisite. An edge without a row is not satisfied.
+-- implementation: the named paths, exactly as in the pinned accepted scope, must be published.
+-- read-only-recovery, test-only: the declarer states that the dependent's work changes no product code and does not need
+-- the prerequisite published. The note says why. The prerequisite must still be settled.
 create table public.dependency_requirements (
   dependent_code text not null check (dependent_code ~ '^PEWORK-[1-9][0-9]*$'),
   dependency_code text not null check (dependency_code ~ '^PEWORK-[1-9][0-9]*$'),
-  required_paths text[] not null
-    check (cardinality(required_paths) > 0 and array_position(required_paths, null) is null),
-  candidate_sha text check (candidate_sha ~ '^[0-9a-f]{40}$'),
+  work_scope text not null check (work_scope in ('implementation', 'read-only-recovery', 'test-only')),
+  accepted_scope_id bigint references public.accepted_scopes(id),
+  required_paths text[],
+  note text,
   declared_by uuid not null references public.agents(id),
   declared_at timestamptz not null default now(),
-  primary key (dependent_code, dependency_code)
+  primary key (dependent_code, dependency_code),
+  check (case when work_scope = 'implementation'
+    then accepted_scope_id is not null and coalesce(cardinality(required_paths), 0) > 0
+      and array_position(required_paths, null) is null
+    else accepted_scope_id is null and required_paths is null and coalesce(btrim(note) <> '', false) end)
 );
 
--- Writers of proof exclude claimers, so a revocation and a claim cannot both succeed on the old proof.
+-- Writers of proof exclude claimers, so a revocation or a new scope and a claim cannot both succeed on the old proof.
 create function public.lock_publication_proof() returns trigger
 language plpgsql set search_path = public, pg_temp as $$
 begin
@@ -79,11 +113,14 @@ begin
   return null;
 end
 $$;
+create trigger accepted_scopes_serialization before insert on public.accepted_scopes
+  for each statement execute function public.lock_publication_proof();
 create trigger publication_receipts_serialization before insert on public.publication_receipts
   for each statement execute function public.lock_publication_proof();
 create trigger dependency_requirements_serialization
   before insert or update or delete or truncate on public.dependency_requirements
   for each statement execute function public.lock_publication_proof();
+
 -- The card's newest return from a settled state to work, or 0. Other card events do not change it.
 create function public.publication_rework_mark(p_code text) returns bigint
 language sql stable security invoker set search_path = public, pg_temp as $$
@@ -94,53 +131,108 @@ language sql stable security invoker set search_path = public, pg_temp as $$
     and e.to_state not in ('Review', 'Ready for publication', 'Done')
 $$;
 
--- A receipt is recorded only while its card is settled and only against the card as the recorder read it; a
--- withdrawal at any time. Rework after that stops the receipt counting, with nothing to revoke.
-create function public.stamp_publication_receipt() returns trigger
+-- The attempt of a settled card, kept settled until this transaction ends. NOWAIT because the caller holds the proof
+-- lock, and a claim or resume that holds the card waits for that lock: waiting here would deadlock the two.
+create function public.hold_settled_card(p_code text) returns integer
 language plpgsql volatile set search_path = public, pg_temp as $$
-declare
-  previous public.publication_receipts;
-  card_state text;
+declare card public.work_items;
 begin
-  if new.status = 'published' then
-    if current_setting('transaction_isolation') <> 'read committed' then
-      raise exception 'publication receipt: requires READ COMMITTED' using errcode = '25001';
-    end if;
-    -- FOR SHARE keeps the card settled until this row commits. NOWAIT because this transaction already holds the
-    -- proof lock, and a claim that holds the card waits for that lock: waiting here would deadlock the two.
-    select w.state into card_state from public.work_items w where w.code = new.work_item_code for share nowait;
-    if card_state is null or card_state not in ('Review', 'Ready for publication', 'Done') then
-      raise exception 'publication receipt: % is not in Review, Ready for publication or Done', new.work_item_code
-        using errcode = 'check_violation';
-    end if;
-    select * into previous from public.publication_receipts
-      where work_item_code = new.work_item_code order by id desc limit 1;
-    if new.rework_event_id is distinct from public.publication_rework_mark(new.work_item_code)
-       or new.replaces_receipt_id is distinct from coalesce(previous.id, 0) then
-      raise exception 'publication receipt: % changed since it was read; read it again and reprint', new.work_item_code
-        using errcode = 'check_violation';
-    end if;
-    if previous.status = 'published' and not new.scope_paths @> previous.scope_paths then
-      raise exception 'publication receipt: % must keep the published paths %; revoke first to drop one',
-        new.work_item_code, previous.scope_paths using errcode = 'check_violation';
-    end if;
+  if current_setting('transaction_isolation') <> 'read committed' then
+    raise exception 'publication proof: requires READ COMMITTED' using errcode = '25001';
+  end if;
+  select * into card from public.work_items w where w.code = p_code for share nowait;
+  if card.id is null or card.state not in ('Review', 'Ready for publication', 'Done') then
+    raise exception 'publication proof: % is not in Review, Ready for publication or Done', p_code
+      using errcode = 'check_violation';
+  end if;
+  return card.attempt;
+end
+$$;
+
+create function public.check_accepted_scope() returns trigger
+language plpgsql volatile set search_path = public, pg_temp as $$
+begin
+  if new.attempt is distinct from public.hold_settled_card(new.work_item_code)
+     or new.rework_event_id is distinct from public.publication_rework_mark(new.work_item_code)
+     or new.replaces_scope_id is distinct from
+        (select coalesce(max(s.id), 0) from public.accepted_scopes s where s.work_item_code = new.work_item_code) then
+    raise exception 'accepted scope: % changed since it was read; read it again and reprint', new.work_item_code
+      using errcode = 'check_violation';
+  end if;
+  if exists (select 1 from jsonb_each(new.manifest) entry
+             where entry.key = '' or jsonb_typeof(entry.value) <> 'string'
+               or entry.value #>> '{}' !~ '^[0-7]{6} (blob|tree|commit) [0-9a-f]{40}$') then
+    raise exception 'accepted scope: every path needs its git mode, type and object id' using errcode = 'check_violation';
   end if;
   return new;
 end
 $$;
-create trigger publication_receipts_stamp before insert on public.publication_receipts
-  for each row execute function public.stamp_publication_receipt();
+create trigger accepted_scopes_check before insert on public.accepted_scopes
+  for each row execute function public.check_accepted_scope();
+
+-- A receipt is recorded only for the card's current attempt and current accepted scope, as the recorder read them, and
+-- only for exactly that commit and manifest. A withdrawal is accepted at any time.
+create function public.check_publication_receipt() returns trigger
+language plpgsql volatile set search_path = public, pg_temp as $$
+declare
+  scope public.accepted_scopes;
+  card_attempt integer;
+begin
+  if new.status <> 'published' then return new; end if;
+  card_attempt := public.hold_settled_card(new.work_item_code);
+  select * into scope from public.accepted_scopes s where s.work_item_code = new.work_item_code order by s.id desc limit 1;
+  if new.attempt is distinct from card_attempt
+     or new.accepted_scope_id is distinct from scope.id
+     or scope.attempt is distinct from card_attempt
+     or scope.rework_event_id is distinct from public.publication_rework_mark(new.work_item_code)
+     or new.replaces_receipt_id is distinct from
+        (select coalesce(max(r.id), 0) from public.publication_receipts r where r.work_item_code = new.work_item_code) then
+    raise exception 'publication receipt: % changed since it was read; read it again and reprint', new.work_item_code
+      using errcode = 'check_violation';
+  end if;
+  if new.candidate_sha is distinct from scope.candidate_sha or new.manifest is distinct from scope.manifest then
+    raise exception 'publication receipt: not the commit and paths of accepted scope % of %', scope.id, new.work_item_code
+      using errcode = 'check_violation';
+  end if;
+  return new;
+end
+$$;
+create trigger publication_receipts_check before insert on public.publication_receipts
+  for each row execute function public.check_publication_receipt();
+
+create function public.check_dependency_requirement() returns trigger
+language plpgsql volatile set search_path = public, pg_temp as $$
+begin
+  if new.accepted_scope_id is not null and not exists (
+       select 1 from public.accepted_scopes s
+       where s.id = new.accepted_scope_id and s.work_item_code = new.dependency_code
+         and s.manifest ?& new.required_paths) then
+    raise exception 'dependency requirement: accepted scope % is not one of % with every required path',
+      new.accepted_scope_id, new.dependency_code using errcode = 'check_violation';
+  end if;
+  return new;
+end
+$$;
+create trigger dependency_requirements_check before insert or update on public.dependency_requirements
+  for each row execute function public.check_dependency_requirement();
+
+create trigger accepted_scopes_append_only before update or delete on public.accepted_scopes
+  for each row execute function public.forbid_change();
+create trigger accepted_scopes_no_truncate before truncate on public.accepted_scopes
+  for each statement execute function public.forbid_change();
 create trigger publication_receipts_append_only before update or delete on public.publication_receipts
   for each row execute function public.forbid_change();
 create trigger publication_receipts_no_truncate before truncate on public.publication_receipts
   for each statement execute function public.forbid_change();
 
+alter table public.accepted_scopes enable row level security;
 alter table public.publication_receipts enable row level security;
 alter table public.dependency_requirements enable row level security;
 
 -- Empty means every edge is proven. A PEDEC edge is proven by the approved, unsuperseded decision itself. Every
--- other edge needs a PEWORK prerequisite in a settled state, a declared requirement, and a current receipt for the
--- prerequisite's current attempt that covers the required paths.
+-- other edge needs a PEWORK prerequisite in a settled state and a declared requirement. For implementation work that
+-- means a paired receipt of the prerequisite's current accepted scope, in which every required path is still the object
+-- the requirement pinned. That comparison is the only equivalence: a later scope that kept those objects also counts.
 create function public.dependency_publication_blockers(p_code text, p_dependencies text[]) returns text[]
 language sql stable security invoker set search_path = public, pg_temp as $$
   select case when p_dependencies is null then array['dependencies-unavailable'] else coalesce((
@@ -156,20 +248,29 @@ language sql stable security invoker set search_path = public, pg_temp as $$
         when prerequisite.state not in ('Review', 'Ready for publication', 'Done')
           then 'prerequisite-unresolved:' || edge.code
         when requirement.dependency_code is null then 'publication-requirement-missing:' || edge.code
+        when requirement.work_scope <> 'implementation' then null
+        when scope.id is null then 'accepted-scope-missing:' || edge.code
+        when scope.attempt <> prerequisite.attempt then 'accepted-scope-wrong-attempt:' || edge.code
+        when scope.rework_event_id <> public.publication_rework_mark(edge.code)
+          then 'accepted-scope-before-rework:' || edge.code
         when receipt.id is null then 'publication-receipt-missing:' || edge.code
         when receipt.status <> 'published' then 'publication-receipt-revoked:' || edge.code
-        when receipt.attempt <> prerequisite.attempt then 'publication-receipt-wrong-attempt:' || edge.code
-        when public.publication_rework_mark(edge.code) > receipt.rework_event_id
-          then 'publication-receipt-before-rework:' || edge.code
-        when requirement.candidate_sha <> receipt.candidate_sha
-          then 'publication-receipt-wrong-candidate:' || edge.code
-        when not receipt.scope_paths @> requirement.required_paths
-          then 'publication-receipt-missing-path:' || edge.code
+        when receipt.policy is distinct from 'paired-main/1' then 'publication-receipt-other-policy:' || edge.code
+        when receipt.attempt <> prerequisite.attempt or receipt.accepted_scope_id <> scope.id
+          then 'publication-receipt-other-scope:' || edge.code
+        when exists (select 1 from unnest(requirement.required_paths) as needed(path)
+               where scope.manifest -> needed.path is distinct from pinned.manifest -> needed.path)
+          then 'required-scope-changed:' || edge.code
       end as reason
       from unnest(p_dependencies) as edge(code)
       left join public.work_items prerequisite on prerequisite.code = edge.code
       left join public.dependency_requirements requirement
         on requirement.dependent_code = p_code and requirement.dependency_code = edge.code
+      left join public.accepted_scopes pinned on pinned.id = requirement.accepted_scope_id
+      left join lateral (
+        select a.* from public.accepted_scopes a
+        where a.work_item_code = edge.code order by a.id desc limit 1
+      ) scope on true
       left join lateral (
         select r.* from public.publication_receipts r
         where r.work_item_code = edge.code order by r.id desc limit 1
@@ -179,28 +280,29 @@ language sql stable security invoker set search_path = public, pg_temp as $$
   ), '{}') end
 $$;
 
--- Admission only: a later revocation does not take a held lease away.
+-- Admission only: work already Claimed or In progress goes on, and a later revocation does not take its lease away.
 create function public.guard_dependency_publication() returns trigger
 language plpgsql volatile set search_path = public, pg_temp as $$
 declare blockers text[];
 begin
-  if new.state <> 'Claimed' then return new; end if;
+  if new.state not in ('Claimed', 'In progress') then return new; end if;
   if tg_op = 'UPDATE' then
-    if old.state = 'Claimed' then return new; end if;
+    if old.state in ('Claimed', 'In progress') then return new; end if;
     if new.dependencies is distinct from old.dependencies then
-      raise exception 'dependency publication: a claim cannot change the dependencies of %', new.code
+      raise exception 'dependency publication: a claim or resume cannot change the dependencies of %', new.code
         using errcode = 'check_violation';
     end if;
   end if;
   if cardinality(new.dependencies) = 0 then return new; end if;
   if current_setting('transaction_isolation') <> 'read committed' then
-    raise exception 'dependency publication: claims require READ COMMITTED' using errcode = '25001';
+    raise exception 'dependency publication: claims and resumes require READ COMMITTED' using errcode = '25001';
   end if;
   perform pg_advisory_xact_lock_shared(174832901, 2222);
-  perform 1 from public.work_items where code = any (new.dependencies) order by code for share;
+  -- NOWAIT: this session holds its own card, and the holder of a prerequisite may be waiting for that one.
+  perform 1 from public.work_items where code = any (new.dependencies) order by code for share nowait;
   blockers := public.dependency_publication_blockers(new.code, new.dependencies);
   if cardinality(blockers) > 0 then
-    raise exception 'dependency publication: % is not claimable: %', new.code, array_to_string(blockers, ', ')
+    raise exception 'dependency publication: % may not start: %', new.code, array_to_string(blockers, ', ')
       using errcode = 'check_violation';
   end if;
   return new;
@@ -215,33 +317,24 @@ create trigger dependency_publication_guard_insert after insert on public.work_i
 do $grants$
 declare role_name text;
 begin
-  revoke all on public.publication_receipts, public.dependency_requirements from public;
-  revoke all on sequence public.publication_receipts_id_seq from public;
-  revoke all on function public.lock_publication_proof() from public;
-  revoke all on function public.guard_dependency_publication() from public;
-  revoke all on function public.stamp_publication_receipt() from public;
-  revoke all on function public.dependency_publication_blockers(text, text[]) from public;
-  revoke all on function public.publication_rework_mark(text) from public;
-  foreach role_name in array array['anon', 'authenticated', 'service_role'] loop
-    if exists (select 1 from pg_roles where rolname = role_name) then
-      execute format('revoke all on public.publication_receipts, public.dependency_requirements from %I', role_name);
-      execute format('revoke all on sequence public.publication_receipts_id_seq from %I', role_name);
-      execute format('revoke all on function public.lock_publication_proof() from %I', role_name);
-      execute format('revoke all on function public.guard_dependency_publication() from %I', role_name);
-      execute format('revoke all on function public.stamp_publication_receipt() from %I', role_name);
-      execute format('revoke all on function public.dependency_publication_blockers(text, text[]) from %I', role_name);
-      execute format('revoke all on function public.publication_rework_mark(text) from %I', role_name);
+  foreach role_name in array array['public', 'anon', 'authenticated', 'service_role'] loop
+    if role_name = 'public' or exists (select 1 from pg_roles where rolname = role_name) then
+      execute format('revoke all on public.accepted_scopes, public.publication_receipts, public.dependency_requirements from %s', role_name);
+      execute format('revoke all on sequence public.accepted_scopes_id_seq, public.publication_receipts_id_seq from %s', role_name);
+      execute format('revoke all on function public.lock_publication_proof(), public.hold_settled_card(text), public.check_accepted_scope(), public.check_publication_receipt(), public.check_dependency_requirement(), public.guard_dependency_publication(), public.dependency_publication_blockers(text, text[]), public.publication_rework_mark(text) from %s', role_name);
     end if;
   end loop;
   if exists (select 1 from pg_roles where rolname = 'service_role') then
-    grant select on public.publication_receipts, public.dependency_requirements to service_role;
+    grant select on public.accepted_scopes, public.publication_receipts, public.dependency_requirements to service_role;
     grant execute on function public.dependency_publication_blockers(text, text[]) to service_role;
     grant execute on function public.publication_rework_mark(text) to service_role;
   end if;
 end
 $grants$;
 
--- The deployed pickup() with one clause changed: the Done-or-Review dependency test became the shared predicate.
+-- The deployed pickup() with three changes. The Done-or-Review dependency test became the shared predicate. Expired
+-- leases are released before a card is locked, as in claim_work_item, so the two cannot wait for each other. The answer
+-- names the edges that were classified as not being implementation work.
 CREATE OR REPLACE FUNCTION public.pickup(p_handle text, p_name text DEFAULT NULL::text, p_lease interval DEFAULT '03:00:00'::interval)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -271,6 +364,8 @@ begin
   if not v_active then
     raise exception 'pickup: agent % is inactive', p_handle using errcode = '42501';
   end if;
+
+  perform public.release_expired_leases();
 
   select w.code into v_code
   from public.work_items w
@@ -318,6 +413,9 @@ begin
     'body_truncated', length(r.body) > 2000,
     'evidence_tail', right(coalesce(r.evidence, ''), 800),
     'review_dependencies', to_jsonb(v_review),
+    'non_implementation_dependencies', (select coalesce(jsonb_object_agg(q.dependency_code, q.work_scope || ': ' || q.note), '{}')
+      from public.dependency_requirements q
+      where q.dependent_code = r.code and q.dependency_code = any (r.dependencies) and q.work_scope <> 'implementation'),
     'next', 'Run: npm run king:landed -- ' || r.code || '. Follow the Next line it prints; if it says Stop (already delivered), call pickup_skip(handle, code, reason). Otherwise work from the repository (AGENTS.md). The lease ends at lease_until and King then releases the ticket; for longer work run: select public.renew_lease(''' || r.code || ''', ''' || v_agent || '''::uuid, interval ''2 hours'');'
   );
 end
