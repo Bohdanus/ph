@@ -6,6 +6,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # A draft is not tested: validate-dispatch stops it before the expensive jobs. ready_for_review starts the full run
+    # on an unchanged head, and converted_to_draft supersedes a run already in flight.
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   repository_dispatch:
     types: [mirror-e2e-full]
 
@@ -36,8 +39,18 @@ jobs:
           EXPECTED_WORKFLOW_SHA: ${{ github.event.client_payload.expected_workflow_sha }}
           WORKFLOW_SHA: ${{ github.sha }}
           REF: ${{ github.ref }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
         shell: bash
         run: |
+          # Every expensive job needs this one, so stopping here keeps a draft off the hosted runners. It fails rather
+          # than skips: the `ci` check must never be green for a run that tested nothing.
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            case "$PR_DRAFT" in
+              false) ;;
+              true) echo "::error title=DRAFT_NOT_QUALIFIED::A draft is not tested. Mark it ready for review to run CI."; exit 1 ;;
+              *) echo "Refusing a pull request whose draft state cannot be read" >&2; exit 1 ;;
+            esac
+          fi
           if [[ "$GITHUB_EVENT_NAME" == "repository_dispatch" ]]; then
             [[ "$GITHUB_REPOSITORY" == "Bohdanus/ph" ]] || { echo "Refusing mirror validation outside Bohdanus/ph" >&2; exit 1; }
             [[ "$REF" == "refs/heads/main" ]] || { echo "Refusing mirror validation outside trusted main" >&2; exit 1; }

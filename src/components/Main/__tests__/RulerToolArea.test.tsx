@@ -10,6 +10,7 @@ import {
 import { RulerToolArea } from '../RulerToolArea.tsx';
 
 const h = vi.hoisted(() => ({
+  dimensions: { current: { offsetX: 0, offsetY: 0, scale: 1 } },
   dispatch: vi.fn(),
   getLocalCoords: vi.fn<() => { x: number; y: number }>(() => ({ x: 0, y: 0 })),
   isPointerDownValid: vi.fn<(_event: { pointerId: number }) => boolean>((_event) => true),
@@ -91,7 +92,7 @@ const releasePointer = () => {
 vi.mock('../../../hooks/usePointerPosition.ts', () => ({
   usePointerPosition: () => ({
     pointerIdRef: h.trackedPointerId,
-    dimensionsRef: { current: { offsetX: 0, offsetY: 0, scale: 1 } },
+    dimensionsRef: h.dimensions,
     getLocalCoords: h.getLocalCoords,
     isMouseDown: { current: false },
     releasePointer,
@@ -157,6 +158,7 @@ describe('RulerToolArea', () => {
     storeState.documentFrame = { x: 0, y: 0, width: 800, height: 600 };
     storeState.totalSize = { width: 800, height: 600 };
     storeState.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true };
+    h.dimensions.current.scale = 1;
     displayState.fit = 1;
     displayState.dpr = 1;
     strokes.length = 0;
@@ -1040,7 +1042,36 @@ describe('RulerToolArea', () => {
     expect(lineAt(el)).toEqual(standing);
   });
 
-  it('honours a hit radius that is reachable, in document pixels', () => {
+  it('honours a hit radius that is reachable, in screen pixels', () => {
     expect(RULER_ENDPOINT_HIT_RADIUS).toBeGreaterThan(0);
+  });
+
+  it.each([
+    [0.125, 1],
+    [0.5, 1],
+    [1, 2],
+    [2, 2],
+  ])('at fit %f and view zoom %f takes hold within 8 screen pixels of the line (PEWORK-2213)', (fit, zoom) => {
+    h.dimensions.current.scale = fit;
+    storeState.viewState = { ...storeState.viewState, zoom };
+    const screen = (px: number) => px / (fit * zoom);
+    const { container: el } = renderArea();
+    act(() => drag(el, { x: 100, y: 200 }, { x: 400, y: 200 }));
+
+    // The body: carries the whole line.
+    act(() => drag(el, { x: 250, y: 200 + screen(4) }, { x: 250, y: 250 + screen(4) }));
+    expect(lineAt(el)).toEqual({ start: { x: 100, y: 250 }, end: { x: 400, y: 250 } });
+
+    // An end: pulls that end, which keeps its offset from the pointer.
+    act(() => drag(el, { x: 400 + screen(4), y: 250 }, { x: 420 + screen(4), y: 300 }));
+    expect(lineAt(el)).toEqual({ start: { x: 100, y: 250 }, end: { x: 420, y: 300 } });
+
+    // Alt on an end: pulls a second leg from it.
+    act(() => drag(el, { x: 100 - screen(4), y: 250 }, { x: 100, y: 400 }, { altKey: true }));
+    expect(lineAt(el)?.legEnd).toEqual({ x: 100, y: 400 });
+
+    // Twelve screen pixels off the line: a fresh measurement.
+    act(() => drag(el, { x: 100 - screen(12), y: 250 }, { x: 300, y: 500 }));
+    expect(lineAt(el)).toEqual({ start: { x: 100 - screen(12), y: 250 }, end: { x: 300, y: 500 } });
   });
 });

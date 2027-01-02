@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Curves from '../Curves.tsx';
 import { IDENTITY_CURVES, normalizeCurvesAdjustment } from '../../../../util/curves-adjust.ts';
@@ -36,24 +36,34 @@ vi.mock('../../../../contexts/useCurrentTool.tsx', async () => {
   };
 });
 vi.mock('../../../../hooks/useApplyCurves.ts', () => ({
-  useApplyCurves: () => ({ applyCurves: vi.fn(), refusal: null, status: null, fence: 'fence' }),
+  useApplyCurves: () => ({
+    applyCurves: vi.fn(() => Promise.resolve({ ok: true })),
+    refusal: null,
+    status: null,
+    fence: 'fence',
+  }),
 }));
 
-const fire = (type: string, x: number, y: number) => {
-  act(() => {
-    screen.getByTestId('curve-editor').dispatchEvent(
-      new PointerEvent(type, {
-        bubbles: true,
-        pointerId: 1,
-        isPrimary: true,
-        pointerType: 'mouse',
-        button: 0,
-        clientX: x,
-        clientY: y,
-      })
-    );
-  });
+const dispatch = (type: string, x: number, y: number, pointerId = 1) => {
+  screen.getByTestId('curve-editor').dispatchEvent(
+    new PointerEvent(type, {
+      bubbles: true,
+      pointerId,
+      isPrimary: true,
+      pointerType: 'mouse',
+      button: 0,
+      clientX: x,
+      clientY: y,
+    })
+  );
 };
+const fire = (type: string, x: number, y: number, pointerId = 1) => act(() => dispatch(type, x, y, pointerId));
+
+/** The RGB knots in whole plot percent, x to the right and y upwards. */
+const drawn = () =>
+  normalizeCurvesAdjustment((store.holder.args as { curves?: unknown }).curves).rgb.map((knot) =>
+    knot.map((value) => Math.round(value * 100))
+  );
 
 beforeEach(() => {
   store.holder.args = { toolName: 'curves', curves: IDENTITY_CURVES };
@@ -112,5 +122,100 @@ describe('Curves knot drag that is still held', () => {
     fire('pointermove', 60, 40);
     const knots = normalizeCurvesAdjustment((store.holder.args as { curves?: unknown }).curves).rgb;
     expect(knots[1]).toEqual([0.6, 0.6]);
+  });
+});
+
+describe('Curves knot release', () => {
+  const ends = [
+    [0, 0],
+    [100, 100],
+  ];
+
+  it('applies the release position when it differs from the last move', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    fire('pointermove', 60, 40);
+    fire('pointerup', 75, 25);
+    expect(drawn()).toEqual([ends[0], [75, 75], ends[1]]);
+  });
+
+  it('applies the release position when no move was reported at all', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    fire('pointerup', 75, 25);
+    expect(drawn()).toEqual([ends[0], [75, 75], ends[1]]);
+  });
+
+  it('does not pull a knot to a click beside it', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    fire('pointerup', 50, 50);
+    fire('pointerdown', 52, 52);
+    fire('pointerup', 52, 52);
+    expect(drawn()).toEqual([ends[0], [50, 50], ends[1]]);
+  });
+
+  it('moves an end knot on release, vertically only, and clamps a release outside the plot', () => {
+    render(<Curves />);
+    fire('pointerdown', 0, 100);
+    fire('pointerup', 40, 80);
+    expect(drawn()).toEqual([[0, 20], ends[1]]);
+    fire('pointerdown', 0, 80);
+    fire('pointerup', -30, 400);
+    expect(drawn()).toEqual(ends);
+  });
+
+  it('takes no position from a cancel or from another pointer', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    fire('pointermove', 60, 40);
+    fire('pointerup', 90, 10, 2);
+    fire('pointercancel', 75, 25);
+    fire('pointerup', 75, 25);
+    expect(drawn()).toEqual([ends[0], [60, 60], ends[1]]);
+  });
+
+  it('moves the added knot when the move and release arrive before a re-render', () => {
+    render(<Curves />);
+    act(() => {
+      dispatch('pointerdown', 50, 50);
+      dispatch('pointermove', 60, 40);
+      dispatch('pointerup', 75, 25);
+    });
+    expect(drawn()).toEqual([ends[0], [75, 75], ends[1]]);
+  });
+
+  it('holds no drag when the pointer cannot be captured, and the next press starts one', () => {
+    render(<Curves />);
+    const editor = screen.getByTestId('curve-editor');
+    editor.setPointerCapture = () => {
+      throw new DOMException('no active pointer', 'NotFoundError');
+    };
+    fire('pointerdown', 50, 50);
+    fire('pointermove', 60, 40);
+    expect(drawn()).toEqual([ends[0], [50, 50], ends[1]]);
+    editor.setPointerCapture = () => {};
+    fire('pointerdown', 20, 70, 2);
+    fire('pointerup', 25, 65, 2);
+    expect(drawn()).toEqual([ends[0], [25, 35], [50, 50], ends[1]]);
+  });
+});
+
+describe('Curves knot drag across a replaced draft', () => {
+  it.each(['curves-reset', 'curves-apply'])('ends at %s, so its release edits nothing', async (button) => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    // Off the diagonal: a curve that is still the identity leaves both buttons disabled.
+    fire('pointermove', 60, 20);
+    await act(async () => {
+      fireEvent.click(screen.getByTestId(button));
+    });
+    expect(drawn()).toHaveLength(2);
+    fire('pointermove', 70, 30);
+    fire('pointerup', 80, 20);
+    expect(drawn()).toEqual([
+      [0, 0],
+      [100, 100],
+    ]);
   });
 });

@@ -615,6 +615,28 @@ describe('ColorSamplerToolArea', () => {
     expect(samplersAt(el)).toEqual([{ id: 1, point: { x: 300, y: 320 }, color: '#1a2b3c' }]);
   });
 
+  it.each([
+    [0.125, 1],
+    [0.5, 1],
+    [1, 2],
+    [2, 2],
+  ])('at fit %f and view zoom %f grabs within 8 screen pixels and places beyond them (PEWORK-2213)', (fit, zoom) => {
+    h.dimensions.current.scale = fit;
+    storeState.viewState = { ...storeState.viewState, zoom };
+    const screen = (px: number) => px / (fit * zoom);
+    const { container: el } = renderArea();
+    click(el, { x: 200, y: 200 });
+
+    drag(el, { x: 200 + screen(4), y: 200 }, { x: 300, y: 320 });
+    expect(samplersAt(el).map((sampler) => sampler.point)).toEqual([{ x: 300, y: 320 }]);
+
+    click(el, { x: 300 + screen(12), y: 320 });
+    expect(samplersAt(el)).toHaveLength(2);
+
+    click(el, { x: 300 - screen(4), y: 320 }, { altKey: true });
+    expect(samplersAt(el).map((sampler) => sampler.id)).toEqual([2]);
+  });
+
   it('places a SECOND sampler for a press beyond the eight pixel hit radius', () => {
     const { container: el } = renderArea();
     click(el, { x: 200, y: 200 });

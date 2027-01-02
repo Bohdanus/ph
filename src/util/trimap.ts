@@ -63,17 +63,25 @@ const distanceTransform1d = (f: Float64Array, n: number, out: Float64Array, v: I
   }
 };
 
-/** Squared distance from every pixel to the nearest pixel whose `target` byte is 1. */
-const squaredDistanceTo = (target: Uint8Array, width: number, height: number): Float64Array => {
-  const size = Math.max(width, height);
-  const f = new Float64Array(size);
-  const d = new Float64Array(size);
-  const v = new Int32Array(size);
-  const z = new Float64Array(size + 1);
-  const grid = new Float64Array(width * height);
-  for (let i = 0; i < grid.length; i++) grid[i] = target[i] ? 0 : INFINITY_SQUARED;
+/** The buffers one distance pass needs. The two passes of a signed distance field share one set. */
+interface DistanceScratch {
+  grid: Float64Array;
+  f: Float64Array;
+  d: Float64Array;
+  v: Int32Array;
+  z: Float64Array;
+}
+
+/** Fills `grid` with the squared distance from every pixel to the nearest pixel of the `targetClass` side. */
+const squaredDistanceTo = (
+  inside: Uint8Array,
+  targetClass: boolean,
+  width: number,
+  height: number,
+  { grid, f, d, v, z }: DistanceScratch
+): void => {
   for (let x = 0; x < width; x++) {
-    for (let y = 0; y < height; y++) f[y] = grid[y * width + x];
+    for (let y = 0; y < height; y++) f[y] = Boolean(inside[y * width + x]) === targetClass ? 0 : INFINITY_SQUARED;
     distanceTransform1d(f, height, d, v, z);
     for (let y = 0; y < height; y++) grid[y * width + x] = d[y];
   }
@@ -82,7 +90,6 @@ const squaredDistanceTo = (target: Uint8Array, width: number, height: number): F
     distanceTransform1d(f, width, d, v, z);
     for (let x = 0; x < width; x++) grid[y * width + x] = d[x];
   }
-  return grid;
 };
 
 /** Exact signed distance to the `threshold` contour of the coarse selection (negative inside). */
@@ -95,14 +102,11 @@ export const signedDistanceField = (
   assertSize(selection.length, width, height, 'selection');
   const count = width * height;
   const inside = new Uint8Array(count);
-  const outside = new Uint8Array(count);
   let insideCount = 0;
   for (let i = 0; i < count; i++) {
     if (selection[i] >= threshold) {
       inside[i] = 1;
       insideCount++;
-    } else {
-      outside[i] = 1;
     }
   }
   const phi = new Float32Array(count);
@@ -110,11 +114,19 @@ export const signedDistanceField = (
   const far = width + height;
   if (insideCount === 0) return phi.fill(far);
   if (insideCount === count) return phi.fill(-far);
-  const toInside = squaredDistanceTo(inside, width, height);
-  const toOutside = squaredDistanceTo(outside, width, height);
-  for (let i = 0; i < count; i++) {
-    phi[i] = inside[i] ? -(Math.sqrt(toOutside[i]) - 0.5) : Math.sqrt(toInside[i]) - 0.5;
-  }
+  const size = Math.max(width, height);
+  const scratch: DistanceScratch = {
+    grid: new Float64Array(count),
+    f: new Float64Array(size),
+    d: new Float64Array(size),
+    v: new Int32Array(size),
+    z: new Float64Array(size + 1),
+  };
+  // A pixel only needs its distance to the other class, so one grid serves both sides in turn.
+  squaredDistanceTo(inside, true, width, height, scratch);
+  for (let i = 0; i < count; i++) if (!inside[i]) phi[i] = Math.sqrt(scratch.grid[i]) - 0.5;
+  squaredDistanceTo(inside, false, width, height, scratch);
+  for (let i = 0; i < count; i++) if (inside[i]) phi[i] = -(Math.sqrt(scratch.grid[i]) - 0.5);
   return phi;
 };
 
@@ -166,9 +178,9 @@ export const smartRadiusMap = (
       iyy[i] = gy * gy;
     }
   }
-  const box = (source: Float64Array): Float64Array => {
-    const tmp = new Float64Array(count);
-    const result = new Float64Array(count);
+  // The window mean of `plane`, written back into it: the vertical pass reads only `tmp`.
+  const tmp = new Float64Array(count);
+  const box = (source: Float64Array): void => {
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         let sum = 0;
@@ -192,19 +204,18 @@ export const smartRadiusMap = (
           sum += tmp[yy * width + x];
           n++;
         }
-        result[y * width + x] = sum / n;
+        source[y * width + x] = sum / n;
       }
     }
-    return result;
   };
-  const jxx = box(ixx);
-  const jxy = box(ixy);
-  const jyy = box(iyy);
+  box(ixx);
+  box(ixy);
+  box(iyy);
   for (let i = 0; i < count; i++) {
-    const energy = jxx[i] + jyy[i];
+    const energy = ixx[i] + iyy[i];
     if (!(energy > 1e-12)) continue;
-    const difference = jxx[i] - jyy[i];
-    const coherence = Math.min(1, (difference * difference + 4 * jxy[i] * jxy[i]) / (energy * energy));
+    const difference = ixx[i] - iyy[i];
+    const coherence = Math.min(1, (difference * difference + 4 * ixy[i] * ixy[i]) / (energy * energy));
     out[i] = lo + (maxRadius - lo) * (1 - coherence) * smoothstep01(0, energyScale, energy);
   }
   return out;

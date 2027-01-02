@@ -352,6 +352,39 @@ describe('EllipticalSelectionToolArea', () => {
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
+  it.each([
+    [0, false],
+    [1, true],
+  ])('releases a repositioned draft at x=%i with positive area=%s', (endX, commits) => {
+    const previous = { ...coveringSelection(), pos: { x: 150, y: 90, width: 10, height: 10 } };
+    previous.points = [
+      [
+        { x: 0, y: 0 },
+        { x: 10, y: 0 },
+        { x: 10, y: 10 },
+        { x: 0, y: 10 },
+      ],
+    ];
+    storeState.selections = [previous];
+    storeState.activeSelectionId = previous.id;
+    storeState.documentFrame = { x: 30, y: 40, width: 200, height: 120 };
+    const toolArea = renderArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+    fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 40, clientY: 40 });
+    setTemporaryHandActive(true);
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: endX, clientY: 40 });
+    expect(selectionEdits()).toHaveLength(commits ? 1 : 0);
+    expect(storeState.selections).toEqual([previous]);
+    expect(isDocumentGestureOpen()).toBe(false);
+    if (commits) {
+      const points = getSelectionAbsolutePoints(singleSelectionEdit().payload.updates.selections.at(-1)!);
+      expect(Math.min(...points.map((p) => p.x))).toBeCloseTo(30);
+      expect(Math.max(...points.map((p) => p.x))).toBeCloseTo(31);
+    } else {
+      expect(dispatchMock).toHaveBeenCalledWith({ type: 'CANCEL_SELECTION_DRAFT' });
+    }
+  });
+
   it('cancels an unfinished create draft and releases ownership when the area unmounts', () => {
     const { container, unmount } = render(
       <EllipticalSelectionToolArea className="test-elliptical-selection-area" overlayCtxRef={{ current: null }} />
@@ -402,6 +435,43 @@ describe('EllipticalSelectionToolArea', () => {
     const [moved] = singleSelectionEdit().payload.updates.selections;
     expect(moved.pos).toEqual({ x: 20, y: 20, width: 200, height: 120 });
     expect(moved.pos).not.toEqual(baseline.pos);
+  });
+
+  // A cropped document, so canvas and document coordinates differ: client (70, 20) is document (100, 60).
+  it.each([
+    ['no move at all', [], [110, 60], { x: 40, y: 40 }],
+    ['the release farther than the last move', [[90, 40]], [130, 80], { x: 60, y: 60 }],
+    ['the release back past the press', [[130, 60]], [50, 0], { x: -20, y: -20 }],
+  ])('moves the selection to the release coordinate with %s', (_path, moves, [upX, upY], pos) => {
+    storeState.documentFrame = { x: 30, y: 40, width: 200, height: 120 };
+    storeState.selections = [coveringSelection()];
+    storeState.activeSelectionId = 'selection-1';
+    const toolArea = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 70, clientY: 20 });
+    for (const [clientX, clientY] of moves as number[][]) {
+      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX, clientY });
+    }
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: upX, clientY: upY });
+
+    const [moved] = singleSelectionEdit().payload.updates.selections;
+    expect(moved.pos).toEqual({ ...pos, width: 200, height: 120 });
+    expect(moved.points).toEqual(storeState.selections[0].points);
+    expect(draftDispatches()).toEqual([]);
+    expect(readSelectionDragPreview()).toBeNull();
+  });
+
+  it('commits nothing when the release is back at the press, whatever the last move said', () => {
+    storeState.selections = [coveringSelection()];
+    storeState.activeSelectionId = 'selection-1';
+    const toolArea = renderArea();
+
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+    fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 160, clientY: 100 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+
+    expect(selectionEdits()).toEqual([]);
+    expect(readSelectionDragPreview()).toBeNull();
   });
 
   it('commits the whole drag for a move drag whose frames all travel the same way', () => {

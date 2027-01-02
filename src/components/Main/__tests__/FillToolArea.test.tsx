@@ -581,6 +581,21 @@ describe('FillToolArea', () => {
     expect(pixelAt(raster, 4, 3, 0)).toEqual([255, 0, 0, 255]);
   });
 
+  it.each([
+    ['the Paint Bucket', { toolName: 'paint-bucket', alpha: 0 }],
+    ['the Paint Bucket over All Layers', { toolName: 'paint-bucket', alpha: 0, sampleAllLayers: true }],
+    ['the Magic Eraser', { toolName: 'magic-eraser', alpha: 0 }],
+    ['a negative opacity', { toolName: 'paint-bucket', alpha: -0.5 }],
+  ])('does no pixel work for a click that can write nothing: %s', (_name, args) => {
+    installPixelCanvases();
+    toolState.toolArgs = { ...toolState.toolArgs, ...args };
+
+    click(renderArea(), 1, 1);
+
+    expect(getContextSpy).not.toHaveBeenCalled();
+    expect(committed).toHaveLength(0);
+  });
+
   it('partially fills at Opacity 0.5 rather than painting all or nothing', () => {
     installPixelCanvases();
     toolState.toolArgs = { ...toolState.toolArgs, alpha: 0.5 };
@@ -781,6 +796,19 @@ describe('the Magic Eraser on the Background', () => {
 
     expect(conversions).toHaveLength(0);
     expect(committed).toHaveLength(0);
+  });
+
+  it('reads nothing and keeps an earlier notice when the click would erase nothing', () => {
+    const NoticeProbe = () => <p data-testid="notice">{useCommandStatus()?.refusal.message ?? ''}</p>;
+    render(<NoticeProbe />);
+    act(() => reportCommandRefusal({ code: 'locked', message: 'An earlier notice' }, 'earlier-scope'));
+    toolState.toolArgs = { ...toolState.toolArgs, alpha: 0 };
+
+    click(renderArea(), 1, 2);
+
+    expect(getContextSpy).not.toHaveBeenCalled();
+    expect(screen.getByTestId('notice')).toHaveTextContent('An earlier notice');
+    act(() => clearCommandStatus());
   });
 
   it.each([

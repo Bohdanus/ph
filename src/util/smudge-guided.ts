@@ -53,8 +53,9 @@ export const guidedApron = (radius: number): number => 2 * Math.max(1, Math.ceil
 const luminance = (r: number, g: number, b: number): number => 0.2126 * r + 0.7152 * g + 0.0722 * b;
 
 /**
- * Border-normalised box mean of one plane, in place of `output`.
- * `scratch` must hold `max(width, height) + 1` doubles.
+ * Border-normalised box mean of one plane. Input and output may be the same private plane.
+ * Each row/column prefix is complete before its values are overwritten, preserving the
+ * Float32 store between passes. `scratch` must hold `max(width, height) + 1` doubles.
  */
 const boxMean = (
   input: Float32Array,
@@ -62,7 +63,6 @@ const boxMean = (
   height: number,
   radius: number,
   output: Float32Array,
-  intermediate: Float32Array,
   scratch: Float64Array
 ): void => {
   for (let y = 0; y < height; y++) {
@@ -72,13 +72,13 @@ const boxMean = (
     for (let x = 0; x < width; x++) {
       const left = Math.max(0, x - radius);
       const right = Math.min(width - 1, x + radius);
-      intermediate[row + x] = (scratch[right + 1] - scratch[left]) / (right - left + 1);
+      output[row + x] = (scratch[right + 1] - scratch[left]) / (right - left + 1);
     }
   }
 
   for (let x = 0; x < width; x++) {
     scratch[0] = 0;
-    for (let y = 0; y < height; y++) scratch[y + 1] = scratch[y] + intermediate[y * width + x];
+    for (let y = 0; y < height; y++) scratch[y + 1] = scratch[y] + output[y * width + x];
     for (let y = 0; y < height; y++) {
       const top = Math.max(0, y - radius);
       const bottom = Math.min(height - 1, y + radius);
@@ -111,20 +111,14 @@ export const splitLowHigh = (
   }
 
   const scratch = new Float64Array(Math.max(width, height) + 1);
-  const intermediate = new Float32Array(pixelCount);
   const meanGuide = new Float32Array(pixelCount);
   const variance = new Float32Array(pixelCount);
-  const product = new Float32Array(pixelCount);
-  const channel = new Float32Array(pixelCount);
-  const meanChannel = new Float32Array(pixelCount);
   const coefficientA = new Float32Array(pixelCount);
   const coefficientB = new Float32Array(pixelCount);
-  const meanA = new Float32Array(pixelCount);
-  const meanB = new Float32Array(pixelCount);
 
-  boxMean(guide, width, height, radius, meanGuide, intermediate, scratch);
-  for (let pixel = 0; pixel < pixelCount; pixel++) product[pixel] = guide[pixel] * guide[pixel];
-  boxMean(product, width, height, radius, variance, intermediate, scratch);
+  boxMean(guide, width, height, radius, meanGuide, scratch);
+  for (let pixel = 0; pixel < pixelCount; pixel++) variance[pixel] = guide[pixel] * guide[pixel];
+  boxMean(variance, width, height, radius, variance, scratch);
   for (let pixel = 0; pixel < pixelCount; pixel++) {
     // Cancellation can leave a tiny negative variance; it must never reach the divisor.
     variance[pixel] = Math.max(0, variance[pixel] - meanGuide[pixel] * meanGuide[pixel]);
@@ -139,26 +133,29 @@ export const splitLowHigh = (
       continue;
     }
     for (let pixel = 0; pixel < pixelCount; pixel++) {
-      channel[pixel] = data[pixel * 4 + component];
-      product[pixel] = guide[pixel] * channel[pixel];
+      coefficientB[pixel] = data[pixel * 4 + component];
+      coefficientA[pixel] = guide[pixel] * coefficientB[pixel];
     }
-    boxMean(channel, width, height, radius, meanChannel, intermediate, scratch);
-    boxMean(product, width, height, radius, coefficientA, intermediate, scratch);
+    // The two private coefficient planes first hold the channel and guide-product means.
+    boxMean(coefficientB, width, height, radius, coefficientB, scratch);
+    boxMean(coefficientA, width, height, radius, coefficientA, scratch);
 
     for (let pixel = 0; pixel < pixelCount; pixel++) {
-      const covariance = coefficientA[pixel] - meanGuide[pixel] * meanChannel[pixel];
+      const covariance = coefficientA[pixel] - meanGuide[pixel] * coefficientB[pixel];
       const a = covariance / (variance[pixel] + epsilon);
       coefficientA[pixel] = a;
-      coefficientB[pixel] = meanChannel[pixel] - a * meanGuide[pixel];
+      // Use the unrounded local a, not the value just stored in the Float32 plane.
+      coefficientB[pixel] = coefficientB[pixel] - a * meanGuide[pixel];
     }
-    boxMean(coefficientA, width, height, radius, meanA, intermediate, scratch);
-    boxMean(coefficientB, width, height, radius, meanB, intermediate, scratch);
+    boxMean(coefficientA, width, height, radius, coefficientA, scratch);
+    boxMean(coefficientB, width, height, radius, coefficientB, scratch);
 
     for (let pixel = 0; pixel < pixelCount; pixel++) {
-      const filtered = meanA[pixel] * guide[pixel] + meanB[pixel];
-      const detail = channel[pixel] - filtered;
+      const filtered = coefficientA[pixel] * guide[pixel] + coefficientB[pixel];
+      const channel = data[pixel * 4 + component];
+      const detail = channel - filtered;
       const clamped = Math.max(-detailClamp, Math.min(detailClamp, detail));
-      low[pixel * 4 + component] = channel[pixel] - clamped;
+      low[pixel * 4 + component] = channel - clamped;
       high[pixel * 4 + component] = clamped;
     }
   }

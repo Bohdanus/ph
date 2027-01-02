@@ -393,7 +393,9 @@ function moduleCacheHoldings(): readonly unknown[] {
     ...selectionOutlineCacheHoldings(),
     ...decodedMaskCacheHoldings(),
     ...bandLutCacheHoldings(),
-    ...nestedMaterializationKeys(),
+    // Listed by recency, so a cache hit alone would move the roots compared by position. A key is only its text: sorted,
+    // the same keys read the same.
+    ...[...nestedMaterializationKeys()].sort(),
   ];
 }
 

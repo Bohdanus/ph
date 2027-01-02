@@ -46,7 +46,7 @@ type EllipseDrag =
       /** The last computed path, so the commit is the preview rather than a second guess. */
       previewPoints: Point[] | null;
     }
-  | { mode: 'move'; pointerId: number | null; origin: Point; baseline: Selection; preview: Selection };
+  | { mode: 'move'; pointerId: number | null; origin: Point; baseline: Selection };
 
 /**
  * The live marquee, drawn as a closed path.
@@ -158,6 +158,12 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
     drag.previewPoints = params ? ellipsePointsFromDrag(params, totalSize) : null;
   }
 
+  /** The grabbed selection where this event puts it, measured from the press: nothing accumulates from move to move. */
+  function movedTo(drag: Extract<EllipseDrag, { mode: 'move' }>, event: PointerEvent<HTMLDivElement>): Selection {
+    const point = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
+    return moveSelectionByDelta(drag.baseline, { x: point.x - drag.origin.x, y: point.y - drag.origin.y });
+  }
+
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || !args) return;
     const pointerId = typeof event.pointerId === 'number' ? event.pointerId : null;
@@ -182,7 +188,6 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
         pointerId,
         origin: documentStart,
         baseline: activeSelection,
-        preview: activeSelection,
       };
       redrawOverlay();
       return;
@@ -221,11 +226,7 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
 
     if (!isPointerMoveValid(event)) return;
 
-    const documentPoint = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
-    const delta = { x: documentPoint.x - drag.origin.x, y: documentPoint.y - drag.origin.y };
-    const preview = moveSelectionByDelta(drag.preview, delta);
-    drag.origin = documentPoint;
-    drag.preview = preview;
+    const preview = movedTo(drag, event);
     // The ants canvas is what follows the selection, not this overlay. It owns the committed
     // border and reads this channel every frame, painting `preview` in place of the committed one
     // with the dash offset held, so the ants freeze rather than crawl away from the pointer
@@ -251,12 +252,14 @@ export const EllipticalSelectionToolArea = ({ className, overlayCtxRef }: Ellipt
     clearSelectionDragPreview();
 
     if (drag.mode === 'move') {
+      // Read from the release, which can be where no move was delivered.
+      const moved = movedTo(drag, event);
       // Gated on GEOMETRY, not on the drag having happened: both move builders bump
       // `metadata.movedAtVersion` on every call, so a deep comparison of the dragged
       // selection against its baseline could never report "unchanged", and every
       // `COMMIT_DOCUMENT_EDIT` marks the document dirty and adds an undo step.
-      if (!hasSameSelectionGeometry(drag.baseline, drag.preview)) {
-        commitSelection(drag.preview, 'move');
+      if (!hasSameSelectionGeometry(drag.baseline, moved)) {
+        commitSelection(moved, 'move');
       }
       return;
     }

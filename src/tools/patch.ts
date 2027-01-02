@@ -50,14 +50,23 @@ export const patch =
           { x: Math.round(donorPoint.x + (x - rect.left)), y: Math.round(donorPoint.y + (y - rect.top)) },
           size
         );
+      const geometry = [sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height, donorPoint.x, donorPoint.y];
+      // Nothing is concluded from unproven geometry: it takes the whole-copy path below.
+      const proven =
+        geometry.every(Number.isFinite) &&
+        Number.isInteger(size.width) &&
+        Number.isInteger(size.height) &&
+        Object.values(rect).every(Number.isSafeInteger);
+      // A selection wholly off the raster writes nothing, so it needs no donor copy and no solve. The read is still written
+      // back: the round trip through the canvas is what such a Patch has always done to the layer.
+      if (proven && (target.left > target.right || target.top > target.bottom)) {
+        ctx.putImageData(image, 0, 0);
+        return [canvas];
+      }
       // The rounding and clamping in donorPixel are monotone, so the donors of the two target corners bound every donor
-      // read while writing; the drag distance alone does not, because clamping can bring a far donor back. Nothing is
-      // bounded for unproven geometry.
+      // read while writing; the drag distance alone does not, because clamping can bring a far donor back.
       const donorBounds = () => {
-        const geometry = [sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height, donorPoint.x, donorPoint.y];
-        if (!geometry.every(Number.isFinite) || !Number.isInteger(size.width) || !Number.isInteger(size.height))
-          return null;
-        if (target.left > target.right || target.top > target.bottom) return null;
+        if (!proven) return null;
         const first = donorPixel(target.left, target.top);
         const last = donorPixel(target.right, target.bottom);
         return { left: first.x, top: first.y, right: last.x, bottom: last.y };

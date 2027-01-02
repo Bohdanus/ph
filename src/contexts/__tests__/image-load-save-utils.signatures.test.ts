@@ -1130,8 +1130,56 @@ describe('loadImageFile rejection paths', () => {
     const result = await loadDocumentFile(file);
     expect(result).toMatchObject({ fileName: 'flat.svg', image: decoders.image });
 
-    expect(decoders.readerInput?.type).toBe('image/png');
-    expect(decoders.readerInput?.size).toBe(atob(tinyPngDataUrl.split(',')[1]).length);
+    // The checked PNG goes to the native decoder by object URL, not through a second base64 copy.
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(1);
+    const source = decoders.objectUrls[0].source as Blob;
+    expect(source.type).toBe('image/png');
+    expect(source.size).toBe(atob(tinyPngDataUrl.split(',')[1]).length);
+    expect(decoders.imageSrc).toBe(decoders.objectUrls[0].url);
+    expect(decoders.revokedObjectUrls).toEqual([decoders.objectUrls[0].url]);
+  });
+
+  it('releases the object URL of a flattened PNG that fails to decode or decodes to a bad size', async () => {
+    const decoders = installBrowserDecoders();
+    decoders.imageMode = 'error';
+    await expect(loadImageFile(flattenedSvgFile(1, 1), 'image/svg+xml')).rejects.toThrow('Failed to load image');
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
+
+    vi.restoreAllMocks();
+    const oversized = installBrowserDecoders({ width: 20_000, height: 20_000 });
+    await expect(loadImageFile(flattenedSvgFile(1, 1), 'image/svg+xml')).rejects.toThrow();
+    expect(oversized.revokedObjectUrls).toEqual(['blob:decoded-1']);
+    expect(oversized.reader).toBeUndefined();
+  });
+
+  it('opens a flattened SVG whose embedded PNG is several megabytes', async () => {
+    const decoders = installBrowserDecoders();
+    // Built with Buffer: spreading millions of bytes into String.fromCharCode overflows the stack by itself.
+    const png = pngFileBytes(3, 2, [pngChunk('teSt', new Uint8Array(8 * 1024 * 1024))]);
+    const file = flattenedSvgFile(3, 2, `data:image/png;base64,${Buffer.from(png).toString('base64')}`);
+
+    await loadDocumentFile(file);
+
+    const source = decoders.objectUrls[0].source as Blob;
+    expect(source.type).toBe('image/png');
+    expect(source.size).toBe(png.length);
+    expect(decoders.reader).toBeUndefined();
+  });
+
+  it.each([
+    ['a length that is not a multiple of four', (base64: string) => base64.slice(0, -1)],
+    ['padding in the middle', (base64: string) => `${base64.slice(0, 20)}=${base64.slice(21)}`],
+    ['three padding characters', (base64: string) => `${base64.slice(0, -3)}===`],
+    ['a character outside the alphabet', (base64: string) => `${base64.slice(0, 20)}-${base64.slice(21)}`],
+  ])('does not take the embedded PNG path for base64 with %s', async (_name, damage) => {
+    const decoders = installBrowserDecoders();
+    const [prefix, base64] = pngDataUrl(3, 2).split(',') as [string, string];
+    const file = flattenedSvgFile(3, 2, `${prefix},${damage(base64)}`);
+
+    // Not our own wrapper any more, so the general SVG path refuses the embedded resource.
+    await expect(loadDocumentFile(file)).rejects.toThrow('embedded resource that cannot be safely preflighted');
+    expect(decoders.reader).toBeUndefined();
   });
 
   it('uses the same bounded PNG path for direct SVG image loading', async () => {
@@ -1141,7 +1189,7 @@ describe('loadImageFile rejection paths', () => {
     const image = await loadImageFile(file, 'image/svg+xml');
     expect(image).toBe(decoders.image);
 
-    expect(decoders.readerInput?.type).toBe('image/png');
+    expect((decoders.objectUrls[0].source as Blob).type).toBe('image/png');
   });
 
   it('rejects an oversized embedded PNG before creating a FileReader', async () => {
@@ -1166,7 +1214,7 @@ describe('loadImageFile rejection paths', () => {
     const result = await loadDocumentFile(file);
     expect(result).toMatchObject({ fileName: 'flat.svg', image: decoders.image });
 
-    expect(decoders.readerInput?.type).toBe('image/png');
+    expect((decoders.objectUrls[0].source as Blob).type).toBe('image/png');
   });
 
   it('rejects a directly opened oversized PNG before creating a FileReader', async () => {
@@ -2262,5 +2310,25 @@ describe('loadImageFile rejection paths', () => {
     expect(decoders.objectUrls[0].source).not.toBe(file);
     expect(decoders.objectUrls[0].source).toMatchObject({ type: 'image/gif', size: file.size });
     expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
+  });
+
+  it('hands the reader exactly the embedded PNG bytes, without copying the decoded buffer again', async () => {
+    const decoders = installBrowserDecoders();
+    // Every byte value, in a chunk long enough to cross several base64 groups and end in padding.
+    const payload = Uint8Array.from({ length: 4097 }, (_, i) => (i * 31 + 7) & 255);
+    const expected = pngFileBytes(3, 2, [pngChunk('teSt', payload)]);
+    const file = flattenedSvgFile(3, 2, pngDataUrl(3, 2, [pngChunk('teSt', payload)]));
+    const copies = vi.spyOn(ArrayBuffer.prototype, 'slice');
+
+    await loadDocumentFile(file);
+
+    expect(copies.mock.contexts.filter((buffer) => (buffer as ArrayBuffer).byteLength === expected.length)).toEqual([]);
+    copies.mockRestore();
+    // Since PEWORK-2333 the embedded PNG is decoded from an object URL, so that is where its bytes arrive.
+    const decoded = decoders.objectUrls[0].source as Blob;
+    const received = new Uint8Array(await decoded.arrayBuffer());
+    expect(decoded.type).toBe('image/png');
+    expect(received.length).toBe(expected.length);
+    expect(received.findIndex((value, i) => value !== expected[i])).toBe(-1);
   });
 });

@@ -194,6 +194,9 @@ export const FillToolArea = ({ className }: FillToolAreaProps) => {
     if (!isFillToolName(args.toolName)) return;
 
     event.preventDefault();
+    // At zero Opacity neither tool can change a byte, so the press asks no pixel question and leaves the notice and the
+    // history as they were.
+    if (Number.isFinite(args.alpha) && args.alpha <= 0) return;
     // Refused before any pixel work, and before the notice is cleared: a file being opened or a gesture holds the document.
     if (refuseWhileDocumentGestureOpen()) return;
     clearCommandStatus();

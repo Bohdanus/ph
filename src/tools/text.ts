@@ -1402,7 +1402,8 @@ export function textRasterCacheHoldings(): readonly (string | OffscreenCanvas)[]
 
 function textCacheKey(size: { width: number; height: number }, args: TextToolArgs, backingScale: number): string {
   return JSON.stringify({
-    size,
+    // The extent alone: callers pass a layer's position with it, which the raster does not depend on.
+    size: { width: size.width, height: size.height },
     backingScale,
     text: args.text ?? '',
     kind: args.kind ?? 'point',
