@@ -18,6 +18,8 @@
 // The card cannot stop a push: Git and King are not one transaction, so every step compares the observed remote head.
 // The base is the reviewer's, not the writer's: main moves while a PR waits, so a claim or a readiness action needs
 // a verdict on the base observed now.
+// Recovering an expired lease does not prove the hour of silence PEDEC-46 asks for: the cards read here show no time
+// of the holder's last activity. The caller establishes that and says so in `recovery`.
 // Nothing here checks that a prerequisite is published (PEWORK-2222), and a plain claim_work_item by name still
 // succeeds on these cards.
 import { createHash } from 'node:crypto';
@@ -59,6 +61,24 @@ const pathList = (values, label) => {
 /** Equal, or one is a directory that holds the other. */
 const overlaps = (a, b) =>
   a.some((x) => b.some((y) => x === y || x.startsWith(y.replace(/\/?$/, '/')) || y.startsWith(x.replace(/\/?$/, '/'))));
+
+/** A record's path array inside its JSON line. Read as text: a cast would let one damaged line fail every claim. */
+const PATH_ARRAY = String.raw`"paths":(\[(?:"(?:[^"\\]|\\.)*",?)*\])`;
+/** overlaps() for SQL: pieces of another record's array that mean one of its paths is, holds or is inside `paths`. */
+const overlapNeedles = (paths) =>
+  unique(
+    ...paths.map((path) => {
+      const parts = path.replace(/\/$/, '').split('/');
+      const own = parts.join('/');
+      const holders = parts.slice(1).map((_, index) => parts.slice(0, index + 1).join('/'));
+      return [
+        JSON.stringify(own),
+        // Open-ended: the directory itself written with a slash, and everything inside it.
+        JSON.stringify(own + '/').slice(0, -1),
+        ...holders.flatMap((holder) => [JSON.stringify(holder), JSON.stringify(holder + '/')]),
+      ];
+    })
+  );
 
 /** The JSON object after `prefix`, or null for a line that only quotes the prefix or was damaged. */
 function parse(line, prefix) {
@@ -441,12 +461,12 @@ function claim({ input, agent, entry, pr, others }) {
   if (clash) return refused('overlapping-writer');
   if (overlaps(pathList(input.reservedPaths ?? [], 'reserved paths'), paths)) return refused('reserved-path');
 
-  // Repeated in the statement, so a change made since the read still refuses. There paths match exactly, not by prefix.
+  // Repeated in the statement, so a change made since the read still refuses.
   const code = literal(entry.code);
   const who = literal(agent) + '::uuid';
   const taken =
     CLAIM + JSON.stringify({ agent, attempt: entry.attempt + 1, head: from, ...(recovery && { recovery }) });
-  const quoted = paths.map((path) => literal(JSON.stringify(path))).join(', ');
+  const needles = overlapNeedles(paths).map(literal).join(', ');
   return planned(entry.code, { state: 'In progress', owner: agent, attempt: entry.attempt + 1 }, [
     LOCK,
     'select release_expired_leases();',
@@ -456,7 +476,8 @@ function claim({ input, agent, entry, pr, others }) {
     `  and ${noActiveParentSql(pr.codes)}`,
     `  and not exists (select 1 from work_items o where o.code <> w.code and o.state in ('Claimed', 'In progress') and o.claimed_until > now()`,
     `    and ${hasPrefixSql('PR-Intake-Key: ', 'o.body')} and (${hasPrefixSql(pr.prefix, 'o.body')}`,
-    `      or exists (select 1 from unnest(array[${quoted}]) q(path) where position(q.path in ${lastSql(CUSTODY, 'o.body')}) > 0)));`,
+    `      or exists (select 1 from unnest(array[${needles}]) q(needle)`,
+    `        where position(q.needle in substring(${lastSql(CUSTODY, 'o.body')} from ${literal(PATH_ARRAY)})) > 0)));`,
     `update work_items set ${append([taken])}`,
     `where code = ${code} and state = 'Claimed' and owner_agent_id = ${who} and attempt = ${entry.attempt + 1};`,
     `select (transition_work_item_fenced(code, ${who}, 'In progress', attempt, ${LEASE})).state from work_items`,

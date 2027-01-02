@@ -465,6 +465,32 @@ describe('refusals', () => {
     expect((await rows(stale.sql))[0]).toMatchObject({ state: 'Proposed', attempt: 0 });
   });
 
+  // Planned before the other writer arrives, so only the statement itself can see it.
+  it.each([
+    ['the same file', 'src/editor/a.ts', 'src/editor/a.ts', true],
+    ['a directory holding mine', 'src/editor/a.ts', 'src/editor', true],
+    ['a directory above that, written with a slash', 'src/editor/a.ts', 'src/', true],
+    ['a file inside my directory', 'src/editor', 'src/editor/a.ts', true],
+    ['my directory written without its slash', 'src/editor/', 'src/editor', true],
+    ['a sibling directory sharing a prefix', 'src/editor', 'src/editor2/a.ts', false],
+    ['a directory whose name starts mine', 'src/editor2/a.ts', 'src/editor', false],
+    ['a file beside mine', 'src/editor/a.ts', 'src/editor/a.tsx', false],
+  ])('agrees with the claim statement about %s', async (_, mine, theirs, clash) => {
+    await handOff({ paths: [mine] });
+    await find();
+    const stale = await plan('claim', ONE);
+    await db.query('update work_items set body = body || $1 where code = $2', [
+      '\nPR-Intake-Key: bohdanus/ph#8:PEWORK-101\nPR-Intake-Custody: ' + JSON.stringify({ paths: [theirs] }),
+      OTHER,
+    ]);
+    await authorHolds(OTHER, TWO);
+
+    expect((await plan('claim', ONE)).reasons).toEqual(clash ? ['overlapping-writer'] : []);
+    expect((await rows(stale.sql))[0]).toMatchObject(
+      clash ? { state: 'Proposed', attempt: 0 } : { state: 'In progress', attempt: 1 }
+    );
+  });
+
   it('keeps an expired claim unknown until a recovery says why, and fences the old holder', async () => {
     const child = await handOff();
     await find();

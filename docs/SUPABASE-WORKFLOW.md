@@ -364,7 +364,7 @@ Every step but `facts` also takes `number`, `parentCode`, optional `scopeId`, `o
 - Scopes of one PR share its branch. `review`, `claim` and `ready` use the newest head any of its cards recorded, an author of any scope can approve none, and `ready` needs every scope that is not `Done` released, complete, without a hold and passed at that head.
 - A verdict is each reviewer's latest one on a head. One standing `changes` outweighs every `pass` until its reviewer records a `pass` or the head changes.
 - A hold stays until its holder lifts it or that scope's head changes. The holder's next `ready` only lifts it, whatever the other scopes say, and returns no `toggle`; marking ready is the call after that.
-- After an expired lease, `claim` and `handoff` need `recovery`. If the holder pushed and then lost the lease, only that holder can claim the new head, with `pushedSha`: the branch does not show who pushed. Otherwise the author hands it off.
+- After an expired lease, `claim` and `handoff` need `recovery`. If the holder pushed and then lost the lease, only that holder can claim the new head, with `pushedSha`: the branch does not show who pushed. Otherwise the author hands it off. An expired lease is not proof of the hour of silence that ownership recovery requires, and nothing here checks it: establish it first and say how in `recovery`.
 - `push` takes `pushedSha` after a first push under the same claim.
 - A finished card keeps its key. Use a new `scopeId`, or, for one in `Review`, its holder takes it to `In progress` and then `Proposed`. A `Done` card has no way back.
 - `record-unreadable` means a `PR-Intake-` record line on one of this PR's cards was damaged; repair the line.
