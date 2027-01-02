@@ -5,8 +5,9 @@
  * then resolve the id against the accepted layers: the newer layer is deleted, or takes the obsolete opacity.
  *
  * Mounted drawer, Store, tool provider and hooks; nothing is mocked. A stale schedule is one `act`: the real Store accepts
- * a rename, another opacity edit or an undo, and the event reaches the control that is still on screen. A kept handler is
- * the other schedule: the handler of an earlier render called after the next one, which no DOM event can do.
+ * a rename, another opacity edit, a visibility toggle or an undo, and the event reaches the control that is still on screen.
+ * A kept handler is the other schedule: the handler of an earlier render called after the next one, which no DOM event can
+ * do. Only a change to the layer's own object makes an event stale: an edit of another layer must not get it refused.
  *
  * The `it.fails` cases state what the drawer does not do yet: they pass while the defect is there and fail once it is
  * fixed, and the change that fixes it turns them into ordinary cases. The other cases are the controls.
@@ -159,6 +160,11 @@ const SCHEDULES = [
     'another opacity edit of the layer',
     () => undefined,
     () => editor.layers.updateLayer('b', { opacity: 0.8 }, SET_LAYER_OPACITY_ACTION),
+  ],
+  [
+    'a visibility toggle of the layer, which keeps its name and opacity',
+    () => undefined,
+    () => editor.layers.toggleVisibility('b'),
   ],
   [
     'an undo of an earlier edit of the layer',
@@ -363,6 +369,35 @@ describe.each(REFUSED_BY_THE_WRITER)('control: after %s and before the drawer re
   it.each(TERMINALS)('%s is refused', async (__, ___, arm) => {
     open();
     expectRefused(await fireAfter(accept, arm()));
+  });
+});
+
+/** The Store's layers and History have moved, but layer `b` is the same object: refusing here would lose the user's action. */
+describe('control: after another layer was renamed and before the drawer renders it', () => {
+  const renameOther = () => editor.layers.updateLayer('a', { name: 'renamed' }, RENAME_LAYER_ACTION);
+
+  it.each(TERMINALS)('%s on the unchanged layer is taken once', async (_, actionName, arm) => {
+    open();
+    const { before, after } = await fireAfter(renameOther, arm());
+    expect(after.historyIndex).toBe(before.historyIndex + 1);
+    expect(after.history).toHaveLength(before.history.length + 1);
+    expect(after.history.at(-1)).toMatchObject({ layerId: 'b', actionName });
+    if (actionName === REMOVE_ACTION) expect(after.layers.b).toBeUndefined();
+    else expect(after.layers.b!.opacity).toBe(0.4);
+    expect(after.layers.a).toBe(before.layers.a);
+    expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+  });
+
+  it('a press on the slider of the unchanged layer still captures the pointer', async () => {
+    open();
+    const node = slider();
+    const capture = vi.fn();
+    Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: capture });
+    await fireAfter(renameOther, () => fireEvent.pointerDown(node, { pointerId: 1 }));
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1);
+    draw(node, 40);
+    fireEvent.pointerUp(node, { pointerId: 1 });
+    expect(live().layers.b!.opacity).toBe(0.4);
   });
 });
 
