@@ -95,7 +95,7 @@ import {
 import { calculateNewRect, reduceRect, sortRect, sortRoundRect, sortedRectToPos } from '../util/rect.ts';
 import type { Optional } from '../util/type-utils.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
-import { isValidTextLayerGeometry } from './text-layer-edit.ts';
+import { isTextOriginPinned, isValidTextLayerGeometry } from './text-layer-edit.ts';
 import { getActiveSelection } from '../util/selection.ts';
 import {
   readSelectionMove,
@@ -1925,7 +1925,8 @@ export const useLayers = () => {
         return baseLayers;
       }
       if (activeLayer?.source?.kind === 'tool' && activeLayer.source.args.toolName === 'text') {
-        const measuredRect = calculateNewRect(args, canvasRef, totalSize) ?? args.rect;
+        const pinned = isTextOriginPinned(requestedLayerId ? activeLayer : undefined);
+        const measuredRect = calculateNewRect(args, canvasRef, totalSize, pinned) ?? args.rect;
         const pos = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
         // A new drag on a different origin creates a new text layer. Selection hydration
         // preserves the active layer's origin, which is the explicit in-place-edit signal.
@@ -2217,7 +2218,8 @@ export const useLayers = () => {
     }
 
     if (activeLayer?.source?.kind === 'tool' && activeLayer.source.args.toolName === 'text') {
-      const measuredRect = calculateNewRect(args, canvasRef, totalSize) ?? args.rect;
+      const pinned = isTextOriginPinned(requestedLayerId ? activeLayer : undefined);
+      const measuredRect = calculateNewRect(args, canvasRef, totalSize, pinned) ?? args.rect;
       const pos = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
       if (requestedLayerId || (pos.x === activeLayer.pos.x && pos.y === activeLayer.pos.y)) {
         const replacementArgs = { ...args };
@@ -3027,7 +3029,8 @@ export const useLayers = () => {
     delete sourceArgs.editingLayerId;
     try {
       const candidateRect = sortRect(repaintRect);
-      measuredRect = calculateNewRect({ ...args, rect: candidateRect }, canvasRef, totalSize) ?? candidateRect;
+      const pinned = isTextOriginPinned(editingLayer);
+      measuredRect = calculateNewRect({ ...args, rect: candidateRect }, canvasRef, totalSize, pinned) ?? candidateRect;
       position = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
       localRect = sortRect(canvasRectToLocal(measuredRect, position, documentFrame));
 
@@ -3793,7 +3796,8 @@ export const useLayers = () => {
       // `layer.bitmap`, `layer.source.bitmap` and the entry's `layerSource.bitmap`.
       adopted = true;
       adoptLayerBitmaps([bitmap]);
-      drawAllLayers();
+      // No draw here: this render still holds the Background, whose raster the publication has just released. The
+      // canvas keeps its last frame until the redraw that follows the new layer record.
       return converted;
     } finally {
       endWork();

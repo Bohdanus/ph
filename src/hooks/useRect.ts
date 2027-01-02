@@ -14,6 +14,7 @@ import {
   sortRect,
   sortRoundRect,
   trimRect,
+  keepTurnedBoxStill,
 } from '../util/rect.ts';
 import { CURSOR_MAP, HANDLE_SIZE } from '../util/constants.ts';
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../util/canvas.ts';
@@ -114,6 +115,11 @@ export type UseRectProps = {
   onRotationChange?: (degrees: number) => void;
   /** Reset the selection's angle when a press starts a fresh rectangle outside the current one. */
   resetRotationOnNewRect?: boolean;
+  /**
+   * Keep the sides that were not dragged of a turned box where they are on screen. Turned off for a box whose origin
+   * must not move, because its pixels are transformed about that origin.
+   */
+  holdTurnedSides?: boolean;
   /** Optional composition guide for the crop consumer. Other rectangle tools leave this absent. */
   overlayType?: CropOverlayType;
   overlayOrientation?: CropOverlayOrientation;
@@ -449,6 +455,7 @@ export function useRect({
   rotation = 0,
   onRotationChange,
   resetRotationOnNewRect = false,
+  holdTurnedSides = true,
   overlayType,
   overlayOrientation = 'normal',
   overlayVisibility = 'always',
@@ -942,9 +949,12 @@ export function useRect({
     // the overhang. `sortRoundRect` is the same sort and the same one-round-per-edge rounding with
     // the clamp dropped, so a rect that lies inside the frame paints identically on both paths and
     // only the part that leaves it differs.
+    // A turned box is painted unclamped too: its own edges do not say where it meets the frame, and cutting them would
+    // move what is painted away from the rect and its hit test.
     const sortedRect = sortRect(rect);
-    const { x, y, width, height } = allowOutsideCanvas ? sortRoundRect(sortedRect) : trimRect(sortedRect, imageSize);
     const angle = rotationEnabled ? rotationRef.current : 0;
+    const { x, y, width, height } =
+      allowOutsideCanvas || angle ? sortRoundRect(sortedRect) : trimRect(sortedRect, imageSize);
     const centerX = x + width / 2;
     const centerY = y + height / 2;
     const currentOverlayColor = overlayColorForRect?.({ x, y, width, height }) ?? overlayColor;
@@ -1309,12 +1319,13 @@ export function useRect({
       ({ x1, y1, x2, y2 } = adjustFreshPoint(point, modifiers, freshRatio));
     }
 
-    const result = {
-      x1,
-      y1,
-      x2,
-      y2,
-    };
+    // PEWORK-2212: a handle is dragged in the box's own, unturned frame, so a resized turned box still has to be placed.
+    const isResize = edge !== null && edge !== 'inside' && edge !== 'rotate';
+    const dragged = { x1, y1, x2, y2 };
+    const result =
+      _initialRect && isResize && rotationEnabled && holdTurnedSides
+        ? keepTurnedBoxStill(_initialRect, dragged, rotationRef.current)
+        : dragged;
     rectUnsortedRef.current = result; // save for resize to work
 
     return result;

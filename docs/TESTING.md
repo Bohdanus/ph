@@ -1,23 +1,44 @@
 # Testing, gates, and CI
 
+**Start here.** To run or change any check, e2e included, read [Where Checks Run](#where-checks-run). Then read the
+row that matches what you are doing, not the whole file.
+
+| You are                                       | Read                                                                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Running a focused test                        | [Running commands](#running-commands)                                                               |
+| Writing a unit test                           | [Test traps](#test-traps)                                                                           |
+| Running or writing an e2e spec                | [Never open a browser window](#never-open-a-browser-window), then [e2e/README.md](../e2e/README.md) |
+| Reviewing                                     | only the gate or trap in question: [Gates](#gates), [Test traps](#test-traps)                       |
+| On Windows or WSL                             | [Windows / WSL test execution](#windows--wsl-test-execution)                                        |
+| Looking at a failed or memory-stopped e2e run | [E2E failures](#e2e-failures), [E2E memory boundary](#e2e-memory-boundary)                          |
+
 Local protection profiles are documented in [Human workflow](HUMAN-WORKFLOW.md).
 CI and main publication gates remain unchanged.
 
 Everything about running this repository's checks: the commands, the local and CI
 gates, the traps, and the browser-window ban. `AGENTS.md` carries the rules that
-apply to every task and a one-line pointer here; read this file when you are
-running or changing a check.
+apply to every task and a one-line pointer here; when you run or change a
+check, read the sections named above for it.
 
 ## Where Checks Run
 
-This host has limited compute. Agents should use WSL2 for routine Git and Node work,
-but run only the smallest focused local check needed for a change, one at a time. Do
-not run the full unit suite, full Playwright suite, or push gate on this machine.
+On every coding machine (macOS, Linux, WSL2 and Windows), run only the smallest focused
+tests that cover the change, one at a time, plus the existing commit, branch and
+publication gates. Do not run the full unit suite, the full Playwright suite, or
+performance or broad integration batches locally, neither as routine before a merge nor
+to repeat what hosted CI does. Run a small real-browser spec where the change needs one.
+Native evidence that has no hosted equivalent is still required: record the limit and
+arrange that narrow hardware check. [Choosing the delivery
+route](ORCHESTRATION.md#choosing-the-delivery-route) says when a change needs a pull
+request for its broad run.
 
 The full required pipeline runs on the public `Bohdanus/ph` mirror with standard
 GitHub-hosted runners. Standard runner minutes are free for public repositories;
 artifact storage has a separate account allowance and may incur charges above it.
-Open or update a PR targeting mirror `main`, then inspect its GitHub Actions checks. The command
+Open or update a PR targeting mirror `main`; its GitHub Actions checks run on the PR's merge tree.
+Before publishing, check the run's head, base and tested tree against the reviewed candidate and
+that the required jobs are present. A materially changed tree needs a new run; a metadata-only
+update does not. The command
 `npm run test:e2e:mirror -- --full` dispatches the full Playwright suite only; it
 does not run every CI job. See [E2E-MIRROR.md](E2E-MIRROR.md).
 
@@ -172,8 +193,10 @@ only lint, typecheck, and build. This is the correct local gate.
   using the kernel suite/e2e/heavy queue described above. Healthy contention waits; on a local
   Mac or Linux machine a run that cannot hold the `suite` slot is refused, not started. Pass
   `--retries=1` for a trace; `trace: 'on-first-retry'` yields nothing at the local
-  `retries: 0`. **A user-visible change still runs the full suite before it
-  merges.** See `e2e/README.md` and the header of `scripts/e2e-run.mjs`.
+  `retries: 0`. Locally, name the specs that cover the change. The full suite runs
+  in hosted CI: on the pull request before publication for the PR route, and on
+  `main` after publication for a small local landing. See `e2e/README.md` and the
+  header of `scripts/e2e-run.mjs`.
 
 ## Test traps
 
@@ -184,6 +207,18 @@ Store refusal, or verifies backing retirement.
   `createImageBitmap` polyfills). `src/__tests__/` holds `canvas-mock.ts` and
   shared `fixtures/`. Do not add a second setup file, or global mocks to a path
   expecting them to load.
+- **A failure reproduced through a symlinked or missing `node_modules` is not a
+  measurement of `main`.** Vite does not walk up to another checkout's assets:
+  the `[WebServer]` log says "outside of Vite serving allow list", the AVIF
+  encoder wasm never loads, and the AVIF specs time out. Remove the symlink
+  first (`npm ci` through it deletes the other checkout's modules), then run
+  `npm ci` in the worktree before reading an e2e result. This does not refute the
+  separate AVIF timeout entry in `e2e/OPEN_PROBLEMS.md`, which stands.
+- **The tonal and paint tools' refusal on the Background is intentional.**
+  `e2e/sponge-tool.spec.ts` pins the refusal and the explicit
+  `Layer from Background` route separately. Never weaken either into an implicit
+  conversion or flatten; the Magic Eraser's convert-and-erase is the deliberate
+  exception.
 - `useHistory` tests mock `useStore` directly, not via `renderHook` +
   `StoreProvider`: the provider pulls in the durable replay/materialization
   path, which does not survive the test environment.
@@ -639,8 +674,8 @@ the child exit and signal, completeness and every contributing cause. A Linux
   under `test-results/runs/<run-id>/` and prints that path before the suite starts.
 - **The latest recorded local full headless run (2026-11-18) reported 695 passed
   and 9 failed.** See the machine-specific observations in
-  [e2e/OPEN_PROBLEMS.md](../e2e/OPEN_PROBLEMS.md), and run `npm run test:e2e`
-  for current results. Later focused checks do not establish a full-suite result.
+  [e2e/OPEN_PROBLEMS.md](../e2e/OPEN_PROBLEMS.md), and take
+  current full-suite results from hosted CI. Later focused checks do not establish a full-suite result.
   The Photopea round-trip is the only unconditional `test.skip` because
   it needs an external service. The other `test.skip(...)` calls are conditional on a
   runtime capability (for example WebGPU), platform or device pixel ratio, and one that

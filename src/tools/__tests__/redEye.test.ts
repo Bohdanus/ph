@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   correctRedEyePixels,
@@ -399,6 +399,69 @@ describe('red-eye darken algorithm 2 (PEWORK-564)', () => {
     expect('algorithm' in legacyReplayed).toBe(false);
     expect(run([200, 80, 40, 255], legacyReplayed.darkenAmount, legacyReplayed.algorithm).pixel).toEqual([
       80, 0, 0, 255,
+    ]);
+  });
+});
+
+describe('the flood is sized to the circle square and the cap (PEWORK-2262)', () => {
+  /** A grey 400 x 400 image holding a red 250 x 200 block, 50,000 pixels, inside a circle of radius 180. */
+  const block = () => {
+    const data = new Uint8ClampedArray(400 * 400 * 4).fill(128);
+    for (let y = 100; y < 300; y++) for (let x = 75; x < 325; x++) data.set([220, 20, 20, 255], (y * 400 + x) * 4);
+    return { width: 400, height: 400, data };
+  };
+  const correct = (image: ReturnType<typeof block>) =>
+    correctRedEyePixels(image, { x: 200, y: 200 }, 100, 50, RED_EYE_DARKEN_ALGORITHM, { width: 6000, height: 6000 });
+
+  it('corrects a region of exactly the cap', () => {
+    const image = block();
+
+    expect(correct(image)).toEqual({ status: 'changed', pixelsChanged: RED_EYE_MAX_PIXELS });
+  });
+
+  it('refuses one pixel more and writes nothing', () => {
+    const image = block();
+    image.data.set([220, 20, 20, 255], (300 * 400 + 75) * 4);
+    const before = image.data.slice();
+
+    expect(correct(image)).toEqual({ status: 'too-large', pixelsChanged: 0 });
+    expect(image.data.findIndex((value, i) => value !== before[i])).toBe(-1);
+  });
+
+  it.each([
+    // image side, click, circle square side
+    ['a square smaller than the cap', 900, 450, 17],
+    ['a square clipped by the corner', 900, 0, 9],
+    ['a square larger than the cap', 900, 450, 361],
+  ])('allocates one bit per pixel and a queue no longer than the cap for %s', (_name, side, at, square) => {
+    const data = new Uint8ClampedArray(side * side * 4).fill(128);
+    data.set([220, 20, 20, 255], (at * side + at) * 4);
+    // Radius 8 needs a raster short side of 267 at pupil 100; radius 180 needs 6000.
+    const raster = square === 361 ? { width: 6000, height: 6000 } : { width: 267, height: 267 };
+    const built: Array<[string, number]> = [];
+    for (const name of ['Uint8Array', 'Int32Array'] as const) {
+      const Real = globalThis[name];
+      vi.stubGlobal(
+        name,
+        new Proxy(Real, {
+          construct: (target, args) => {
+            built.push([name, args[0] as number]);
+            return Reflect.construct(target, args) as object;
+          },
+        })
+      );
+    }
+    try {
+      const result = correctRedEyePixels({ width: side, height: side, data }, { x: at, y: at }, 100, 50, 2, raster);
+      expect(result.status).toBe('changed');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    const area = square * square;
+    expect(built).toEqual([
+      ['Uint8Array', Math.ceil(area / 8)],
+      ['Int32Array', Math.min(area, RED_EYE_MAX_PIXELS)],
     ]);
   });
 });

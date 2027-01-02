@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   blurWithRadiusField,
@@ -991,5 +991,126 @@ describe('pathBlur', () => {
     );
     expect(px(out, 3, 0)).toEqual([200, 40, 40, Math.round(255 / 5)]);
     expect(px(out, 0, 0)).toEqual([0, 255, 0, 0]);
+  });
+});
+
+/** PEWORK-2338: the convenience wrappers clamp the field they generated where it lies. */
+describe('one radius map for a generated field', () => {
+  const W = 13;
+  const H = 9;
+  const random = mulberry32(2338);
+  const source = make(W, H, () => {
+    const alpha = random() < 0.25 ? 0 : Math.floor(random() * 256);
+    return [Math.floor(random() * 256), Math.floor(random() * 256), Math.floor(random() * 256), alpha];
+  });
+  const boosted: BlurOptions = { colorSpace: 'srgb', protectSharp: false, highlight: { amount: 4, threshold: 0.5 } };
+  const far = { x: 1e6, y: 1e6, radius: 5 };
+
+  // The public gather copies and clamps whatever it is given, so it is what the wrappers have to equal.
+  it.each([
+    [
+      'field, no pins',
+      (o?: BlurOptions) => [fieldBlur(source, { pins: [] }, o), fieldBlurRadiusField(W, H, { pins: [] })],
+    ],
+    [
+      'field, duplicate, fractional and off-frame pins',
+      (o?: BlurOptions) => {
+        const params = {
+          pins: [
+            { x: 2.5, y: 3.25, radius: 6 },
+            { x: 2.5, y: 3.25, radius: 1 },
+            { x: -40, y: 90, radius: 100 },
+          ],
+        };
+        return [fieldBlur(source, params, o), fieldBlurRadiusField(W, H, params)];
+      },
+    ],
+    [
+      'field, weights that all underflow to NaN radii',
+      (o?: BlurOptions) => {
+        const params = { pins: [far], power: 1000 };
+        return [fieldBlur(source, params, o), fieldBlurRadiusField(W, H, params)];
+      },
+    ],
+    [
+      'iris',
+      (o?: BlurOptions) => {
+        const params = { cx: 6, cy: 4, rx: 3, ry: 2, radius: 5, angleDeg: 1e300, feather: 0.7 };
+        return [irisBlur(source, params, o), irisBlurRadiusField(W, H, params)];
+      },
+    ],
+    [
+      'tilt-shift',
+      (o?: BlurOptions) => {
+        const params = { cx: 6, cy: 4, focusHalfWidth: 1, transition: 3, radius: 80, angleDeg: 30 };
+        return [tiltShift(source, params, o), tiltShiftRadiusField(W, H, params)];
+      },
+    ],
+  ] as const)('gives the bytes of the copying gather: %s', (_name, run) => {
+    const before = Array.from(source.data);
+    for (const options of [undefined, boosted]) {
+      const [result, field] = run(options) as [BlurImage, Float32Array];
+      expect(Array.from(result.data)).toEqual(Array.from(blurWithRadiusField(source, field, options).data));
+    }
+    expect(Array.from(source.data)).toEqual(before);
+  });
+
+  it('has NaN radii in the underflowing case, so that case needs the clamp', () => {
+    const field = fieldBlurRadiusField(W, H, { pins: [far], power: 1000 });
+
+    expect(field.every((radius) => Number.isNaN(radius))).toBe(true);
+    expect(Array.from(fieldBlur(source, { pins: [far], power: 1000 }).data)).toEqual(Array.from(source.data));
+  });
+
+  describe('allocations', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    const radiusMaps = (work: () => void) => {
+      let count = 0;
+      vi.stubGlobal(
+        'Float32Array',
+        class extends Float32Array {
+          constructor(...args: unknown[]) {
+            super(...(args as [number]));
+            if (this.length === W * H) count += 1;
+          }
+        }
+      );
+      work();
+      vi.unstubAllGlobals();
+      return count;
+    };
+
+    it.each([
+      ['fieldBlur', () => fieldBlur(source, { pins: [{ x: 1, y: 1, radius: 3 }] })],
+      ['irisBlur', () => irisBlur(source, { cx: 6, cy: 4, rx: 3, ry: 2, radius: 5 })],
+      ['tiltShift', () => tiltShift(source, { cx: 6, cy: 4, focusHalfWidth: 1, radius: 4 })],
+    ])('%s makes one radius map', (_name, run) => {
+      expect(radiusMaps(run)).toBe(1);
+    });
+
+    it('copies a field the caller gave, once', () => {
+      const field = new Float32Array(W * H).fill(3);
+
+      expect(radiusMaps(() => blurWithRadiusField(source, field))).toBe(1);
+    });
+  });
+
+  it('leaves a caller field as it was, and takes its values before it reads the options', () => {
+    const given = Float32Array.from({ length: W * H }, (_, i) => [Number.NaN, -5, 1000, 3][i % 4]!);
+    const field = Float32Array.from(given);
+    const expected = blurWithRadiusField(source, Float32Array.from(given));
+
+    const result = blurWithRadiusField(source, field, {
+      get protectSharp() {
+        field.fill(0);
+        return true;
+      },
+    });
+
+    expect(Array.from(result.data)).toEqual(Array.from(expected.data));
+    field.set(given);
+    blurWithRadiusField(source, field);
+    expect(Array.from(field)).toEqual(Array.from(given));
   });
 });

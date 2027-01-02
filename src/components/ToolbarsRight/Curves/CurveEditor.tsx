@@ -23,6 +23,22 @@ const CURVE_SAMPLES = 65;
 const toPlotX = (x: number) => x * PLOT_SIZE;
 const toPlotY = (y: number) => (1 - y) * PLOT_SIZE;
 
+type Drag = {
+  index: number;
+  pointerId: number;
+  /** Client position of the last sample applied. */
+  x: number;
+  y: number;
+  /** The `knots` that sample was applied against, and its result: the next event can arrive before the re-render. */
+  from: ReadonlyArray<CurveKnot>;
+  to: ReadonlyArray<CurveKnot>;
+};
+
+/** Whether `index` still names the dragged knot: every other knot in `knots` is where the drag left it. */
+const holdsTheRest = (knots: ReadonlyArray<CurveKnot>, left: ReadonlyArray<CurveKnot>, index: number) =>
+  knots.length === left.length &&
+  knots.every((knot, i) => i === index || (knot[0] === left[i]![0] && knot[1] === left[i]![1]));
+
 /**
  * A Photoshop-style curve plot: drag a knot to move it, click empty space to add one, double-click
  * (or press Delete on) an interior knot to remove it, arrow keys nudge the focused knot. The edit
@@ -30,7 +46,7 @@ const toPlotY = (y: number) => (1 - y) * PLOT_SIZE;
  */
 const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, stroke = 'currentColor' }) => {
   const svgRef = useRef<SVGSVGElement | null>(null);
-  const draggingRef = useRef<{ index: number; pointerId: number } | null>(null);
+  const draggingRef = useRef<Drag | null>(null);
   // Whether each of the last two presses added a point: together they are the presses of a double-click.
   const recentInsertsRef = useRef<[boolean, boolean]>([false, false]);
 
@@ -55,22 +71,65 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
     const point = toCurveSpace(event);
     if (!point) return;
     let index = nearestKnot(knots, point.x, point.y, PICK_RADIUS);
+    let accepted = knots;
     recentInsertsRef.current = [recentInsertsRef.current[1], index === null];
     if (index === null) {
       const inserted = insertKnot(knots, point.x, point.y);
       index = inserted.index;
-      if (index !== null) onChange(inserted.knots);
+      if (index !== null) {
+        accepted = inserted.knots;
+        onChange(inserted.knots);
+      }
     }
     if (index === null) return;
-    draggingRef.current = { index, pointerId: event.pointerId };
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    draggingRef.current = {
+      index,
+      pointerId: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      from: knots,
+      to: accepted,
+    };
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Uncaptured, the release could land elsewhere and leave the drag held. The added point stays.
+      draggingRef.current = null;
+    }
+  };
+
+  /** Moves the dragged knot to where this event is, or ends a drag whose list was changed by something else. */
+  const applySample = (drag: Drag, event: React.PointerEvent<SVGSVGElement>) => {
+    // Not re-rendered since the last sample: build on its result. A key, a double-click or a refused Apply putting the
+    // submitted curve back can leave the drag's index on another point.
+    const rendered = knots !== drag.from;
+    if (rendered && !holdsTheRest(knots, drag.to, drag.index)) {
+      draggingRef.current = null;
+      return;
+    }
+    const point = toCurveSpace(event);
+    if (!point) return;
+    const next = moveKnot(rendered ? knots : drag.to, drag.index, point.x, point.y);
+    drag.x = event.clientX;
+    drag.y = event.clientY;
+    drag.from = knots;
+    drag.to = next;
+    onChange(next);
   };
 
   const handlePointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
     const drag = draggingRef.current;
     if (drag === null || drag.pointerId !== event.pointerId) return;
-    const point = toCurveSpace(event);
-    if (point) onChange(moveKnot(knots, drag.index, point.x, point.y));
+    applySample(drag, event);
+  };
+
+  // The release can carry a position no move reported. One at the last sample changes nothing, so a plain click on a
+  // knot does not pull the knot to the pointer.
+  const handlePointerUp = (event: React.PointerEvent<SVGSVGElement>) => {
+    const drag = draggingRef.current;
+    if (drag === null || drag.pointerId !== event.pointerId) return;
+    if (event.clientX !== drag.x || event.clientY !== drag.y) applySample(drag, event);
+    endDrag(event);
   };
 
   const endDrag = (event: React.PointerEvent<SVGSVGElement>) => {
@@ -127,7 +186,7 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
       data-testid="curve-editor"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
-      onPointerUp={endDrag}
+      onPointerUp={handlePointerUp}
       onPointerCancel={endDrag}
       onLostPointerCapture={handleLostPointerCapture}
       onDoubleClick={handleDoubleClick}

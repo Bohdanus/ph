@@ -152,7 +152,16 @@ function PhotoZoom() {
     sliderPointerIdRef.current = event.pointerId;
     // Range inputs have optional implicit capture. Pin the owner explicitly so
     // dragging off the control cannot strand the frozen zoom floor after blur.
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // Capture is refused for a detached slider or a pointer the browser no longer has. No ending may then reach this
+      // control, so the press is refused instead of being left as the slider's owner.
+      // This press froze no floor yet; one that is frozen belongs to a held key and stays.
+      sliderPointerIdRef.current = null;
+      event.preventDefault();
+      return;
+    }
     beginSliderInteraction();
   };
   const endPointerInteraction = (event: ReactPointerEvent<HTMLInputElement>) => {
@@ -264,11 +273,14 @@ function PhotoZoom() {
 }
 
 export function RotateView() {
-  const [{ viewState, setViewState, documentId }] = useStore();
+  const [{ viewState, setViewState, documentId, documentRevision }] = useStore();
   const rotation = (viewState ?? DEFAULT_VIEW_STATE).rotation;
   // An unfinished entry: the field is left as typed while the angle and the photo it was typed against are on show.
-  const [unfinished, setUnfinished] = useState<{ rotation: number; documentId: string } | null>(null);
-  const isUnfinished = unfinished?.rotation === rotation && unfinished.documentId === documentId;
+  const [unfinished, setUnfinished] = useState<{ rotation: number; document: string } | null>(null);
+  const document = `${documentId}:${documentRevision}`;
+  const isUnfinished = unfinished?.rotation === rotation && unfinished.document === document;
+  // Dropped, not only ignored, so the blank cannot come back if the angle later returns.
+  if (unfinished && !isUnfinished) setUnfinished(null);
   const clearDraft = () => setUnfinished(null);
   const normalizeRotation = (degrees: number) => {
     if (!Number.isFinite(degrees)) return 0;
@@ -294,7 +306,7 @@ export function RotateView() {
           const text = event.target.value;
           const degrees = text === '' ? Number.NaN : Number(text);
           if (!Number.isFinite(degrees)) {
-            setUnfinished({ rotation, documentId });
+            setUnfinished({ rotation, document });
             return;
           }
           clearDraft();

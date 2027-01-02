@@ -161,6 +161,9 @@ const clampExposure = (exposure: number): number =>
     ? Math.min(DODGE_BURN_EXPOSURE_MAX, Math.max(DODGE_BURN_EXPOSURE_MIN, exposure))
     : DODGE_BURN_EXPOSURE_DEFAULT;
 
+/** Whether a stroke at this Exposure can change a pixel. A setting that is not a number falls back to the default. */
+export const isEffectiveExposure = (exposure: number): boolean => clampExposure(exposure) > 0;
+
 /**
  * The effective amount a single commit shifts one channel by, 0-1.
  *

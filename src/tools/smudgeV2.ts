@@ -433,16 +433,20 @@ export const smudgeV2 =
     const workRight = Math.max(width - 1, region.x + region.width - 1);
     const workBottom = Math.max(height - 1, region.y + region.height - 1);
     const work = canvasWith(workRight - workLeft + 1, workBottom - workTop + 1, source, -workLeft, -workTop);
-    if (!work) return identity();
+    // The stroke is planned and overlaps the layer, so from here a surface that cannot be used is a refusal. Answering
+    // the layer unchanged would record a stroke that was never rendered.
+    if (!work) throw new SmudgeSurfaceError('no 2D context for the work canvas');
     let output: OffscreenCanvas | undefined;
     let returned: OffscreenCanvas | undefined;
     try {
-      if (typeof work.ctx.getImageData !== 'function' || typeof work.ctx.putImageData !== 'function') {
-        return identity();
-      }
+      if (typeof work.ctx.getImageData !== 'function') throw new SmudgeSurfaceError('the work canvas cannot be read');
+      if (typeof work.ctx.putImageData !== 'function')
+        throw new SmudgeSurfaceError('the work canvas cannot be written');
 
       const image = work.ctx.getImageData(region.x - workLeft, region.y - workTop, region.width, region.height);
-      if (image.width !== region.width || image.height !== region.height) return identity();
+      if (image.width !== region.width || image.height !== region.height) {
+        throw new SmudgeSurfaceError('the work canvas was read back at the wrong size');
+      }
 
       const { infinite } = smudgeRetentionForStrength(args.strength);
       const engineArgs = { ...args, infiniteCarry: infinite, preserveTexture: false };
@@ -500,7 +504,7 @@ export const smudgeV2 =
       output = sameAsWork
         ? work.canvas
         : canvasWith(finalWidth, finalHeight, work.canvas, workLeft - finalLeft, workTop - finalTop)?.canvas;
-      if (!output) return identity();
+      if (!output) throw new SmudgeSurfaceError('no 2D context for the output canvas');
 
       const grew = finalLeft !== 0 || finalTop !== 0 || finalWidth !== width || finalHeight !== height;
       if (!grew || !args.layerBounds) {

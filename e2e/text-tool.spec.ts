@@ -18,6 +18,7 @@ import {
 import { waitForCanvasPixels } from './helpers/canvas-redraw';
 import { captureCanvasScreenshot } from './helpers/cdp-helpers';
 import { imageBoundsToCss, imagePointToCss } from './helpers/screenshot-scale';
+import { getRedoButton, getUndoButton } from './helpers/history-helpers';
 import { clickToolButton, withBarMore } from './helpers/toolbar-helpers';
 
 /**
@@ -1693,6 +1694,53 @@ test.describe('Text tool', () => {
     await expect(layerRows.nth(1).getByTestId('layer-name')).toHaveText(STARTING_LAYER_NAME);
   });
 
+  test('moving a committed text layer leaves its size and font size bit-identical', async ({ page }) => {
+    const box = await canvasBox(page);
+    await setTextToolColor(page, TEXT_COLOR);
+    await dragDraftRect(page, box);
+    await replaceDraftText(page, 'MMMM');
+    await commitDraft(page);
+    await expect(draftOverlay(page)).toHaveCount(0);
+
+    await clickToolButton(page, 'reposition');
+    await expect(page.getByTestId('reposition-hint-text')).toBeVisible();
+    const area = await canvasBox(page);
+    const region = { left: area.x, top: area.y, right: area.x + area.width, bottom: area.y + area.height };
+    // What the renderer was asked for, one string per cached raster, without the position.
+    const rasterInputs = () =>
+      page.evaluate(async () => {
+        const url = '/src/tools/text.ts';
+        const { textRasterCacheHoldings } = (await import(
+          /* @vite-ignore */ url
+        )) as typeof import('../src/tools/text.ts');
+        return textRasterCacheHoldings()
+          .filter((held) => typeof held === 'string')
+          .map((key) => {
+            const { size, fontSize, rect } = JSON.parse(key) as {
+              size: { width: number; height: number };
+              fontSize: number;
+              rect: unknown;
+            };
+            return JSON.stringify([size.width, size.height, fontSize, rect]);
+          });
+      });
+
+    for (let move = 0; move < 5; move += 1) {
+      await expect.poll(() => redBoundsIn(page, region)).not.toBeNull();
+      const ink = (await redBoundsIn(page, region))!;
+      const from = { x: (ink.left + ink.right) / 2, y: (ink.top + ink.bottom) / 2 };
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 20, from.y + 10, { steps: 4 });
+      await page.mouse.up();
+      await expect.poll(async () => (await redBoundsIn(page, region))?.left ?? 0).toBeGreaterThan(ink.left + 10);
+    }
+
+    const inputs = await rasterInputs();
+    expect(inputs.length).toBeGreaterThan(0);
+    expect([...new Set(inputs)]).toHaveLength(1);
+  });
+
   test('committed text reaches the canvas as foreground pixels inside the dragged rectangle', async ({
     page,
   }, testInfo) => {
@@ -1798,6 +1846,79 @@ test.describe('Text tool', () => {
     expect.soft(inkCss.top, 'ink escaped the top of the dragged rectangle').toBeGreaterThanOrEqual(rect.top);
     expect.soft(inkCss.right, 'ink escaped the right of the dragged rectangle').toBeLessThanOrEqual(rect.right);
     expect.soft(inkCss.bottom, 'ink escaped the bottom of the dragged rectangle').toBeLessThanOrEqual(rect.bottom);
+  });
+
+  test('moving a committed text layer moves its pixels and keys no raster by position', async ({ page }, testInfo) => {
+    const box = await canvasBox(page);
+    await setTextToolColor(page, TEXT_COLOR);
+    await dragDraftRect(page, box);
+    await replaceDraftText(page, 'MMMM');
+    await commitDraft(page);
+    await expect(draftOverlay(page)).toHaveCount(0);
+    await waitForCanvasPixels(page, toClip(draftRectCss(box, POLL_MARGIN)), hasRedPixels, {
+      description: 'committed text before the moves',
+    });
+
+    await clickToolButton(page, 'reposition');
+    await expect(page.getByTestId('reposition-hint-text')).toBeVisible();
+    const area = await canvasBox(page);
+    const ink = async (label: string) => {
+      const image = await loadImageData(await captureCanvasScreenshot(page, area, testInfo, label));
+      const bounds = await scanPixelsForBounds(image, isRedInk);
+      expect(bounds.found, `${label}: no text on the canvas`).toBe(true);
+      return { ...bounds, image };
+    };
+    const cachedSizeFields = () =>
+      page.evaluate(async () => {
+        const url = '/src/tools/text.ts';
+        const { textRasterCacheHoldings } = (await import(
+          /* @vite-ignore */ url
+        )) as typeof import('../src/tools/text.ts');
+        return textRasterCacheHoldings()
+          .filter((held) => typeof held === 'string')
+          .map((key) => Object.keys((JSON.parse(key) as { size: object }).size).join());
+      });
+    const drag = async (dx: number, dy: number) => {
+      const before = await ink('before-a-move');
+      const from = imagePointToCss(before.image, area, {
+        x: (before.left + before.right) / 2,
+        y: (before.top + before.bottom) / 2,
+      });
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + dx, from.y + dy, { steps: 4 });
+      await page.mouse.up();
+      await waitForCanvasPixels(
+        page,
+        canvasBoxClip(area),
+        async (png) => {
+          const now = await scanPixelsForBounds(await loadImageData(png), isRedInk);
+          return now.found && now.left > before.left;
+        },
+        { description: 'the moved text' }
+      );
+    };
+
+    await drag(20, 10);
+    const start = await ink('after-the-first-move');
+    for (let move = 0; move < 4; move += 1) await drag(20, 10);
+    const end = await ink('after-five-moves');
+
+    // Replay hands the creator the layer's position as its size; the key must not carry it. A move can still add a
+    // raster, because width, height and font size drift by floating-point noise (PEWORK-2297).
+    const keyed = await cachedSizeFields();
+    expect(keyed.length).toBeGreaterThan(0);
+    expect(new Set(keyed)).toEqual(new Set(['width,height']));
+    // The same glyphs, translated: equal extent, moved right and down.
+    expect(Math.abs(end.right - end.left - (start.right - start.left))).toBeLessThanOrEqual(1);
+    expect(Math.abs(end.bottom - end.top - (start.bottom - start.top))).toBeLessThanOrEqual(1);
+    expect(end.left).toBeGreaterThan(start.left);
+    expect(end.top).toBeGreaterThan(start.top);
+
+    await getUndoButton(page).click();
+    await expect.poll(async () => (await ink('after-undo')).left).toBeLessThan(end.left);
+    await getRedoButton(page).click();
+    await expect.poll(async () => (await ink('after-redo')).left).toBe(end.left);
   });
 
   test('resizing a committed text layer rerenders glyphs from its retained text source', async ({ page }, testInfo) => {

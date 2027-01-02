@@ -63,8 +63,11 @@ not a multiple of 4), `size-mismatch`, `bad-coverage` (not a byte array with one
 No dialog, no history entry or replay, no Last Filter, no menu item, no shortcut, no registry entry, no change
 to `useHistory`, `useLayer`, the filter stack, the filter registry or the dialog hooks. The mode list has no
 Adobe confirmation: which modes Photoshop's Fade offers, their order and their labels were not researched. There
-is no pixel-count guard and no GPU form; the per-pixel loop allocates nothing but its four buffers (blended,
-the constant mask, `fadedFull`, the result).
+is no pixel-count guard and no GPU form.
+
+The steps run over bands of 16,384 pixels (PEWORK-2317). Besides the result there is one scratch band for `B`,
+one band of the constant `kf`, and the bands that `replaceByCoverage` returns, made anew for each band, so no
+array but the result grows with the image.
 
 ## Undecided
 

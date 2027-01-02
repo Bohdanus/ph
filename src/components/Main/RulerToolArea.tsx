@@ -166,7 +166,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   const { toolArgs } = useCurrentTool();
   const measurement = useRulerMeasurement();
 
-  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer, dimensionsRef } =
     usePointerPosition({
       ref: containerRef,
       imageSize: totalSize,
@@ -270,6 +270,9 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     draftPointerIdRef.current = event.pointerId;
 
     const pointer = getLocalCoords(event);
+    // The grab area in document pixels, from the fit this press was just admitted with.
+    const radius =
+      RULER_ENDPOINT_HIT_RADIUS / (dimensionsRef.current.scale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE));
     // A repeat press can synchronously settle an earlier gesture in the pointer hook.
     const standing = captureRulerMeasurement().measurement;
 
@@ -278,8 +281,8 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
      * one end of the measuring line". The hit radius is what keeps an ordinary Alt-drag elsewhere
      * on the canvas able to start a fresh measurement.
      */
-    if (standing && event.altKey && isNearEitherEnd(standing, pointer)) {
-      const atStart = isNear(pointer, standing.start);
+    if (standing && event.altKey && isNearEitherEnd(standing, pointer, radius)) {
+      const atStart = isNear(pointer, standing.start, radius);
       const from = atStart ? standing.start : standing.end;
       const other = atStart ? standing.end : standing.start;
       const draft: RulerDraft = {
@@ -296,7 +299,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     // Without Alt, a press on the standing line takes hold of it: on an end it pulls that end (the other stays),
     // on the body it carries the whole line. Anywhere else it starts a fresh measurement.
     if (standing && !event.altKey) {
-      const end = nearestEnd(standing, pointer);
+      const end = nearestEnd(standing, pointer, radius);
       if (end) {
         const draft: RulerDraft = {
           base: { start: standing.start, end: standing.end },
@@ -309,7 +312,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
         draftRef.current = draft;
         return;
       }
-      if (isOnBody(standing, pointer)) {
+      if (isOnBody(standing, pointer, radius)) {
         const draft: RulerDraft = {
           base: { start: standing.start, end: standing.end },
           from: standing.start,
@@ -431,12 +434,12 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 const isInsideFrame = (point: Point, frame: Size): boolean =>
   point.x >= 0 && point.y >= 0 && point.x <= frame.width && point.y <= frame.height;
 
-const isNear = (point: Point, end: Point): boolean =>
-  Math.hypot(point.x - end.x, point.y - end.y) <= RULER_ENDPOINT_HIT_RADIUS;
+const isNear = (point: Point, end: Point, radius: number): boolean =>
+  Math.hypot(point.x - end.x, point.y - end.y) <= radius;
 
 /** Whether an Alt-drag at `point` is close enough to either end of `line` to pull a leg from it. */
-export const isNearEitherEnd = (line: RulerMeasurement, point: Point): boolean =>
-  isNear(point, line.start) || isNear(point, line.end);
+export const isNearEitherEnd = (line: RulerMeasurement, point: Point, radius: number): boolean =>
+  isNear(point, line.start, radius) || isNear(point, line.end, radius);
 
 /** The measurement carried by the vector from where the pointer took hold to where it is now. */
 const translateMeasurement = (line: RulerMeasurement, pointer: Point, grab: Point): RulerMeasurement => {
@@ -451,16 +454,16 @@ const translateMeasurement = (line: RulerMeasurement, pointer: Point, grab: Poin
 };
 
 /** Which end of the line a press at `point` is on, the nearer when both are in reach. */
-const nearestEnd = (line: RulerMeasurement, point: Point): 'start' | 'end' | null => {
+const nearestEnd = (line: RulerMeasurement, point: Point, radius: number): 'start' | 'end' | null => {
   const toStart = Math.hypot(point.x - line.start.x, point.y - line.start.y);
   const toEnd = Math.hypot(point.x - line.end.x, point.y - line.end.y);
-  if (Math.min(toStart, toEnd) > RULER_ENDPOINT_HIT_RADIUS) return null;
+  if (Math.min(toStart, toEnd) > radius) return null;
   return toStart <= toEnd ? 'start' : 'end';
 };
 
-/** Whether `point` is within the hit radius of any segment of the measurement, the protractor leg included. */
-const isOnBody = (line: RulerMeasurement, point: Point): boolean =>
-  rulerLegs(line).some(([from, to]) => distanceToSegment(point, from, to) <= RULER_ENDPOINT_HIT_RADIUS);
+/** Whether `point` is within `radius` of any segment of the measurement, the protractor leg included. */
+const isOnBody = (line: RulerMeasurement, point: Point, radius: number): boolean =>
+  rulerLegs(line).some(([from, to]) => distanceToSegment(point, from, to) <= radius);
 
 const distanceToSegment = (point: Point, from: Point, to: Point): number => {
   const dx = to.x - from.x;

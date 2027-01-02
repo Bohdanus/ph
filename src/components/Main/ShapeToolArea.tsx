@@ -164,6 +164,8 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
       const dy = point.y - lastPointRef.current.y;
       startRef.current = { x: startRef.current!.x + dx, y: startRef.current!.y + dy };
       endRef.current = { x: endRef.current!.x + dx, y: endRef.current!.y + dy };
+      // The resize that follows is measured from the anchor, so it moves too.
+      anchorRef.current = { x: anchorRef.current!.x + dx, y: anchorRef.current!.y + dy };
     } else {
       const shape = normalizeShapeGeometry(anchorRef.current!, point, args.figure, {
         shiftKey: event.shiftKey,

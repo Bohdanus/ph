@@ -112,3 +112,43 @@ describe('the release of a Discontinuous replacement', () => {
     expect(Math.max(...lengths)).toBe(10 * 10);
   });
 });
+
+describe('a stroke beside a layer smaller than the document', () => {
+  const SIDE = 20;
+  const smallLayer = () => {
+    const small = { x: 0, y: 0, width: SIDE, height: SIDE };
+    const base = layer();
+    return {
+      ...base,
+      bitmap: { width: SIDE, height: SIDE, pixels: fieldOf(SIDE, [200, 200, 10]).data },
+      pos: small,
+      source: { ...base.source, pos: small },
+    } as unknown as Layer;
+  };
+
+  it.each(['contiguous', 'discontinuous'])('asks for no %s edit, and the next stroke on the layer does', (limits) => {
+    storeState.layers = { a: smallLayer() };
+    toolState.toolArgs = {
+      ...defaultSettings['color-replacement'],
+      sampleColor: { r: 200, g: 200, b: 10, a: 255 },
+      lineWidth: 4,
+      smoothness: 0,
+      limits,
+    };
+    const { container } = render(<ColorReplacementToolArea className="area" />);
+    const area = container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, clientX: 40, clientY: 40 });
+    fireEvent.pointerUp(area, { clientX: 45, clientY: 45 });
+    expect(updates).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(area, { button: 0, clientX: 10, clientY: 10 });
+    fireEvent.pointerUp(area, { clientX: 11, clientY: 11 });
+    expect(updates).toHaveBeenCalledTimes(1);
+    const { toolArgs } = updates.mock.calls[0]![0] as { toolArgs: { points: { x: number; y: number }[] } };
+    expect(toolArgs.points).toEqual([
+      { x: 10, y: 10 },
+      { x: 11, y: 11 },
+    ]);
+  });
+});

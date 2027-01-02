@@ -238,35 +238,49 @@ export const softThreshold = (x: number, t: number): number => {
   return a <= 0 ? 0 : x < 0 ? -a : a;
 };
 
+/** Sorts `values` in place: every caller passes a scratch array of its own. */
 const medianOf = (values: Float64Array): number => {
   const n = values.length;
   if (n === 0) return 0;
-  const sorted = Float64Array.from(values).sort();
+  values.sort();
   const m = n >> 1;
-  return n % 2 ? sorted[m] : 0.5 * (sorted[m - 1] + sorted[m]);
+  return n % 2 ? values[m] : 0.5 * (values[m - 1] + values[m]);
 };
 
-/** Robust standard deviation: median(|x - median(x)|) / 0.6745. Exact for Gaussian data. */
-export const madSigma = (values: ArrayLike<number>): number => {
-  const v = Float64Array.from(values as ArrayLike<number>);
+/** `madSigma` of a scratch array, which is overwritten. */
+const madSigmaOfScratch = (v: Float64Array): number => {
   const med = medianOf(v);
   for (let i = 0; i < v.length; i++) v[i] = Math.abs(v[i] - med);
   return medianOf(v) * MAD_TO_SIGMA;
 };
 
-/** BayesShrink threshold for one band given the noise std in that band. */
-export const bayesShrinkThreshold = (band: ArrayLike<number>, noiseStd: number): number => {
+/** Robust standard deviation: median(|x - median(x)|) / 0.6745. Exact for Gaussian data. */
+export const madSigma = (values: ArrayLike<number>): number => madSigmaOfScratch(Float64Array.from(values));
+
+/** BayesShrink over the `count` coefficients at `offset`, `offset + stride`, and so on. */
+const bayesShrinkStrided = (
+  band: ArrayLike<number>,
+  offset: number,
+  stride: number,
+  count: number,
+  noiseStd: number
+): number => {
   let sq = 0;
   let max = 0;
-  for (let i = 0; i < band.length; i++) {
-    sq += band[i] * band[i];
-    max = Math.max(max, Math.abs(band[i]));
+  for (let i = 0; i < count; i++) {
+    const value = band[offset + i * stride];
+    sq += value * value;
+    max = Math.max(max, Math.abs(value));
   }
-  const varY = band.length ? sq / band.length : 0;
+  const varY = count ? sq / count : 0;
   const varX = varY - noiseStd * noiseStd;
   if (!(varX > 0)) return max;
   return (noiseStd * noiseStd) / Math.sqrt(varX);
 };
+
+/** BayesShrink threshold for one band given the noise std in that band. */
+export const bayesShrinkThreshold = (band: ArrayLike<number>, noiseStd: number): number =>
+  bayesShrinkStrided(band, 0, 1, band.length, noiseStd);
 
 export interface SwtDenoiseOptions {
   /** Decomposition levels, default 3. */
@@ -287,13 +301,6 @@ export interface SwtDenoiseResult {
   /** thresholds[level][channel] actually applied (after `strength`). */
   thresholds: number[][];
 }
-
-const channelSlice = (band: Float32Array, channels: number, channel: number): Float32Array => {
-  if (channels === 1) return band;
-  const out = new Float32Array(band.length / channels);
-  for (let i = 0; i < out.length; i++) out[i] = band[i * channels + channel];
-  return out;
-};
 
 export const swtDenoise = (img: FloatImage, options: SwtDenoiseOptions = {}): SwtDenoiseResult => {
   assertFloatImage(img);
@@ -326,23 +333,29 @@ export const swtDenoise = (img: FloatImage, options: SwtDenoiseOptions = {}): Sw
   const dec = swtDecompose(img, { levels, edge: options.edge, edgeSigma: options.edgeSigma });
   const gain = swtNoiseGain(levels);
   const pixels = img.width * img.height;
-  const sigmas: number[] = [];
-  for (let c = 0; c < channels; c++) {
-    sigmas.push(given ? given[c] : madSigma(channelSlice(dec.details[0], channels, c)) / gain.detail[0]);
+  let sigmas: number[];
+  if (given) sigmas = [...given];
+  else {
+    // The finest band of one channel at a time, sorted where it lies.
+    const scratch = new Float64Array(pixels);
+    const finest = dec.details[0];
+    sigmas = Array.from({ length: channels }, (_, c) => {
+      for (let i = 0; i < pixels; i++) scratch[i] = finest[i * channels + c];
+      return madSigmaOfScratch(scratch) / gain.detail[0];
+    });
   }
   const thresholds: number[][] = [];
   for (let j = 0; j < levels; j++) {
     const row: number[] = [];
     for (let c = 0; c < channels; c++) {
       const bandStd = sigmas[c] * gain.detail[j];
-      const band = channelSlice(dec.details[j], channels, c);
+      const w = dec.details[j];
       const base =
         method === 'bayes'
-          ? bayesShrinkThreshold(band, bandStd)
+          ? bayesShrinkStrided(w, c, channels, pixels, bandStd)
           : bandStd * Math.sqrt(2 * Math.log(Math.max(2, pixels)));
       const t = base * strength;
       row.push(t);
-      const w = dec.details[j];
       for (let i = c; i < w.length; i += channels) w[i] = softThreshold(w[i], t);
     }
     thresholds.push(row);

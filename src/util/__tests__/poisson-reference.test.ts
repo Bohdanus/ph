@@ -370,6 +370,23 @@ describe('Poisson correction against an independent reference (PEWORK-1168)', ()
     expect(convergedCount).toBeGreaterThan(200);
   });
 
+  // Recorded from the solver that still held a separate preconditioned-residual plane (PEWORK-2316). A change that
+  // is meant to move the correction records a new digest; a change to storage alone must not.
+  it('returns the recorded correction bytes and convergence at every budget', () => {
+    let digest = 0x811c9dc5;
+    const mix = (byte: number) => {
+      digest = Math.imul(digest ^ byte, 0x01000193) >>> 0;
+    };
+    for (const { s } of solved)
+      for (const workBudget of [undefined, 1, 40, 200]) {
+        const result = solve(s, { workBudget });
+        if (!result) continue;
+        mix(Number(result.converged));
+        new Uint8Array(result.data.buffer).forEach(mix);
+      }
+    expect(digest.toString(16)).toBe('bcacbe34');
+  });
+
   it('is never converged on a tiny work budget unless the residual is already small', () => {
     let unconverged = 0;
     for (const { s, ref } of solved) {

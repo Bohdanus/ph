@@ -182,21 +182,12 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
   };
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    // `useRect` refuses a second pointer, but its return value cannot distinguish
-    // that refusal from an accepted press that is not a committed-selection drag.
-    // Return before changing the selection mode or dispatching a new draft.
-    if (pointerState.isMouseDown.current) return;
+    // `useRect` refuses a non-primary button and a second pointer, but its return value cannot
+    // distinguish that refusal from an accepted press that is not a committed-selection drag.
+    // Return before claiming the document, changing the selection mode or drafting anything:
+    // no release would ever finish a draft begun for a press the hook turned away.
+    if (event.button !== 0 || pointerState.isMouseDown.current) return;
 
-    // Whether this press will start a gesture at all, read BEFORE the delegation.
-    // `useRect` refuses a non-primary button and a second pointer, and a press it
-    // refused starts nothing, so the claim is taken under the same rule rather
-    // than under the return value — that return cannot tell "refused" apart from
-    // "started a new rectangle", both of which are `false`. It also has to be
-    // read first because `isPointerDownValid` flips `isMouseDown` on the way in,
-    // after which the flag can no longer tell the two apart either. A right-click
-    // that claimed the document would refuse every shortcut until some later
-    // drag happened to release it.
-    const startsGesture = event.button === 0 && !pointerState.isMouseDown.current;
     const pointerId = getPointerId(event);
 
     // The claim, not the draft dispatch: a rectangle is the one gesture whose write lands on
@@ -204,20 +195,18 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
     // where a document-mutating shortcut would mutate the document the pending commit then
     // truncates. Claimed before delegating: `useRect` publishes the marquee preview as soon as it accepts the
     // press, so a refused claim must stop the press before it reaches the hook.
-    if (startsGesture) {
-      if (!claimDocumentGesture('rectangular-selection', pointerId, claimReceiptRef)) return;
-      claimedPointerIdRef.current = pointerId;
-    }
+    if (!claimDocumentGesture('rectangular-selection', pointerId, claimReceiptRef)) return;
+    claimedPointerIdRef.current = pointerId;
 
     const isEditingCommittedSelection = pointerHandlers.onPointerDown(event);
-    if (startsGesture && pointerState.isMouseDown.current) ownedPreviewRef.current = readSelectionDragPreview();
 
     // The hook leaves `isMouseDown` clear when it refuses a press (pointer capture can throw), and
     // no `onChangeEnd` will ever come for it, so give back the claim just taken and draft nothing.
-    if (startsGesture && !pointerState.isMouseDown.current) {
+    if (!pointerState.isMouseDown.current) {
       releaseDocumentClaim();
       return;
     }
+    ownedPreviewRef.current = readSelectionDragPreview();
 
     isEditingCommittedSelectionRef.current = isEditingCommittedSelection;
 

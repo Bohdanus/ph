@@ -21,6 +21,7 @@ import { blurFocusedControl } from '../../util/activatable-target.ts';
 import {
   createEdgeMapFromCanvas,
   createMagneticSegment,
+  findStrongestGradientPoint,
   pathLength,
   simplifyPath,
   type EdgeMap,
@@ -579,14 +580,13 @@ export const FeatherMagneticLassoToolArea = ({ className, overlayCtxRef }: Feath
       edgeMapRef.current = createEdgeMapFromCanvas(canvas, totalSize);
       if (!readIsCurrent()) return false;
 
-      const segment = createMagneticSegment({
-        cursor: coords,
-        edgeMap: edgeMapRef.current,
-        from: coords,
-        magneticEnabled: !event.altKey,
-        options: getMagneticPathOptions(),
-      });
-      const startPoint = segment.snappedPoint;
+      // Only the first anchor is wanted: a segment would also solve a path from the press to it, which nobody draws.
+      const edgeMap = edgeMapRef.current;
+      const { searchRadius, edgeContrast, snapStrength } = getMagneticPathOptions();
+      const startPoint =
+        edgeMap && !event.altKey
+          ? findStrongestGradientPoint(edgeMap, coords, searchRadius, edgeContrast, snapStrength).point
+          : coords;
 
       anchorsRef.current = [startPoint];
       syncDraftAnchorGate();
