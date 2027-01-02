@@ -51,11 +51,12 @@ const CanvasSizeDialog = ({ currentSize, layers, onApply, onClose }: CanvasSizeD
     sizeRefusal ??
     (applyFailed ? 'The canvas size could not be changed now. Finish the current edit, then try again.' : null);
 
-  // The entered result survives the switch: 850 on an 800 pixel canvas becomes +50, and back.
+  // The entered result survives the switch: 850 on an 800 pixel canvas becomes +50, and back. A field that holds no
+  // number stays empty, so switching cannot complete a size the user has not typed.
   const toggleRelative = (next: boolean) => {
     const convert = (side: number, current: number) => {
-      const target = Number.isFinite(side) ? side : current;
-      return String(next ? target - current : target);
+      if (!Number.isFinite(side)) return '';
+      return String(next ? side - current : side);
     };
     setWidth(convert(size.width, currentSize.width));
     setHeight(convert(size.height, currentSize.height));

@@ -558,13 +558,52 @@ describe('Crop toolbar', () => {
       fireEvent.change(gridInput, { target: { value: '20' } });
       expect(lastToolArgs().gridDivisions).toBe(20);
 
+      // An out-of-range entry waits for blur, then clamps (PEWORK-2303).
       fireEvent.change(gridInput, { target: { value: '1' } });
-      // Should clamp to GRID_DIVISIONS_MIN (2)
+      expect(lastToolArgs().gridDivisions).toBe(20);
+      fireEvent.blur(gridInput);
       expect(lastToolArgs().gridDivisions).toBe(GRID_DIVISIONS_MIN);
 
       fireEvent.change(gridInput, { target: { value: '200' } });
-      // Should clamp to GRID_DIVISIONS_MAX (100)
+      expect(lastToolArgs().gridDivisions).toBe(GRID_DIVISIONS_MIN);
+      fireEvent.keyDown(gridInput, { key: 'Enter' });
       expect(lastToolArgs().gridDivisions).toBe(GRID_DIVISIONS_MAX);
+    });
+
+    it('lets the grid count be cleared and retyped without writing the part-typed value', () => {
+      render(<Crop />);
+      fireEvent.click(screen.getByRole('button', { name: /Crop settings/i }));
+      const gridInput = screen.getByLabelText('Grid divisions');
+      const writes = mockSetToolArgs.mock.calls.length;
+
+      fireEvent.change(gridInput, { target: { value: '' } });
+      fireEvent.change(gridInput, { target: { value: '1' } });
+      expect(gridInput).toHaveValue(1);
+      expect(mockSetToolArgs.mock.calls.length).toBe(writes);
+
+      fireEvent.change(gridInput, { target: { value: '12' } });
+      expect(lastToolArgs().gridDivisions).toBe(12);
+
+      fireEvent.change(gridInput, { target: { value: '' } });
+      fireEvent.blur(gridInput);
+      expect(lastToolArgs().gridDivisions).toBe(12);
+    });
+
+    it('drops an unfinished grid count when Escape closes Settings', () => {
+      render(<Crop />);
+      const settings = screen.getByRole('button', { name: /Crop settings/i });
+      fireEvent.click(settings);
+      const gridInput = screen.getByLabelText('Grid divisions');
+      const writes = mockSetToolArgs.mock.calls.length;
+
+      gridInput.focus();
+      fireEvent.change(gridInput, { target: { value: '200' } });
+      fireEvent.keyDown(gridInput, { key: 'Escape' });
+
+      expect(screen.queryByLabelText('Grid divisions')).toBeNull();
+      expect(mockSetToolArgs.mock.calls.length).toBe(writes);
+      fireEvent.click(settings);
+      expect(screen.getByLabelText('Grid divisions')).toHaveValue(10);
     });
 
     it('does NOT reset overlay settings to defaults on Clear (overlay settings persist)', () => {

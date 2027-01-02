@@ -50,9 +50,7 @@ function blockOffset(block: number, length: number): number {
  * the default.
  */
 export function visiblePixelSample(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE_PIXELS): Uint8ClampedArray {
-  if (!Number.isSafeInteger(cap) || cap < 1) {
-    throw new RangeError('GIF sample cap must be a positive integer');
-  }
+  assertSampleCap(cap);
   const total = data.length >> 2;
   let visible = 0;
   for (let offset = 3; offset < data.length; offset += 4) {
@@ -81,6 +79,34 @@ export function visiblePixelSample(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE
     seen += 1;
   }
   return sample;
+}
+
+/**
+ * `visiblePixelSample` for a frame already known to be fully opaque, where the visible sequence is the raster itself:
+ * the same pixels, read directly instead of found by counting the alpha bytes twice more (PEWORK-2259).
+ */
+function fullyOpaqueSample(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE_PIXELS): Uint8ClampedArray {
+  assertSampleCap(cap);
+  const total = data.length >> 2;
+  if (total <= cap) return data;
+  const blockLength = Math.ceil(total / cap);
+  const blocks = Math.ceil(total / blockLength);
+  const sample = new Uint8ClampedArray(blocks * 4);
+  for (let block = 0; block < blocks; block += 1) {
+    const start = block * blockLength;
+    const offset = (start + blockOffset(block, Math.min(blockLength, total - start))) * 4;
+    sample[block * 4] = data[offset];
+    sample[block * 4 + 1] = data[offset + 1];
+    sample[block * 4 + 2] = data[offset + 2];
+    sample[block * 4 + 3] = data[offset + 3];
+  }
+  return sample;
+}
+
+function assertSampleCap(cap: number): void {
+  if (!Number.isSafeInteger(cap) || cap < 1) {
+    throw new RangeError('GIF sample cap must be a positive integer');
+  }
 }
 
 /** Index of the palette entry closest to the colour, never entry 0 (the reserved transparent slot). */
@@ -182,7 +208,7 @@ export async function encodeGif(canvas: HTMLCanvasElement, sampleCap?: number): 
   } else {
     // Keep partial-alpha frames on their existing full-raster path. Only fully opaque palette training is sampled;
     // index assignment below still sees every source pixel so omitted colours map through the learned palette.
-    const paletteInput = hasTransparency ? data : visiblePixelSample(data, sampleCap);
+    const paletteInput = hasTransparency ? data : fullyOpaqueSample(data, sampleCap);
     palette = quantize(paletteInput, 256, { format: paletteFormat, oneBitAlpha: hasTransparency });
     index = applyPalette(data, palette, paletteFormat);
   }
