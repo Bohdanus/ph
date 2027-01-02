@@ -35,9 +35,10 @@ vi.mock('../../../../contexts/useCurrentTool.tsx', async () => {
     }),
   };
 });
+const applyCurves = vi.hoisted(() => vi.fn((): Promise<unknown> => Promise.resolve({ ok: true })));
 vi.mock('../../../../hooks/useApplyCurves.ts', () => ({
   useApplyCurves: () => ({
-    applyCurves: vi.fn(() => Promise.resolve({ ok: true })),
+    applyCurves,
     refusal: null,
     status: null,
     fence: 'fence',
@@ -215,6 +216,116 @@ describe('Curves knot drag across a replaced draft', () => {
     fire('pointerup', 80, 20);
     expect(drawn()).toEqual([
       [0, 0],
+      [100, 100],
+    ]);
+  });
+});
+
+/** PEWORK-2371: a drag knows its point by index, so it ends when any other point changes under it. */
+describe('Curves knot drag whose list changed under it', () => {
+  const FIVE: [number, number][] = [
+    [0, 0],
+    [0.25, 0.25],
+    [0.5, 0.5],
+    [0.75, 0.75],
+    [1, 1],
+  ];
+  const percent = (knots: [number, number][]) => knots.map((knot) => knot.map((value) => Math.round(value * 100)));
+  const knotAt = (index: number) => screen.getAllByTestId('curve-knot')[index]!;
+  // Shift takes the large arrow step, which shows in whole percent; Delete and Backspace ignore it.
+  const key = (index: number, name: string) =>
+    act(() => void fireEvent.keyDown(knotAt(index), { key: name, shiftKey: true }));
+
+  beforeEach(() => {
+    store.holder.args = { toolName: 'curves', curves: { ...IDENTITY_CURVES, rgb: FIVE } };
+  });
+
+  it.each([
+    ['Delete', 1],
+    ['Backspace', 2],
+    ['Delete', 3],
+    ['ArrowUp', 1],
+  ])('edits nothing more once %s on point %i has changed the list', (name, index) => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    key(index, name);
+    const afterKey = drawn();
+    expect(afterKey).not.toEqual(percent(FIVE));
+
+    fire('pointermove', 60, 70);
+    fire('pointerup', 61, 71);
+
+    expect(drawn()).toEqual(afterKey);
+  });
+
+  it('keeps the drag through a nudge of the held point itself, and the pointer places it', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    key(2, 'ArrowUp');
+    fire('pointermove', 60, 40);
+    fire('pointerup', 60, 40);
+
+    expect(drawn()).toEqual([
+      [0, 0],
+      [25, 25],
+      [60, 60],
+      [75, 75],
+      [100, 100],
+    ]);
+  });
+
+  it('edits nothing more once a double-click from another input has removed a point', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    act(() => void fireEvent.doubleClick(screen.getByTestId('curve-editor'), { clientX: 25, clientY: 75 }));
+    const afterRemoval = drawn();
+    expect(afterRemoval).toHaveLength(4);
+
+    fire('pointermove', 60, 70);
+    fire('pointerup', 61, 71);
+
+    expect(drawn()).toEqual(afterRemoval);
+  });
+
+  it('leaves the curve a refused Apply put back alone', async () => {
+    let refuse!: () => void;
+    applyCurves.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          refuse = () => resolve({ ok: false, refusal: 'commit-refused' });
+        })
+    );
+    // Off the straight line, or Apply stays disabled.
+    const lifted = FIVE.map((knot, index): [number, number] => (index === 2 ? [0.5, 0.6] : knot));
+    store.holder.args = { toolName: 'curves', curves: { ...IDENTITY_CURVES, rgb: lifted } };
+    render(<Curves />);
+    fireEvent.click(screen.getByTestId('curves-apply'));
+    expect(drawn()).toHaveLength(2);
+    // The top end point of the emptied panel: taking it changes nothing, so the refusal still restores.
+    fire('pointerdown', 100, 0);
+    await act(async () => refuse());
+    expect(drawn()).toEqual(percent(lifted));
+
+    fire('pointermove', 60, 70);
+    fire('pointerup', 61, 71);
+
+    expect(drawn()).toEqual(percent(lifted));
+  });
+
+  it('starts a fresh drag with the next press', () => {
+    render(<Curves />);
+    fire('pointerdown', 50, 50);
+    key(1, 'Delete');
+    fire('pointerup', 50, 50);
+
+    fire('pointerdown', 50, 50);
+    fire('pointermove', 60, 40);
+    fire('pointerup', 60, 40);
+
+    expect(drawn()).toEqual([
+      [0, 0],
+      [60, 60],
+      [75, 75],
       [100, 100],
     ]);
   });
