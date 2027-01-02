@@ -2324,8 +2324,10 @@ describe('loadImageFile rejection paths', () => {
 
     expect(copies.mock.contexts.filter((buffer) => (buffer as ArrayBuffer).byteLength === expected.length)).toEqual([]);
     copies.mockRestore();
-    const received = new Uint8Array(await decoders.readerInput!.arrayBuffer());
-    expect(decoders.readerInput!.type).toBe('image/png');
+    // Since PEWORK-2333 the embedded PNG is decoded from an object URL, so that is where its bytes arrive.
+    const decoded = decoders.objectUrls[0].source as Blob;
+    const received = new Uint8Array(await decoded.arrayBuffer());
+    expect(decoded.type).toBe('image/png');
     expect(received.length).toBe(expected.length);
     expect(received.findIndex((value, i) => value !== expected[i])).toBe(-1);
   });
