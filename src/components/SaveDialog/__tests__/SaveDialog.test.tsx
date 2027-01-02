@@ -923,3 +923,103 @@ describe('SaveDialog focus ownership', () => {
     expect(dialog).toHaveAccessibleName('Save File As...');
   });
 });
+
+describe('SaveDialog while a save is in flight', () => {
+  const heldSave = () => {
+    let settle!: (value: ImageSaveResponse | null) => void;
+    const onSave = vi.fn(
+      () =>
+        new Promise<ImageSaveResponse | null>((resolve) => {
+          settle = resolve;
+        })
+    );
+    return { onSave, settle: (value: ImageSaveResponse | null) => settle(value) };
+  };
+
+  it.each(['from inside the dialog', 'from the page'])(
+    'lets Escape %s dismiss it while a save is in flight',
+    (from) => {
+      const onClose = vi.fn();
+      const { onSave } = heldSave();
+      render(<SaveDialog proposedName="design" onSave={onSave} onClose={onClose} />);
+      fireEvent.click(saveButton());
+
+      fireEvent.keyDown(from === 'from the page' ? document.body : filenameInput(), { key: 'Escape' });
+
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('starts one save when the submit control is pressed again before the dialog has redrawn', async () => {
+    const onSave = vi.fn((): Promise<ImageSaveResponse | null> => {
+      if (onSave.mock.calls.length === 1) fireEvent.click(saveButton());
+      return Promise.resolve({ fileName: 'design.png', format: 'image/png' });
+    });
+    render(<SaveDialog proposedName="design" onSave={onSave} onClose={vi.fn()} />);
+
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+
+    expect(onSave).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['before the dialog has redrawn', 'once it has'])(
+    'keeps the name, format and quality it was given against edits made %s, and frees them after',
+    async (when) => {
+      let finish!: (value: ImageSaveResponse | null) => void;
+      const edit = () => {
+        fireEvent.change(filenameInput(), { target: { value: 'other' } });
+        fireEvent.change(jpegQuality(), { target: { value: '0.9' } });
+        fireEvent.change(formatSelect(), { target: { value: 'image/png' } });
+      };
+      const onSave = vi.fn((): Promise<ImageSaveResponse | null> => {
+        if (when === 'before the dialog has redrawn') edit();
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      });
+      render(<SaveDialog proposedName="design" onSave={onSave} onClose={vi.fn()} />);
+      fireEvent.change(formatSelect(), { target: { value: 'image/jpeg' } });
+      fireEvent.change(jpegQuality(), { target: { value: '0.5' } });
+
+      fireEvent.click(saveButton());
+      if (when === 'once it has') edit();
+
+      expect([filenameInput().value, formatSelect().value, jpegQuality().value]).toEqual([
+        'design',
+        'image/jpeg',
+        '0.5',
+      ]);
+      expect([filenameInput().readOnly, formatSelect().disabled, jpegQuality().disabled]).toEqual([true, true, true]);
+
+      await act(async () => finish(null));
+      expect([filenameInput().readOnly, formatSelect().disabled]).toEqual([false, false]);
+      fireEvent.change(filenameInput(), { target: { value: 'again' } });
+      fireEvent.click(saveButton());
+      expect(onSave).toHaveBeenLastCalledWith({ fileName: 'again', format: 'image/jpeg', quality: 0.5 });
+    }
+  );
+
+  it('closes and saves again after a save that threw at once', async () => {
+    const onClose = vi.fn();
+    const onSave = vi.fn((): Promise<ImageSaveResponse | null> => {
+      throw new Error('no encoder');
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    render(<SaveDialog proposedName="design" onSave={onSave} onClose={onClose} />);
+
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+    await act(async () => {
+      fireEvent.click(saveButton());
+    });
+    fireEvent.keyDown(filenameInput(), { key: 'Escape' });
+
+    expect(onSave).toHaveBeenCalledTimes(2);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    vi.restoreAllMocks();
+  });
+});

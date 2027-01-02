@@ -34,11 +34,17 @@ export type SelectionDragPreview =
  * slot rather than a queue because the ants loop reads the LATEST value every frame; anything
  * older is by definition a frame the loop has already passed.
  */
-let preview: SelectionDragPreview | null = null;
+let preview: Readonly<{ shown: SelectionDragPreview; owner: SelectionDragPreviewOwner | null }> | null = null;
 
-/** Record what the ants loop should paint for the gesture in flight. */
-export function publishSelectionDragPreview(next: SelectionDragPreview): void {
-  preview = next;
+/** Whatever identifies the gesture that published a preview: its drag record or its claim receipt. */
+export type SelectionDragPreviewOwner = object | symbol;
+
+/** Record what the ants loop should paint for the gesture in flight, and whose it is: the value's own, unless named. */
+export function publishSelectionDragPreview(
+  next: SelectionDragPreview,
+  owner: SelectionDragPreviewOwner | null = next
+): void {
+  preview = { shown: next, owner };
 }
 
 /**
@@ -49,18 +55,18 @@ export function publishSelectionDragPreview(next: SelectionDragPreview): void {
  * mutating a value it already replaced.
  */
 export function readSelectionDragPreview(): SelectionDragPreview | null {
-  return preview;
+  return preview?.shown ?? null;
 }
 
 /**
  * Drop the preview, and only the caller's own.
  *
- * Unconditional on purpose, like `releaseDocumentGesture`: every route out of a gesture — commit,
- * abort, pointer-leave, pointer-cancel, unmount — calls it, and the slot is cleared by whichever
- * of them runs, because the loop reads the value fresh each frame and a stale entry would freeze
- * the ants for the rest of the session. Only one tool area is mounted at a time and each of the
- * four that publish owns its own entry, so there is nothing for this to displace.
+ * Every route out of a gesture (commit, abort, pointer-cancel, unmount) calls it with that gesture's
+ * owner. A cleanup that runs late, after another gesture has published, therefore leaves the newer
+ * preview alone, even when both published the same value. `null` owns nothing. With no argument the
+ * slot is emptied whoever holds it: that is a reset between tests, never a surface's teardown.
  */
-export function clearSelectionDragPreview(): void {
+export function clearSelectionDragPreview(owner?: SelectionDragPreviewOwner | null): void {
+  if (owner !== undefined && (owner === null || owner !== preview?.owner)) return;
   preview = null;
 }
