@@ -164,7 +164,10 @@ export function pullPushFill(
     levels.push(pullLevel(levels[levels.length - 1], channels));
   }
 
-  let result = levels[levels.length - 1].value.slice();
+  // All pyramid levels own their buffers. Only reuse them when the loops cover every element;
+  // malformed dimensions retain the legacy zero-initialized push outputs.
+  const canReuse = [width, height, channels].every((n) => Number.isInteger(n) && n > 0);
+  let result = canReuse ? levels[levels.length - 1].value : levels[levels.length - 1].value.slice();
   if (levels.length === 1) {
     // A single pixel never goes through a pull step, so apply its confidence here: no confidence, no value.
     for (let k = 0; k < channels; k += 1) {
@@ -174,7 +177,7 @@ export function pullPushFill(
   for (let level = levels.length - 2; level >= 0; level -= 1) {
     const fine = levels[level];
     const coarse = levels[level + 1];
-    const next = new Float32Array(fine.width * fine.height * channels);
+    const next = canReuse ? fine.value : new Float32Array(fine.width * fine.height * channels);
     for (let y = 0; y < fine.height; y += 1) {
       for (let x = 0; x < fine.width; x += 1) {
         const index = y * fine.width + x;
@@ -272,7 +275,8 @@ export function recoverHighlightsCamera(sensor: RgbImage, options: HighlightReco
   }
 
   const filled = pullPushFill(ratios, validity, width, height, 2);
-  const out = new Float32Array(pixels * 3);
+  // Ratios are complete and each reconstruction reads its entire pixel before writing it.
+  const out = camera;
   for (let i = 0; i < pixels; i += 1) {
     const r = camera[i * 3];
     const g = camera[i * 3 + 1];
