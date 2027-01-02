@@ -42,6 +42,16 @@ describe('PEWORK-2250 evidence inventory completeness', () => {
     expect(report.reasons).toContain('evidence-inventory-incomplete');
   });
 
+  it('does not trust a complete flag when an open PR has no evidence row', () => {
+    const report = projectReviewQueue(
+      snapshot({ evidenceInventoryComplete: true, evidence: [] }),
+      { now: NOW }
+    );
+
+    expect(report.inventoryComplete).toBe(false);
+    expect(report.reasons).toContain('evidence-coverage-incomplete');
+  });
+
   it('does not route implementation when a partial evidence snapshot is supplied', () => {
     const report = projectReviewQueue(
       snapshot({
@@ -65,7 +75,7 @@ describe('PEWORK-2250 evidence inventory completeness', () => {
     const report = projectReviewQueue(
       snapshot({
         evidenceInventoryComplete: true,
-        evidence: [{ number: 42 }],
+        evidence: [{ number: 42, handoff: null }],
       }),
       { now: NOW }
     );
