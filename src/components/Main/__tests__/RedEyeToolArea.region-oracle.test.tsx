@@ -27,6 +27,9 @@ const updates = vi.hoisted((): unknown[] => []);
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
+      getCurrentState() {
+        return this;
+      },
       containerRef: { current: document.createElement('div') },
       totalSize: { width: 5000, height: 4000 },
       get documentFrame() {

@@ -37,11 +37,16 @@ vi.mock('../../../contexts/StoreContext.tsx', () => {
   return {
     useStore: () => [
       {
+        getCurrentState() {
+          return this;
+        },
         containerRef,
         documentId: 'admission-document',
         totalSize: { width: SIZE, height: SIZE },
         documentFrame: null,
-        layers: storeState.layers,
+        get layers() {
+          return storeState.layers;
+        },
         activeLayerId: 'a',
       },
       vi.fn(),
@@ -333,5 +338,64 @@ describe('a Red Eye press under a workspace ledger', () => {
     expect(during).toBe(1);
     expect(ledger.snapshot().openReservations).toBe(0);
     ledger.assertConsistent();
+  });
+});
+
+describe('a Red Eye press on a layer it may not write (PEWORK-2409)', () => {
+  afterEach(() => {
+    setExportMemoryPolicy(null);
+  });
+
+  const expectUntouched = () => {
+    expect(staged.results).toHaveLength(0);
+    expect(reads).toBe(0);
+    expect(updates).not.toHaveBeenCalled();
+  };
+
+  it('reads nothing from a locked layer, and does not ask for the page', () => {
+    storeState.layers = { a: { ...layer(), locked: true } };
+    const press = mount();
+    const other = pageView().holdHeavy('other work')!;
+
+    press();
+    other();
+
+    expectUntouched();
+    expect(screen.queryByText(BUSY)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ['was locked', () => ({ ...layer(), locked: true })],
+    ['was moved', () => ({ ...layer(), pos: { x: 2, y: 0, width: SIZE, height: SIZE } })],
+  ])('reads nothing when the accepted layer %s after this render', (_, next) => {
+    const press = mount();
+    storeState.layers = { a: next() };
+
+    press();
+
+    expectUntouched();
+  });
+
+  it('asks again after admission, which can replace what is accepted', () => {
+    const ledger = installLedger(1 << 20);
+    const reserve = ledger.tryReserve.bind(ledger);
+    vi.spyOn(ledger, 'tryReserve').mockImplementation((...args) => {
+      storeState.layers = { a: { ...layer(), locked: true } };
+      return reserve(...args);
+    });
+
+    mount()();
+
+    expectUntouched();
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('still corrects after a cache promotion swapped the bitmap', () => {
+    const press = mount();
+    storeState.layers = { a: layer() };
+
+    press();
+
+    expect(updates).toHaveBeenCalledTimes(1);
   });
 });
