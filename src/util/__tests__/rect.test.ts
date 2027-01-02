@@ -1247,5 +1247,28 @@ describe('calculateNewRect', () => {
 
       expect(result.y2 - result.y1).toBe(Math.ceil(Math.hypot(imageSize.width, imageSize.height)));
     });
+
+    it('is clamped like an upright box after a full turn', () => {
+      for (const text of ['hello', '']) {
+        const upright = calculateNewRect({ ...turned(OVERHANGING, text), angle: 0 }, makeCanvasRef(10), imageSize);
+        for (const angle of [360, -360]) {
+          const result = calculateNewRect({ ...turned(OVERHANGING, text), angle }, makeCanvasRef(10), imageSize)!;
+
+          expect(result).toEqual(upright);
+          expect(result.x1).toBe(0);
+        }
+      }
+    });
+
+    it('keeps its first line where it was when it is widened to the minimum width', () => {
+      const narrow = { x1: 100, y1: 100, x2: 102, y2: 300 };
+
+      for (const text of ['a', '']) {
+        const result = calculateNewRect(turned(narrow, text), makeCanvasRef(10), imageSize)!;
+
+        expect(result.x2 - result.x1).toBe(2 * TEXT_PADDING);
+        expectSameStart(result, narrow);
+      }
+    });
   });
 });
