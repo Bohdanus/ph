@@ -190,4 +190,18 @@ describe('Move release that the writer does not accept (PEWORK-2300)', () => {
 
     expect(await cursorAt(...rightEdge(BOX))).toBe('ew-resize');
   });
+
+  // Expected to fail with the one above: the next drag is measured from the frame the hook wrongly adopted.
+  it.fails.each(DRAGS)('%s: the next drag after a refusal starts from the layer', async (_name, from, to, asked) => {
+    await mount();
+
+    await press(...from);
+    await move(...to);
+    await releaseWhilePageHeld(...to);
+    await press(...from);
+    await move(...to);
+    await release(...to);
+
+    expect(box()).toMatchObject(asked);
+  });
 });
