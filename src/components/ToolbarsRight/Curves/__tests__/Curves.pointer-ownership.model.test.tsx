@@ -26,6 +26,8 @@ import type { CurveKnot } from '../../../../util/pchip-curve.ts';
  *   - a press of a non-primary pointer, or with another button than 0, changes nothing, a held drag included;
  *   - a move of the pointer that owns the drag edits that knot of that channel, any other pointer
  *     edits nothing;
+ *   - up of the owning pointer first moves the knot to the release position, unless that is where the last applied
+ *     sample was, and then ends the drag;
  *   - up, cancel or lost capture of the owning pointer ends the drag; the same events of another
  *     pointer change nothing;
  *   - switching to another channel, or remounting the panel, ends the drag: nothing is edited afterwards;
@@ -93,7 +95,9 @@ const TYPE = new Map<number, string>(POINTERS.map((p) => [p.id, p.type]));
 type Ev =
   | { kind: 'down'; p: number; x: number; y: number; button: number }
   | { kind: 'move'; p: number; x: number; y: number }
-  | { kind: 'up' | 'cancel' | 'upOutside' | 'lose' | 'vanish'; p: number }
+  /** Without coordinates a release is where that pointer was last heard of. */
+  | { kind: 'up' | 'upOutside'; p: number; x?: number; y?: number }
+  | { kind: 'cancel' | 'lose' | 'vanish'; p: number }
   | { kind: 'channel'; channel: CurvesChannel }
   | { kind: 'remount' };
 
@@ -125,11 +129,14 @@ function mulberry32(seed: number): () => number {
 
 // ---- the oracle ------------------------------------------------------------------------------
 
-type Drag = { p: number; channel: CurvesChannel; index: number };
+/** `x` and `y` are the client position of the last sample applied. */
+type Drag = { p: number; channel: CurvesChannel; index: number; x: number; y: number };
 type Sim = {
   channel: CurvesChannel;
   knots: Record<CurvesChannel, CurveKnot[]>;
   drag: Drag | null;
+  /** Where each pointer was last heard of. */
+  at: Map<number, readonly [number, number]>;
   /** Whether the plot still holds the capture of the pointer that owns the drag. */
   holds: boolean;
 };
@@ -141,6 +148,7 @@ const freshSim = (start: Start = 'identity'): Sim => {
     channel: 'rgb',
     knots: { rgb: copy('rgb'), red: copy('red'), green: copy('green'), blue: copy('blue') },
     drag: null,
+    at: new Map(),
     holds: false,
   };
 };
@@ -150,6 +158,8 @@ const toCurve = (x: number, y: number) => ({ x: x / 100, y: 1 - y / 100 });
 
 /** Applies one event to the oracle and returns how many times the tool args must have been written. */
 function stepSim(sim: Sim, ev: Ev, delivered: boolean): number {
+  const last = 'p' in ev ? (sim.at.get(ev.p) ?? ([0, 0] as const)) : ([0, 0] as const);
+  if (delivered && (ev.kind === 'down' || ev.kind === 'move')) sim.at.set(ev.p, [ev.x, ev.y]);
   switch (ev.kind) {
     case 'down': {
       if (!delivered || ev.button > 0 || !PRIMARY.get(ev.p)) return 0;
@@ -170,7 +180,7 @@ function stepSim(sim: Sim, ev: Ev, delivered: boolean): number {
         }
       }
       if (index !== null) {
-        sim.drag = { p: ev.p, channel: sim.channel, index };
+        sim.drag = { p: ev.p, channel: sim.channel, index, x: ev.x, y: ev.y };
         sim.holds = true;
       }
       return writes;
@@ -179,11 +189,21 @@ function stepSim(sim: Sim, ev: Ev, delivered: boolean): number {
       if (!delivered || sim.drag === null || sim.drag.p !== ev.p) return 0;
       const at = toCurve(ev.x, ev.y);
       sim.knots[sim.drag.channel] = moveKnot(sim.knots[sim.drag.channel], sim.drag.index, at.x, at.y);
+      sim.drag = { ...sim.drag, x: ev.x, y: ev.y };
       return 1;
     }
     case 'up':
+    case 'upOutside': {
+      if (!delivered || sim.drag === null || sim.drag.p !== ev.p) return 0;
+      const [x, y] = [ev.x ?? last[0], ev.y ?? last[1]];
+      const { channel, index, x: fromX, y: fromY } = sim.drag;
+      sim.drag = null;
+      if (x === fromX && y === fromY) return 0;
+      const at = toCurve(x, y);
+      sim.knots[channel] = moveKnot(sim.knots[channel], index, at.x, at.y);
+      return 1;
+    }
     case 'cancel':
-    case 'upOutside':
     case 'lose':
       if (delivered && sim.drag !== null && sim.drag.p === ev.p) sim.drag = null;
       return 0;
@@ -239,6 +259,8 @@ function installCaptureDouble(world: World): void {
 
 class World {
   active = new Set<number>();
+  /** Where each pointer was last heard of. */
+  at = new Map<number, { x: number; y: number }>();
   captured = new Map<number, Element>();
   restore: Array<() => void> = [];
   readonly mode: CaptureMode;
@@ -293,11 +315,13 @@ function applyEv(world: World, ev: Ev): boolean {
     case 'down': {
       if (world.active.has(ev.p)) return false;
       world.active.add(ev.p);
+      world.at.set(ev.p, { x: ev.x, y: ev.y });
       world.fire(plot(), 'pointerdown', ev.p, { clientX: ev.x, clientY: ev.y, button: ev.button });
       world.flushLost();
       return true;
     }
     case 'move':
+      world.at.set(ev.p, { x: ev.x, y: ev.y });
       world.fire(plot(), 'pointermove', ev.p, { clientX: ev.x, clientY: ev.y });
       world.flushLost();
       return true;
@@ -308,7 +332,11 @@ function applyEv(world: World, ev: Ev): boolean {
       const el = plot();
       // A release outside the plot reaches it only through a capture.
       const reaches = ev.kind !== 'upOutside' || world.captured.get(ev.p) === el;
-      if (reaches) world.fire(el, ev.kind === 'cancel' ? 'pointercancel' : 'pointerup', ev.p, {});
+      if (reaches && ev.kind === 'cancel') world.fire(el, 'pointercancel', ev.p, {});
+      if (reaches && (ev.kind === 'up' || ev.kind === 'upOutside')) {
+        const last = world.at.get(ev.p) ?? { x: 0, y: 0 };
+        world.fire(el, 'pointerup', ev.p, { clientX: ev.x ?? last.x, clientY: ev.y ?? last.y });
+      }
       world.active.delete(ev.p);
       const held = world.captured.get(ev.p);
       if (held) {
@@ -369,9 +397,9 @@ function generate(seed: number, steps: number): { mode: CaptureMode; start: Star
     let ev: Ev;
     if (roll < 0.22) ev = { kind: 'down', p, x, y, button: rand() < 0.12 ? pick([1, 2]) : 0 };
     else if (roll < 0.5) ev = { kind: 'move', p, x, y };
-    else if (roll < 0.6) ev = { kind: 'up', p };
+    else if (roll < 0.6) ev = { kind: 'up', p, ...(rand() < 0.5 ? { x, y } : {}) };
     else if (roll < 0.65) ev = { kind: 'cancel', p };
-    else if (roll < 0.7) ev = { kind: 'upOutside', p };
+    else if (roll < 0.7) ev = { kind: 'upOutside', p, ...(rand() < 0.5 ? { x: x + 120, y: y - 60 } : {}) };
     else if (roll < 0.77) ev = { kind: 'lose', p };
     else if (roll < 0.87) ev = { kind: 'vanish', p };
     else if (roll < 0.96) ev = { kind: 'channel', channel: pick(CHANNELS) };
