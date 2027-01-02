@@ -73,6 +73,11 @@ const accepted: Array<[string, Spec, number[]]> = [
   ['RGB565, masks after a 40-byte header', { dibSize: 40, ...RGB565 }, [255, 0, 0, 255]],
   ['RGB565 inside a 52-byte header', { dibSize: 52, ...RGB565 }, [255, 0, 0, 255]],
   [
+    '32-bit with three masks in a 52-byte header',
+    { dibSize: 52, bitsPerPixel: 32, masks: [0x00ff0000, 0x0000ff00, 0x000000ff], pixel: 0x80102030 },
+    [16, 32, 48, 255],
+  ],
+  [
     '32-bit with an alpha mask',
     { dibSize: 56, bitsPerPixel: 32, masks: [0x00ff0000, 0x0000ff00, 0x000000ff, 0xff000000], pixel: 0x80102030 },
     [16, 32, 48, 128],
