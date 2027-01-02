@@ -9,14 +9,21 @@ function blocks(width: number, height: number, seed: number) {
   const data = new Uint8ClampedArray(width * height * 4);
   const alphas = [255, 128, 1, 0, 200];
   const edge = width > 100 ? 64 : 3;
-  for (let y = 0; y < height; y++) {
+  const rowBytes = width * 4;
+  for (let y = 0; y < height; y += edge) {
+    const by = Math.floor(y / edge);
+    const rowStart = y * rowBytes;
     for (let x = 0; x < width; x++) {
       const bx = Math.floor(x / edge);
-      const by = Math.floor(y / edge);
-      data.set(
-        [(37 * bx + seed) & 255, (91 * by + 7) & 255, (bx * by + 101) & 255, alphas[(bx + 2 * by + seed) % 5]],
-        (y * width + x) * 4
-      );
+      const offset = rowStart + x * 4;
+      data[offset] = (37 * bx + seed) & 255;
+      data[offset + 1] = (91 * by + 7) & 255;
+      data[offset + 2] = (bx * by + 101) & 255;
+      data[offset + 3] = alphas[(bx + 2 * by + seed) % 5]!;
+    }
+    const bandEnd = Math.min(y + edge, height);
+    for (let row = y + 1; row < bandEnd; row++) {
+      data.copyWithin(row * rowBytes, rowStart, rowStart + rowBytes);
     }
   }
   return { width, height, data };
