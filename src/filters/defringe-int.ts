@@ -429,6 +429,32 @@ const windowExtreme = (src: Int32Array, width: number, height: number, radius: n
   return out;
 };
 
+/** Sobel on one channel, using clamped row and column offsets in the source's layout. */
+const sobelAt = (
+  src: Int32Array,
+  top: number,
+  middle: number,
+  bottom: number,
+  left: number,
+  center: number,
+  right: number,
+  missing: number
+): number => {
+  const tl = src[top + left] ?? missing;
+  const tc = src[top + center] ?? missing;
+  const tr = src[top + right] ?? missing;
+  const ml = src[middle + left] ?? missing;
+  const mr = src[middle + right] ?? missing;
+  const bl = src[bottom + left] ?? missing;
+  const bc = src[bottom + center] ?? missing;
+  const br = src[bottom + right] ?? missing;
+  const gx = tr + 2 * mr + br - tl - 2 * ml - bl;
+  const gy = bl + 2 * bc + br - tl - 2 * tc - tr;
+  const sx = ((gx < 0 ? -gx : gx) + 8) >> 4;
+  const sy = ((gy < 0 ? -gy : gy) + 8) >> 4;
+  return isqrt(sx * sx + sy * sy);
+};
+
 /**
  * Sobel magnitude of a Q16 plane in Q15 of the float filter's value (hypot / 8). gx, gy are sums of taps
  * +-1, +-2 of values <= 65536, so |gx|, |gy| <= 4 * 65536 = 2^18; each is reduced to Q12 on its magnitude,
@@ -436,16 +462,17 @@ const windowExtreme = (src: Int32Array, width: number, height: number, radius: n
  */
 export const sobelMagnitudeQ15 = (plane: Int32Array, width: number, height: number): Int32Array => {
   const out = new Int32Array(plane.length);
-  const at = (x: number, y: number): number => plane[clampIndex(y, height - 1) * width + clampIndex(x, width - 1)];
   for (let y = 0; y < height; y++) {
+    const top = clampIndex(y - 1, height - 1) * width;
+    const middle = clampIndex(y, height - 1) * width;
+    const bottom = clampIndex(y + 1, height - 1) * width;
     for (let x = 0; x < width; x++) {
-      const gx =
-        at(x + 1, y - 1) + 2 * at(x + 1, y) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x - 1, y) - at(x - 1, y + 1);
-      const gy =
-        at(x - 1, y + 1) + 2 * at(x, y + 1) + at(x + 1, y + 1) - at(x - 1, y - 1) - 2 * at(x, y - 1) - at(x + 1, y - 1);
-      const sx = ((gx < 0 ? -gx : gx) + 8) >> 4;
-      const sy = ((gy < 0 ? -gy : gy) + 8) >> 4;
-      out[y * width + x] = isqrt(sx * sx + sy * sy);
+      const left = clampIndex(x - 1, width - 1);
+      const center = clampIndex(x, width - 1);
+      const right = clampIndex(x + 1, width - 1);
+      // A missing public plane sample previously made the corresponding gradient component NaN
+      // before its bit shift. Preserve that behavior rather than inserting a zero sample.
+      out[y * width + x] = sobelAt(plane, top, middle, bottom, left, center, right, Number.NaN);
     }
   }
   return out;
@@ -493,25 +520,29 @@ export const fringeGateQ12 = (
 ): Int32Array => {
   const count = width * height;
   const gate = new Int32Array(count);
-  const red = new Int32Array(count);
-  const green = new Int32Array(count);
-  const blue = new Int32Array(count);
   const luma = new Int32Array(count);
   for (let i = 0; i < count; i++) {
-    red[i] = linear[i * 3];
-    green[i] = linear[i * 3 + 1];
-    blue[i] = linear[i * 3 + 2];
-    luma[i] = lumaQ16(red[i], green[i], blue[i]);
+    // Match the old Int32 plane extraction: an absent channel became zero on assignment.
+    luma[i] = lumaQ16(linear[i * 3] ?? 0, linear[i * 3 + 1] ?? 0, linear[i * 3 + 2] ?? 0);
   }
   const lumaMax = windowExtreme(luma, width, height, LUMA_RADIUS, true);
   const lumaMin = windowExtreme(luma, width, height, LUMA_RADIUS, false);
-  const gradR = sobelMagnitudeQ15(red, width, height);
-  const gradG = sobelMagnitudeQ15(green, width, height);
-  const gradB = sobelMagnitudeQ15(blue, width, height);
   const axialRaw = new Int32Array(count);
-  for (let i = 0; i < count; i++) {
-    const v = gradR[i] + gradB[i] - 2 * gradG[i];
-    axialRaw[i] = smoothstepQ12(AXIAL_Q15[0], AXIAL_Q15[1], v < 0 ? -v : v);
+  const stride = width * 3;
+  for (let y = 0; y < height; y++) {
+    const top = clampIndex(y - 1, height - 1) * stride;
+    const middle = y * stride;
+    const bottom = clampIndex(y + 1, height - 1) * stride;
+    for (let x = 0; x < width; x++) {
+      const left = clampIndex(x - 1, width - 1) * 3;
+      const center = x * 3;
+      const right = clampIndex(x + 1, width - 1) * 3;
+      const gradR = sobelAt(linear, top, middle, bottom, left, center, right, 0);
+      const gradG = sobelAt(linear, top, middle, bottom, left + 1, center + 1, right + 1, 0);
+      const gradB = sobelAt(linear, top, middle, bottom, left + 2, center + 2, right + 2, 0);
+      const v = gradR + gradB - 2 * gradG;
+      axialRaw[y * width + x] = smoothstepQ12(AXIAL_Q15[0], AXIAL_Q15[1], v < 0 ? -v : v);
+    }
   }
   const axial = params.fringeWidth > 0 ? windowExtreme(axialRaw, width, height, params.fringeWidth, true) : axialRaw;
 
