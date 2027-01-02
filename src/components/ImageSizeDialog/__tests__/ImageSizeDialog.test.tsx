@@ -36,6 +36,42 @@ const newSize = () => screen.getByTestId('image-size-new');
 const submit = () => fireEvent.submit(screen.getByTestId('image-size-dialog-form'));
 
 describe('ImageSizeDialog', () => {
+  // PEWORK-2292: changing units must not complete an entry the user left empty or unusable.
+  it.each([
+    ['percent', 150],
+    ['inches', 900 / 72],
+  ])('keeps an empty width empty when switching from pixels to %s', (next, shownHeight) => {
+    const { onApply } = setup(null, { width: 800, height: 600 }, 72);
+    fireEvent.click(screen.getByLabelText('Constrain aspect ratio'));
+    type(width(), '');
+    type(height(), '900');
+
+    units(next);
+
+    expect(width()).toHaveValue(null);
+    expect(height()).toHaveValue(shownHeight);
+    submit();
+    expect(onApply).not.toHaveBeenCalled();
+    units('pixels');
+    expect(width()).toHaveValue(null);
+    type(width(), '1000');
+    submit();
+    expect(onApply.mock.calls[0]?.[0]).toEqual({ width: 1000, height: 900 });
+  });
+
+  it('keeps an empty resolution and the unit on show instead of restoring one', () => {
+    const { onApply } = setup();
+    type(resolution(), '');
+
+    units('inches');
+
+    expect(screen.getByLabelText('Units')).toHaveValue('pixels');
+    expect(resolution()).toHaveValue(null);
+    expect(width()).toHaveValue(800);
+    submit();
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
   it('starts from the current size in pixels, linked and smooth, and focuses Width', () => {
     setup();
     expect(screen.getByRole('dialog', { name: 'Image Size' })).toHaveAttribute('aria-modal', 'true');
@@ -168,8 +204,14 @@ describe('ImageSizeDialog', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('from 1 to 32,767');
       submit();
       expect(onApply).not.toHaveBeenCalled();
+      // A physical unit is not entered at a resolution that cannot be divided by (PEWORK-2292).
       units('inches');
-      expect(resolution()).toHaveValue(300);
+      expect(screen.getByLabelText('Units')).toHaveValue('pixels');
+      expect(resolution()).toHaveValue(value === '' ? null : Number(value));
+      expect(screen.getByRole('alert')).toHaveTextContent('from 1 to 32,767');
+      type(resolution(), '300');
+      units('inches');
+      expect(screen.getByLabelText('Units')).toHaveValue('inches');
       expect(screen.queryByRole('alert')).toBeNull();
     });
 
@@ -229,7 +271,12 @@ describe('ImageSizeDialog, entries that are dropped', () => {
       units('inches');
       type(resolution(), '0.5');
       units(next);
-      if (next === 'pixels') type(resolution(), '300');
+      // The change is refused whole, so the inches on show are read at the resolution typed next.
+      expect(screen.getByLabelText('Units')).toHaveValue('inches');
+      submit();
+      expect(onApply).not.toHaveBeenCalled();
+      type(resolution(), '300');
+      units(next);
       expect(newSize()).toHaveTextContent('1200 × 600 px');
       submit();
       expect(onApply.mock.lastCall![0]).toEqual({ width: 1200, height: 600 });
@@ -253,5 +300,36 @@ describe('ImageSizeDialog, entries that are dropped', () => {
     resample('off');
     submit();
     expect(onApply.mock.lastCall![2]).toBe(150);
+  });
+});
+
+describe('ImageSizeDialog fractional pixel entries (PEWORK-2322)', () => {
+  it.each(['100.5', '0.6', '0', '-3'])('keeps %s px and refuses every other unit', (entry) => {
+    const { onApply } = setup(null, { width: 800, height: 600 }, 300);
+    fireEvent.click(screen.getByLabelText('Constrain aspect ratio'));
+    type(width(), entry);
+    for (const next of ['percent', 'inches', 'cm']) {
+      units(next);
+      expect(screen.getByLabelText('Units')).toHaveValue('pixels');
+    }
+    expect(width()).toHaveValue(Number(entry));
+    expect(height()).toHaveValue(600);
+    submit();
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
+  it('switches units again once the pixels are whole, and rounds a fractional percentage once', () => {
+    const { onApply } = setup(null, { width: 800, height: 600 }, 300);
+    fireEvent.click(screen.getByLabelText('Constrain aspect ratio'));
+    type(width(), '100.5');
+    type(width(), '101');
+    units('percent');
+    units('inches');
+    units('pixels');
+    expect(width()).toHaveValue(101);
+    units('percent');
+    type(width(), '12.5625');
+    submit();
+    expect(onApply.mock.calls[0]?.[0]).toEqual({ width: 101, height: 600 });
   });
 });

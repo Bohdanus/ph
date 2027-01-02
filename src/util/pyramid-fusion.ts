@@ -189,7 +189,8 @@ export function buildLaplacianPyramid(base: Plane, levels: number): Plane[] {
   for (let level = 0; level < last; level++) {
     const fine = gaussian[level];
     const up = expandPlane(gaussian[level + 1], fine.width, fine.height);
-    const band = new Float32Array(fine.data.length);
+    // The expanded plane is private, so it can hold the band.
+    const band = up.data.length === fine.data.length ? up.data : new Float32Array(fine.data.length);
     for (let i = 0; i < band.length; i++) band[i] = fine.data[i] - up.data[i];
     pyramid.push({ width: fine.width, height: fine.height, data: band });
   }
@@ -202,7 +203,7 @@ export function collapseLaplacianPyramid(pyramid: readonly Plane[]): Plane {
   for (let level = pyramid.length - 2; level >= 0; level--) {
     const band = pyramid[level];
     const up = expandPlane(current, band.width, band.height);
-    const data = new Float32Array(band.data.length);
+    const data = up.data.length === band.data.length ? up.data : new Float32Array(band.data.length);
     for (let i = 0; i < data.length; i++) data[i] = band.data[i] + up.data[i];
     current = { width: band.width, height: band.height, data };
   }
@@ -421,10 +422,20 @@ export function blendWithWeights(
   const normalised = weights.map((map) => new Float32Array(map));
   const coverage = normaliseWeights(layers, normalised);
 
-  const sizes = buildGaussianPyramid({ width, height, data: new Float32Array(count) }, levels);
+  // Only the level sizes are needed here, so no pixels are made to learn them.
+  const sizes = [{ width, height }];
+  for (let level = 1; level < levels; level++) {
+    const above = sizes[level - 1];
+    sizes.push({
+      width: Math.max(1, Math.ceil(above.width / 2)),
+      height: Math.max(1, Math.ceil(above.height / 2)),
+    });
+  }
   const accumulated: Float32Array[][] = [];
-  for (let c = 0; c < channels; c++) accumulated.push(sizes.map((level) => new Float32Array(level.data.length)));
-  const weightSum = sizes.map((level) => new Float32Array(level.data.length));
+  for (let c = 0; c < channels; c++) {
+    accumulated.push(sizes.map((level) => new Float32Array(level.width * level.height)));
+  }
+  const weightSum = sizes.map((level) => new Float32Array(level.width * level.height));
 
   for (let k = 0; k < layers.length; k++) {
     const layer = fillInvalid(layers[k]);

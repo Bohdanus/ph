@@ -295,6 +295,29 @@ describe('Move tool with Auto-Select off', () => {
     expect(askedFor()).toEqual([ids.low]);
   });
 
+  // Both edges of the frame move by the same delta, and `(x2 + dx) - (x1 + dx)` is not bit-equal to the old width
+  // (PEWORK-2297). That difference is not a resize.
+  it('records a move, not a resize, for a drag of a layer with a fractional frame', async () => {
+    await mount();
+    await turnOff();
+    const frame = { x: 5.1, y: 5.3, width: 20.663807890223, height: 19.4991423670669 };
+    await act(async () => {
+      await live().layers.updateLayerByTool({ id: ids.top, toolArgs: { toolName: 'reposition', resize: frame } });
+    });
+
+    for (const [dx, dy] of [
+      [3, 2],
+      [-1, 3],
+      [2, -4],
+    ] as const) {
+      const { x, y } = at('top');
+      await drag(x + 10, y + 10, dx, dy);
+      expect(live().store.history.at(-1)!.args).toMatchObject({ toolName: 'reposition', move: expect.anything() });
+      expect(live().store.history.at(-1)!.args).not.toHaveProperty('resize');
+      expect(layer('top').pos).toMatchObject({ width: frame.width, height: frame.height });
+    }
+  });
+
   it('keeps the resize handles working', async () => {
     await mount();
     await turnOff();
@@ -393,5 +416,49 @@ describe('Move tool Auto-Select modifier', () => {
 
     await drag(28, 15, 1, 0, { metaKey: true });
     expect([active(), at('top').x, at('low').x]).toEqual(['top', 6, 10]);
+  });
+});
+
+describe('stale Auto-Select press (PEWORK-2172)', () => {
+  it('releases pointer capture without starting a move when the old target was removed', async () => {
+    await mount();
+    const target = area();
+    const release = vi.mocked(target.releasePointerCapture);
+    act(() => {
+      live().layers.removeLayer(ids.low);
+      expect(live().store.getCurrentState().layers[ids.low]).toBeUndefined();
+      expect(target.isConnected).toBe(true);
+      fireEvent.pointerDown(target, { button: 0, buttons: 1, pointerId: 7, clientX: 15 * ZOOM, clientY: 15 * ZOOM });
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(release).toHaveBeenCalledWith(7);
+      expect(live().store.getCurrentState().activeLayerId).toBe(ids.top);
+    });
+    await drag(7, 15, 2, 0);
+    expect(at('top')).toEqual({ x: 7, y: 5 });
+  });
+
+  it('refuses a stale press when the formerly movable target became locked', async () => {
+    await mount();
+    const target = area();
+    act(() => {
+      live().layers.updateLayer(ids.low, { locked: true }, LOCK_LAYER_ACTION);
+      expect(live().store.getCurrentState().layers[ids.low]?.locked).toBe(true);
+      fireEvent.pointerDown(target, { button: 0, buttons: 1, pointerId: 7, clientX: 15 * ZOOM, clientY: 15 * ZOOM });
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(target.releasePointerCapture).toHaveBeenCalledWith(7);
+      expect(live().store.getCurrentState().activeLayerId).toBe(ids.top);
+    });
+  });
+
+  it('refuses a stale handle press when the active target was removed', async () => {
+    await mount();
+    const target = area();
+    act(() => {
+      live().layers.removeLayer(ids.top);
+      expect(live().store.getCurrentState().layers[ids.top]).toBeUndefined();
+      fireEvent.pointerDown(target, { button: 0, buttons: 1, pointerId: 7, clientX: 7 * ZOOM, clientY: 15 * ZOOM });
+      expect(isDocumentGestureOpen()).toBe(false);
+      expect(target.releasePointerCapture).toHaveBeenCalledWith(7);
+    });
   });
 });

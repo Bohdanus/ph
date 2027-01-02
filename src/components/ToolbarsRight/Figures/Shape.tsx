@@ -75,8 +75,8 @@ const figureLabel = (figure: ShapeToolArgs['figure']) => {
 };
 
 const Shape: React.FC = () => {
-  const [{ containerRef, color, backgroundColor, totalSize }] = useStore();
-  const { toolArgs, setToolArgs, isDocumentBacked } = useCurrentTool();
+  const [{ containerRef, color, backgroundColor, totalSize, documentId, documentRevision, activeLayerId }] = useStore();
+  const { toolArgs, setToolArgs, isDocumentBacked, toolArgsSourceRevision } = useCurrentTool();
   const previewRef = useRef<HTMLCanvasElement | null>(null);
 
   const args = toolArgs as ShapeToolArgs;
@@ -170,16 +170,37 @@ const Shape: React.FC = () => {
   };
 
   /**
-   * The user's in-progress text, or `null` when they are not editing.
+   * The user's in-progress text with the source it was typed against, or `null` when they are not editing.
    *
-   * `null` is load-bearing rather than a convenience: it is how the input knows to
-   * show the STORED count instead of a draft, so a figure switch or any other
-   * external change to `sides` repaints the field correctly, and how a commit is
-   * skipped entirely when there is nothing to commit.
+   * `null` is load-bearing rather than a convenience: it is how the input knows to show the STORED count instead of a
+   * draft, and how a commit is skipped entirely when there is nothing to commit. The panel stays mounted across a
+   * document, layer, hydration, figure or count change, so a draft typed against another source is discarded.
    */
-  const [sidesDraft, setSidesDraft] = useState<string | null>(null);
+  const [sidesDraft, setSidesDraft] = useState<{ text: string; scope: string } | null>(null);
+  /** The draft already settled, so a Blur handled before the repaint cannot commit it a second time. */
+  const settledSidesDraftRef = useRef<object | null>(null);
+  const sidesScope = JSON.stringify([
+    documentId,
+    documentRevision,
+    isDocumentBacked && activeLayerId,
+    toolArgsSourceRevision,
+    args.toolName,
+    args.figure,
+    args.sides ?? DEFAULT_POLYGON_SIDES,
+  ]);
+  const liveSidesDraft = sidesDraft?.scope === sidesScope ? sidesDraft : null;
+  // Dropped, not only hidden, so the text cannot come back if the same source later returns.
+  if (sidesDraft !== null && liveSidesDraft === null) setSidesDraft(null);
 
-  const handleSidesCommit = () => {
+  /** Ends the draft, handing back its text only the first time and only while its source is still the current one. */
+  const takeSidesDraft = () => {
+    if (liveSidesDraft === null || settledSidesDraftRef.current === liveSidesDraft) return null;
+    settledSidesDraftRef.current = liveSidesDraft;
+    setSidesDraft(null);
+    return liveSidesDraft.text;
+  };
+
+  const handleSidesCommit = (input: HTMLInputElement) => {
     // Commit, not keystroke. Clamping on every `onChange` makes the field
     // unusable for the number it exists to accept: the box reads 5, the user types
     // `1`, `polygonSides(1)` is 3, the controlled value repaints as 3, and the next
@@ -191,10 +212,11 @@ const Shape: React.FC = () => {
     // So the draft is the user's string while they are typing and the stored value
     // only once they commit, which is also how Photoshop's own field behaves: the
     // count applies when you commit it, not as you cross a threshold on the way.
-    if (sidesDraft === null) return;
-    const trimmed = sidesDraft.trim();
+    const text = takeSidesDraft();
+    // A half-typed number such as `-` or `1e` also reads as '', but it is not the user clearing the field.
+    if (text === null || input.validity.badInput) return;
+    const trimmed = text.trim();
     const sides = trimmed === '' ? DEFAULT_POLYGON_SIDES : polygonSides(Number(trimmed));
-    setSidesDraft(null);
     handleChange({ ...args, sides });
   };
 
@@ -202,18 +224,18 @@ const Shape: React.FC = () => {
     // RAW, unclamped, and that is the whole point — see `handleSidesCommit`. The
     // empty string is kept as-is rather than resolved here, because resolving it
     // here is what repaints the field out from under the cursor mid-edit.
-    setSidesDraft(event.target.value);
+    setSidesDraft({ text: event.target.value, scope: sidesScope });
   };
 
   const handleSidesKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.key === 'Enter') {
       event.preventDefault();
-      handleSidesCommit();
+      handleSidesCommit(event.currentTarget);
     } else if (event.key === 'Escape') {
       // Abandon the edit and leave the stored count exactly as it was. This is
       // also why the draft is local state and not an early `handleChange`.
       event.preventDefault();
-      setSidesDraft(null);
+      takeSidesDraft();
     }
   };
 
@@ -357,7 +379,7 @@ const Shape: React.FC = () => {
           >
             {figure === 'star' ? 'Points' : 'Sides'}{' '}
             <span className={TOOLBAR_NUMERIC_READOUT_BOLD_CLASS}>
-              {sidesDraft === null ? sides : polygonSides(Number(sidesDraft)) || DEFAULT_POLYGON_SIDES}
+              {liveSidesDraft === null ? sides : polygonSides(Number(liveSidesDraft.text)) || DEFAULT_POLYGON_SIDES}
             </span>
           </label>
           <input
@@ -368,9 +390,9 @@ const Shape: React.FC = () => {
             min={MIN_POLYGON_SIDES}
             max={MAX_POLYGON_SIDES}
             step={1}
-            value={sidesDraft ?? String(sides)}
+            value={liveSidesDraft?.text ?? String(sides)}
             onChange={handleSidesChange}
-            onBlur={handleSidesCommit}
+            onBlur={(event) => handleSidesCommit(event.currentTarget)}
             onKeyDown={handleSidesKeyDown}
             className="h-7 w-20 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800"
           />

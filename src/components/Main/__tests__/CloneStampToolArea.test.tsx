@@ -5,7 +5,7 @@ import { CloneStampToolArea } from '../CloneStampToolArea.tsx';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
 import type { Selection } from '../../../contexts/general-types.ts';
 import { CLONE_STAMP_FLOW_DEFAULT, type CloneStampToolArgs } from '../../../tools/cloneStamp.ts';
-import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 
 const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
 const updateLayerByToolMock = vi.hoisted(() => vi.fn());
@@ -402,6 +402,42 @@ describe('CloneStampToolArea', () => {
     toolState.toolArgs = cloneArgs();
     vi.stubGlobal('requestAnimationFrame', rafMock);
     vi.stubGlobal('cancelAnimationFrame', cancelFrameMock);
+  });
+
+  describe('at 0% opacity (PEWORK-2229)', () => {
+    it('starts no stroke in any Sample mode, but still picks a source', () => {
+      for (const sample of ['current-layer', 'current-and-below', 'all-layers'] as const) {
+        toolState.toolArgs = cloneArgs({ alpha: 0, sample });
+        const { toolArea, view } = renderArea();
+
+        stroke(toolArea, [20, 20], [100, 60]);
+
+        expect(previewCalls()).toEqual([]);
+        expect(commitCalls()).toEqual([]);
+        expect(isDocumentGestureOpen()).toBe(false);
+        view.unmount();
+      }
+
+      const { toolArea } = renderArea();
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 30, clientY: 40, altKey: true });
+
+      expect(patchToolArgsMock).toHaveBeenCalledWith('clone-stamp', { source: { x: 30, y: 40 }, alignedOffset: null });
+    });
+
+    it('drops the preview and commits nothing when the opacity reaches 0% during a stroke', () => {
+      const { toolArea, view } = renderArea();
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 20 });
+      fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+      expect(previewCalls()).toHaveLength(1);
+
+      toolState.toolArgs = cloneArgs({ alpha: 0 });
+      view.rerender(areaElement(NO_OVERLAY));
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 100, clientY: 60 });
+
+      expect(cancelLayerPreviewMock).toHaveBeenCalledExactlyOnceWith('base');
+      expect(commitCalls()).toEqual([]);
+      expect(isDocumentGestureOpen()).toBe(false);
+    });
   });
 
   describe('the clone gesture', () => {

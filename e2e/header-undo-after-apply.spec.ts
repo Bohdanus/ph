@@ -154,6 +154,42 @@ test.describe('Header Undo and Redo right after an Apply', () => {
     await page.keyboard.press('Escape');
   });
 
+  test('Curves: a release away from the press sets the knot that Apply bakes', async ({ page }, testInfo) => {
+    await openFixture(page, testInfo, SPLIT_PNG);
+    const original = await readDocumentRaster(page);
+    await page.getByTestId('header-image-menu-button').click();
+    await page.getByTestId('image-menu-adjustments-button').click();
+    await page.getByTestId('image-menu-adjustments-curves-button').click();
+    const plot = await page.getByTestId('curve-editor').boundingBox();
+    if (!plot) throw new Error('The curve editor has no box');
+
+    // Pressed on the white end knot and released 40% lower. Playwright's mouse would report a move first, so the two
+    // events are sent to the browser directly.
+    const cdp = await page.context().newCDPSession(page);
+    const mouse = (type: 'mousePressed' | 'mouseReleased', fromTop: number) =>
+      cdp.send('Input.dispatchMouseEvent', {
+        type,
+        x: plot.x + plot.width * 0.99,
+        y: plot.y + plot.height * fromTop,
+        button: 'left',
+        buttons: type === 'mousePressed' ? 1 : 0,
+        clickCount: 1,
+      });
+    await mouse('mousePressed', 0.01);
+    await mouse('mouseReleased', 0.4);
+
+    const white = page.getByTestId('curve-knot').last();
+    await expect(white).not.toHaveAttribute('aria-valuenow', '255');
+    const output = Number(await white.getAttribute('aria-valuenow'));
+    expect(Math.abs(output - 0.6 * 255)).toBeLessThan(4);
+
+    await page.getByTestId('curves-apply').click();
+    const edited = await changedRaster(page, original, 'Curves Apply changes the pixels');
+    // The first pixel is pure red: full channel goes to the released output, empty ones stay.
+    expect([...edited.data.subarray(0, 4)]).toEqual([output, 0, 0, 255]);
+    await expectHeaderUndoRedo(page, original, edited, /curves/i);
+  });
+
   test('Curves: below 1024px the panel stays in the bar, which scrolls instead', async ({ page }, testInfo) => {
     await page.setViewportSize({ width: 900, height: 800 });
     await openFixture(page, testInfo, SPLIT_PNG);

@@ -29,7 +29,7 @@ const identity = (): number[] => Array.from({ length: 25 }, (_, i) => (i === 12 
  * when (2S + scale) / (2 scale) is not an integer it is at least 1 / (2 * scale) away from one, far
  * more than a double's rounding error, and an exact .5 quotient is representable.
  */
-const oracle = (image: CustomKernelImage, k: CustomKernel, mask?: Uint8Array): number[] => {
+const oracle = (image: CustomKernelImage, k: CustomKernel, mask?: Uint8Array | Uint8ClampedArray): number[] => {
   const { width, height, data } = image;
   const at = (x: number, y: number, c: number) =>
     data[(Math.min(height - 1, Math.max(0, y)) * width + Math.min(width - 1, Math.max(0, x))) * 4 + c];
@@ -319,5 +319,52 @@ describe('customKernel', () => {
     expect(() => customKernel(image, { weights: badNaN, scale: 1, offset: 0 })).toThrow(RangeError);
     expect(() => customKernel(image, { weights: badInf, scale: 1, offset: 0 })).toThrow(RangeError);
     expect(() => customKernel(image, { weights: badNegInf, scale: 1, offset: 0 })).toThrow(RangeError);
+  });
+
+  it('matches the oracle across sizes, extreme kernels and partial masks of both types with zero cells', () => {
+    const kernels: CustomKernel[] = [
+      { weights: identity(), scale: 1, offset: 0 },
+      { weights: Array<number>(25).fill(0), scale: 1, offset: 17 },
+      { weights: Array<number>(25).fill(-CUSTOM_WEIGHT_LIMIT), scale: CUSTOM_SCALE_MAX, offset: CUSTOM_OFFSET_LIMIT },
+      { weights: Array<number>(25).fill(CUSTOM_WEIGHT_LIMIT), scale: CUSTOM_SCALE_MAX, offset: -CUSTOM_OFFSET_LIMIT },
+      // negative ties: S = -3 * value over scale 2 lands exactly on .5 for every odd value
+      { weights: identity().map((w) => -3 * w), scale: 2, offset: 255 },
+      randomKernel(5),
+      randomKernel(23),
+    ];
+    for (const [w, h] of [
+      [0, 3],
+      [3, 0],
+      [1, 1],
+      [1, 7],
+      [7, 1],
+      [7, 5],
+    ]) {
+      const image = randomImage(w, h, w * 31 + h);
+      for (let a = 3; a < image.data.length; a += 4) image.data[a] = [0, 128, 255][((a - 3) / 4) % 3];
+      const partial = Array.from({ length: w * h }, (_, i) => [0, 1, 127, 0, 254, 255][i % 6]);
+      const masks = [undefined, new Uint8Array(partial), new Uint8ClampedArray(partial), new Uint8Array(w * h)];
+      kernels.forEach((kernel, k) => {
+        masks.forEach((mask, i) => {
+          const label = `${w}x${h} kernel ${k} mask ${i}`;
+          expect(Array.from(customKernel(image, kernel, mask).data), label).toEqual(oracle(image, kernel, mask));
+        });
+      });
+    }
+  });
+
+  it('reads no neighbour of a pixel with zero coverage', () => {
+    const image = randomImage(5, 4, 8);
+    const reads: number[] = [];
+    const data = new Proxy(image.data, {
+      get: (target, key) => {
+        if (typeof key === 'string' && /^\d+$/.test(key)) reads.push(Number(key));
+        return Reflect.get(target, key, target) as unknown;
+      },
+    });
+    const kernel = { weights: Array<number>(25).fill(1), scale: 25, offset: 0 };
+    const out = customKernel({ width: 5, height: 4, data }, kernel, new Uint8Array(20));
+    expect(Array.from(out.data)).toEqual(Array.from(image.data));
+    expect(reads).toEqual(Array.from({ length: 80 }, (_, i) => i));
   });
 });

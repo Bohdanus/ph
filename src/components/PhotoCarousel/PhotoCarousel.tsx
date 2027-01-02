@@ -143,7 +143,7 @@ const PhotoCarousel = ({ photos, activeId, onActivate, onRequestClose, magnify =
   const [overflow, setOverflow] = useState({ left: false, right: false });
   // Where the row is scrolled to, so the lens can follow it.
   const [scrollLeft, setScrollLeft] = useState(0);
-  const magnification = useMagnification(photos.length);
+  const magnification = useMagnification(photos.map((p) => p.id));
 
   // If the focused tab left the list, the browser drops focus to the body. Give it to the new tab stop, but only when
   // focus was inside the strip and has not landed on another element of it.

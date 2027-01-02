@@ -378,3 +378,35 @@ describe('a Text drag', () => {
     expect(readDocumentGesture()).toEqual({ kind: 'text-box', pointerId: 7 });
   });
 });
+
+describe('a second finger or button during a Text press (PEWORK-2234)', () => {
+  const placedKind = () => (h.setToolArgs.mock.calls.at(-1)![0] as { kind?: string }).kind;
+
+  it.each([
+    ['a far second finger does not turn a click into a paragraph', 0, 1, 40, 'point'],
+    ['a second finger near the release does not turn a drag into a click', 0, 15, 15, 'paragraph'],
+  ] as const)('%s', (_name, press, release, second, kind) => {
+    const { area } = mount();
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: press, clientY: 0 });
+    fireEvent.pointerDown(area, { button: 0, pointerId: 2, clientX: second, clientY: 0 });
+    fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: release, clientY: 0 });
+
+    expect(placedKind()).toBe(kind);
+  });
+
+  it.each([
+    ['a second finger', { button: 0, pointerId: 2 }],
+    ['another button', { button: 2, pointerId: 1 }],
+  ])('%s on committed text neither selects nor edits it', (_name, pointer) => {
+    h.layers = { 'text-1': existingTextLayer() };
+    const { area } = mount();
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 80, clientY: 80 });
+
+    fireEvent.pointerDown(area, { ...pointer, clientX: 10, clientY: 10 });
+
+    expect(h.setActiveLayer).not.toHaveBeenCalled();
+    expect(h.beginTextLayerEdit).not.toHaveBeenCalled();
+    expect(h.requestTextEditFocus).not.toHaveBeenCalled();
+  });
+});

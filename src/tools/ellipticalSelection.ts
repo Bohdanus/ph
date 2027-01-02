@@ -270,6 +270,9 @@ export function ellipsePointsInRect(rect: RectXYSorted): Point[] {
 export function ellipsePointsFromDrag(drag: EllipticalMarqueeDrag, bounds?: Size): Point[] | null {
   const rect = resolveEllipseRect(drag);
   if (!rect) return null;
+  // A box that only touches the canvas has no area inside it. Its sampled points can still land a rounding step inside
+  // the edge, so this is decided from the box itself.
+  if (bounds && (rect.x1 >= bounds.width || rect.x2 <= 0 || rect.y1 >= bounds.height || rect.y2 <= 0)) return null;
   const points = ellipsePointsInRect(rect);
 
   return bounds ? clipPolygonToSize(points, bounds) : points;
@@ -307,5 +310,19 @@ function clipPolygonToSize(points: Point[], { width, height }: Size): Point[] | 
     if (output.length === 0) return null;
   }
 
-  return output.length >= 3 ? output : null;
+  // Clipping at an edge can emit the same intersection more than once. A
+  // tangent can also leave three or more vertices on one straight edge.
+  const distinct = output.filter((point, index) => {
+    const previous = output[(index + output.length - 1) % output.length];
+    return point.x !== previous.x || point.y !== previous.y;
+  });
+  if (distinct.length < 3) return null;
+  const origin = distinct[0];
+  const axis = distinct[1];
+  // The clipped ellipse is convex. Test local cross products rather than a
+  // document-scale area threshold, which would discard thin valid slivers.
+  const hasArea = distinct
+    .slice(2)
+    .some((point) => (axis.x - origin.x) * (point.y - origin.y) !== (axis.y - origin.y) * (point.x - origin.x));
+  return hasArea ? distinct : null;
 }

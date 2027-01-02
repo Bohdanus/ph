@@ -1,4 +1,5 @@
-import { fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import EllipticalSelection from '../EllipticalSelection.tsx';
 import {
@@ -22,7 +23,11 @@ import type { EllipticalSelectionToolArgs } from '../../../../tools/ellipticalSe
  * a module variable) is what makes the repaint observable, because the repo compiles with
  * `babel-plugin-react-compiler`, which memoizes `<EllipticalSelection />` on its empty props.
  */
-const toolState = vi.hoisted(() => ({ initial: null as unknown }));
+const toolState = vi.hoisted(() => ({
+  initial: null as unknown,
+  /** Publishes a write the bar did not make; `reload` also moves `toolArgsSourceRevision`, as a hydration does. */
+  external: (_patch: object, _reload?: boolean) => {},
+}));
 
 const mockPatchToolArgs = vi.hoisted(() => vi.fn());
 const mockSetToolArgs = vi.hoisted(() => vi.fn());
@@ -41,9 +46,14 @@ vi.mock('../../../../contexts/useCurrentTool.tsx', async () => {
   return {
     useCurrentTool: () => {
       const [toolArgs, setArgs] = useState<Record<string, unknown>>(toolState.initial as Record<string, unknown>);
+      const [revision, setRevision] = useState(0);
       const publish = (next: unknown) => {
         toolState.initial = next;
         setArgs(next as Record<string, unknown>);
+      };
+      toolState.external = (patch, reload) => {
+        publish({ ...(toolState.initial as Record<string, unknown>), ...patch });
+        if (reload) setRevision((previous) => previous + 1);
       };
 
       return {
@@ -58,6 +68,7 @@ vi.mock('../../../../contexts/useCurrentTool.tsx', async () => {
           publish({ ...(toolState.initial as Record<string, unknown>), ...patch, toolName });
         },
         isToolDirty: false,
+        toolArgsSourceRevision: revision,
       };
     },
   };
@@ -335,7 +346,11 @@ describe('EllipticalSelection toolbar', () => {
       for (const value of ['0', '']) {
         fireEvent.change(getRatio(), { target: { value } });
         expect(mockPatchToolArgs, value).not.toHaveBeenCalled();
+        // The entry stays as typed so it can be finished; the accepted ratio is untouched.
+        expect(getRatio().value, value).toBe(value);
+        expect(lastPublished().fixedRatio, value).toBe(1);
       }
+      fireEvent.blur(getRatio());
       expect(getRatio()).toHaveValue(1);
     });
 
@@ -359,6 +374,113 @@ describe('EllipticalSelection toolbar', () => {
 
       expect(mockSetToolArgs).not.toHaveBeenCalled();
       expect(mockPatchToolArgs).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('numeric field drafts', () => {
+    const enter = (input: HTMLInputElement, value: string) => fireEvent.change(input, { target: { value } });
+
+    it('lets a field be cleared and retyped', () => {
+      resetToolArgs({ style: 'fixed-size' });
+      render(<EllipticalSelection />);
+
+      enter(getHeight(), '');
+
+      expect(getHeight().value).toBe('');
+      expect(mockPatchToolArgs).not.toHaveBeenCalled();
+
+      enter(getHeight(), '250');
+
+      expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('elliptical-selection', { fixedHeight: 250 });
+      expect(getHeight()).toHaveValue(250);
+    });
+
+    it('lets 0.5 be typed over a ratio of 1', async () => {
+      resetToolArgs({ style: 'fixed-ratio' });
+      const user = userEvent.setup();
+      render(<EllipticalSelection />);
+
+      await user.clear(getRatio());
+      await user.type(getRatio(), '0.5');
+
+      expect(getRatio()).toHaveValue(0.5);
+      expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('elliptical-selection', { fixedRatio: 0.5 });
+    });
+
+    it('replaces both extents with 640 x 480, publishing only valid values', async () => {
+      resetToolArgs({ style: 'fixed-size' });
+      const user = userEvent.setup();
+      render(<EllipticalSelection />);
+
+      await user.clear(getWidth());
+      await user.type(getWidth(), '640');
+      await user.clear(getHeight());
+      await user.type(getHeight(), '480');
+
+      expect(lastPublished()).toMatchObject({ fixedWidth: 640, fixedHeight: 480 });
+      expect(mockPatchToolArgs.mock.calls.map(([, patch]) => Object.values(patch as object)[0])).toEqual([
+        6, 64, 640, 4, 48, 480,
+      ]);
+      expect(mockSetToolArgs).not.toHaveBeenCalled();
+    });
+
+    it('restores the accepted value on blur or Enter, and normalizes a valid one', () => {
+      resetToolArgs({ style: 'fixed-ratio' });
+      render(<EllipticalSelection />);
+
+      for (const value of ['', '0', '20.05']) {
+        enter(getRatio(), value);
+        expect(getRatio().value, value).toBe(value);
+        fireEvent.keyDown(getRatio(), { key: 'Enter' });
+        expect(getRatio().value, value).toBe('1');
+      }
+      expect(mockPatchToolArgs).not.toHaveBeenCalled();
+
+      enter(getRatio(), '1.50');
+      expect(getRatio().value).toBe('1.50');
+      fireEvent.blur(getRatio());
+      expect(getRatio().value).toBe('1.5');
+    });
+
+    it('abandons the incomplete text on Escape without rolling back an accepted value', () => {
+      resetToolArgs({ style: 'fixed-size' });
+      render(<EllipticalSelection />);
+      enter(getWidth(), '640');
+      enter(getWidth(), '0');
+
+      fireEvent.keyDown(getWidth(), { key: 'Escape' });
+
+      expect(getWidth()).toHaveValue(640);
+      expect(mockPatchToolArgs).toHaveBeenCalledExactlyOnceWith('elliptical-selection', { fixedWidth: 640 });
+      expect(clearSelectionsMock).not.toHaveBeenCalled();
+    });
+
+    it('drops the draft when the style changes', () => {
+      resetToolArgs({ style: 'fixed-size' });
+      render(<EllipticalSelection />);
+      enter(getWidth(), '');
+
+      fireEvent.change(getStyle(), { target: { value: 'fixed-ratio' } });
+      fireEvent.change(getStyle(), { target: { value: 'fixed-size' } });
+
+      expect(getWidth()).toHaveValue(100);
+    });
+
+    it('drops the draft when the accepted value is changed or reloaded from elsewhere', () => {
+      resetToolArgs({ style: 'fixed-size' });
+      render(<EllipticalSelection />);
+      enter(getWidth(), '');
+
+      act(() => toolState.external({ fixedWidth: 320 }));
+      expect(getWidth()).toHaveValue(320);
+      // The value the draft was made against coming back does not bring the draft back.
+      act(() => toolState.external({ fixedWidth: 100 }));
+      expect(getWidth()).toHaveValue(100);
+
+      enter(getWidth(), '');
+      act(() => toolState.external({}, true));
+      expect(getWidth()).toHaveValue(100);
+      expect(mockPatchToolArgs).not.toHaveBeenCalled();
     });
   });
 

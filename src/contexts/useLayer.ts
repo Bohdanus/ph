@@ -3793,7 +3793,8 @@ export const useLayers = () => {
       // `layer.bitmap`, `layer.source.bitmap` and the entry's `layerSource.bitmap`.
       adopted = true;
       adoptLayerBitmaps([bitmap]);
-      drawAllLayers();
+      // No draw here: this render still holds the Background, whose raster the publication has just released. The
+      // canvas keeps its last frame until the redraw that follows the new layer record.
       return converted;
     } finally {
       endWork();

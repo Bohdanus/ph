@@ -646,3 +646,87 @@ describe('ticket-prior-work', () => {
     expect(text).toMatch(/^NOT CHECKED: not a readable git repository/);
   });
 });
+
+// PEWORK-1792: history and object formats this clone or this git cannot answer for must read as unknown, never as absent.
+const sha256Supported =
+  spawnSync('git', ['init', '--bare', '--quiet', '--object-format=sha256', join(root, 'probe.git')], { env }).status ===
+  0;
+
+describe('a repository or git that cannot answer', () => {
+  /** An origin whose commit naming PEWORK-77 lies below two later ones, and its author clone. */
+  function fixture(name, init = []) {
+    const bare = join(root, `${name}.git`);
+    const work = join(root, `${name}-work`);
+    git(root, 'init', '--bare', '-b', 'main', ...init, bare);
+    git(root, 'clone', bare, work);
+    git(work, 'checkout', '-b', 'main');
+    const named = commit(work, 'named.txt', 'fix: old (PEWORK-77)');
+    commit(work, 'one.txt', 'later one');
+    commit(work, 'two.txt', 'later two');
+    git(work, 'push', 'origin', 'main');
+    return { bare, work, named };
+  }
+
+  const ticket = (name, text) => {
+    const path = join(root, `${name}.ticket.txt`);
+    writeTicketText(path, text);
+    return path;
+  };
+
+  const expectUnknown = (text, number) => {
+    expect(text).toContain(`RESULT: prior-work status unknown for PEWORK-${number}. INCOMPLETE (`);
+    expect(text).toContain('absence is not proof');
+    expect(text).not.toMatch(/RESULT: no (prior|unlanded) work seen/);
+  };
+
+  it.each(['77', '78'])('does not claim absence of PEWORK-%s from a shallow clone', (number) => {
+    const { bare, named } = fixture(`shallow-${number}`);
+    const clone = join(root, `shallow-${number}-clone`);
+    git(root, 'clone', '--depth', '1', pathToFileURL(bare).href, clone);
+
+    const text = run([`PEWORK-${number}`, '--ticket-file', ticket(`shallow-${number}`, named)], { cwd: clone });
+
+    expectUnknown(text, number);
+    expect(section(text, 2)).toContain('not checked');
+  });
+
+  it.skipIf(!sha256Supported)('reports a SHA-256 repository as unknown', () => {
+    const { bare } = fixture('sha256', ['--object-format=sha256']);
+    const clone = join(root, 'sha256-clone');
+    git(root, 'clone', bare, clone);
+
+    expectUnknown(run(['PEWORK-77'], { cwd: clone }), '77');
+  });
+
+  // The ticket scanner stops at 40 hex digits; changing that belongs to the script's owner.
+  it.fails.skipIf(!sha256Supported)('names a 64-digit commit id from the ticket instead of dropping it', () => {
+    const { bare, named } = fixture('sha256-id', ['--object-format=sha256']);
+    const clone = join(root, 'sha256-id-clone');
+    git(root, 'clone', bare, clone);
+
+    const text = run(['PEWORK-77', '--ticket-file', ticket('sha256-id', named)], { cwd: clone });
+
+    expect(section(text, 4)).toContain(named);
+  });
+
+  // An older git refuses these with exit 129; each stands for a version floor the script depends on.
+  it.each([
+    ['fetch --stdin', (args) => args.includes('fetch') && args.includes('--stdin')],
+    ['worktree list -z', (args) => args[0] === 'worktree' && args.includes('-z')],
+  ])('does not claim absence when git lacks %s', (_, refused) => {
+    const { bare } = fixture(`old-git-${_.split(' ')[0]}`);
+    const clone = join(root, `old-git-${_.split(' ')[0]}-clone`);
+    git(root, 'clone', bare, clone);
+    let refusals = 0;
+    const spawn = (command, args, options) => {
+      if (!refused(args)) return spawnSync(command, args, options);
+      refusals += 1;
+      return { status: 129, stdout: '', stderr: 'error: unknown option\n' };
+    };
+
+    const text = inspect({ cwd: clone, number: '78', ticketFile: null, environment: env, spawn });
+
+    expect(refusals).toBeGreaterThan(0);
+    expectUnknown(text, '78');
+  });
+});

@@ -134,6 +134,61 @@ describe('view toolbar', () => {
     expect(slider).toHaveValue('0');
   });
 
+  it.each(['first', 'second'] as const)('refuses a press whose capture fails, on the %s interaction', (turn) => {
+    const { rerender } = render(<Zoom />);
+    const slider = screen.getByRole('slider', { name: /Zoom/ });
+    const setPointerCapture = vi.fn();
+    Object.defineProperty(slider, 'setPointerCapture', { configurable: true, value: setPointerCapture });
+    if (turn === 'second') {
+      fireEvent.pointerDown(slider, { pointerId: 1 });
+      fireEvent.pointerUp(slider, { pointerId: 1 });
+    }
+    setPointerCapture.mockImplementationOnce(() => {
+      throw new DOMException('no such pointer', 'NotFoundError');
+    });
+
+    expect(fireEvent.pointerDown(slider, { pointerId: 3 })).toBe(false);
+    viewHarness.fitScale = 1;
+    rerender(<Zoom />);
+    // Nothing froze the floor for a press that no ending may ever reach.
+    expect(slider).toHaveValue('0');
+
+    // The next pointer owns the slider: its floor holds while the view changes and goes when it lifts.
+    viewHarness.fitScale = 0.1;
+    rerender(<Zoom />);
+    expect(fireEvent.pointerDown(slider, { pointerId: 2 })).toBe(true);
+    viewHarness.fitScale = 1;
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('399');
+    fireEvent.pointerUp(slider, { pointerId: 2 });
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('0');
+  });
+
+  it('leaves a keyboard-held floor alone when a press is refused', () => {
+    const { rerender } = render(<Zoom />);
+    const slider = screen.getByRole('slider', { name: /Zoom/ });
+    Object.defineProperty(slider, 'setPointerCapture', {
+      configurable: true,
+      value: vi.fn(() => {
+        throw new DOMException('no such pointer', 'NotFoundError');
+      }),
+    });
+
+    fireEvent.keyDown(slider, { key: 'ArrowRight' });
+    viewHarness.fitScale = 1;
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('399');
+
+    expect(fireEvent.pointerDown(slider, { pointerId: 3 })).toBe(false);
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('399');
+
+    fireEvent.keyUp(slider, { key: 'ArrowRight' });
+    rerender(<Zoom />);
+    expect(slider).toHaveValue('0');
+  });
+
   it('keeps keyboard endings from releasing a pointer-owned floor and clears it on owner cancel', () => {
     const { rerender } = render(<Zoom />);
     const slider = screen.getByRole('slider', { name: /Zoom/ });
@@ -417,11 +472,53 @@ describe('view toolbar', () => {
     fireEvent.change(input, { target: { value: '-181' } });
     expect(store.setViewState).toHaveBeenLastCalledWith({ rotation: 179 });
 
+    // The field sanitizes both to an empty entry, which is not an angle and writes nothing (PEWORK-2296).
+    store.setViewState.mockClear();
     fireEvent.change(input, { target: { value: 'NaN' } });
-    expect(store.setViewState).toHaveBeenLastCalledWith({ rotation: 0 });
-
     fireEvent.change(input, { target: { value: 'Infinity' } });
-    expect(store.setViewState).toHaveBeenLastCalledWith({ rotation: 0 });
+    expect(store.setViewState).not.toHaveBeenCalled();
+  });
+
+  it('does not blank the field again when the angle or the document returns', () => {
+    const at = (rotation: number) => ({ zoom: 1, fitScaleCompensation: 1, rotation, panX: 0, panY: 0 });
+    const document = store as { documentRevision?: number };
+    store.viewState = at(20);
+    const { rerender } = render(<RotateView />);
+    const input = screen.getByTestId('rotate-view-angle');
+
+    fireEvent.change(input, { target: { value: '' } });
+    store.viewState = at(30);
+    rerender(<RotateView />);
+    store.viewState = at(20);
+    rerender(<RotateView />);
+    expect(input).toHaveValue(20);
+
+    fireEvent.change(input, { target: { value: '' } });
+    document.documentRevision = 1;
+    rerender(<RotateView />);
+    expect(input).toHaveValue(20);
+    delete document.documentRevision;
+  });
+
+  it('keeps an emptied angle field empty without rotating, and shows the accepted angle after blur', () => {
+    store.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 35, panX: 0, panY: 0 };
+    store.setViewState.mockClear();
+    const { rerender } = render(<RotateView />);
+    const input = screen.getByTestId('rotate-view-angle');
+
+    fireEvent.change(input, { target: { value: '' } });
+    expect(store.setViewState).not.toHaveBeenCalled();
+    expect(input).toHaveValue(null);
+
+    // An angle that arrives from elsewhere replaces the unfinished entry.
+    store.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 90, panX: 0, panY: 0 };
+    rerender(<RotateView />);
+    expect(input).toHaveValue(90);
+
+    fireEvent.change(input, { target: { value: '' } });
+    fireEvent.blur(input);
+    expect(input).toHaveValue(90);
+    expect(store.setViewState).not.toHaveBeenCalled();
   });
 
   it('resets RotateView rotation to zero', () => {

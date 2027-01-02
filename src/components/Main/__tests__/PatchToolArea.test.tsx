@@ -282,6 +282,38 @@ describe('PatchToolArea', () => {
   });
 
   describe('pointer move', () => {
+    it.each([
+      [60.25, 60],
+      [60, 59.6],
+      [60.4, 60.4],
+    ])('applies nothing when the donor rounds to the selection itself (%f, %f)', async (clientX, clientY) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX, clientY });
+      await act(async () => {
+        fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX, clientY });
+      });
+
+      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [61, 60],
+      [60, 59],
+      [60.5, 60],
+    ])('still patches once the donor may be another pixel (%f, %f)', async (clientX, clientY) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      await act(async () => {
+        fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX, clientY });
+      });
+
+      expect(state.updateLayerByTool).toHaveBeenCalledTimes(1);
+    });
+
     it('updates temp layer with donor point during drag', () => {
       const { area } = renderArea();
 
@@ -710,6 +742,36 @@ describe('PatchToolArea', () => {
       expect(state.cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('layer-1');
       expect(state.updateLayerByTool).not.toHaveBeenCalled();
       expect(isDocumentGestureOpen()).toBe(false);
+    });
+
+    // The processor rounds the donor with Math.round, which takes an exact half back up onto the selection.
+    it.each([
+      ['left', -0.5, 0],
+      ['up', 0, -0.5],
+    ])('applies nothing for a drag of exactly half a pixel %s', (_, dx, dy) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, at(60, 60));
+      fireEvent.pointerMove(area, at(60 + dx, 60 + dy));
+      fireEvent.pointerUp(area, at(60 + dx, 60 + dy));
+
+      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+    });
+
+    // A hair under half a pixel above the selection: adding a pixel offset can carry it over to the neighbour, so it is
+    // left to the processor.
+    it.each([
+      ['right', 0.4999999, 0],
+      ['down', 0, 0.4999999],
+    ])('still applies a drag just under half a pixel %s', (_, dx, dy) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, at(60, 60));
+      fireEvent.pointerMove(area, at(60 + dx, 60 + dy));
+      fireEvent.pointerUp(area, at(60 + dx, 60 + dy));
+
+      expect(state.updateLayerByTool).toHaveBeenCalledTimes(1);
     });
 
     it('still commits a move along one axis only', () => {

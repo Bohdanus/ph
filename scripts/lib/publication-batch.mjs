@@ -33,6 +33,17 @@ export const CI_PRECONDITION_VERSION = 1;
 export const NON_CANCELLING_CI_WORKFLOW_BLOB = 'ffd2185bd4098f0ae47864558fffd3015196a761';
 /** The full reviewed workflow directory; another workflow can share a concurrency group with ci.yml. */
 export const NON_CANCELLING_WORKFLOWS_TREE = 'df60e6a817c76a36ced854d0caf740264ff25645';
+/**
+ * Every reviewed (workflow directory tree, ci.yml blob) pair, each accepted only as a pair. The second one skips the
+ * heavy jobs of a draft pull request (PEWORK-2274) and leaves the concurrency of `main` pushes as it was.
+ */
+export const NON_CANCELLING_WORKFLOW_PINS = Object.freeze([
+  Object.freeze({ workflowTree: NON_CANCELLING_WORKFLOWS_TREE, workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB }),
+  Object.freeze({
+    workflowTree: '1a67f8a768b1c7228e1fbb38dededa27edace8ae',
+    workflowBlob: '9053fbc6be49278021407c6590b6b8d24ba43128',
+  }),
+]);
 /** The lease `createPublicationGuard` holds for the whole publication. */
 export const LEASE_FILE = 'ph-publication.lock';
 /** Names the batch a push belongs to. It grants nothing by itself: every fact is checked against the proof. */
@@ -56,7 +67,8 @@ export function ciPreconditionForCandidate(sha, cwd, gitResult) {
         ? /^040000 tree ([a-f0-9]{40})\t\.github\/workflows$/.exec(String(treeResult.stdout ?? '').trim())
         : null;
     const workflowTree = treeRow?.[1]?.toLowerCase() ?? '';
-    if (workflowTree !== NON_CANCELLING_WORKFLOWS_TREE) return null;
+    const pin = NON_CANCELLING_WORKFLOW_PINS.find((reviewed) => reviewed.workflowTree === workflowTree);
+    if (!pin) return null;
 
     const workflowResult = gitResult(['ls-tree', sha, '--', '.github/workflows/ci.yml'], { cwd });
     const workflowRow =
@@ -64,7 +76,7 @@ export function ciPreconditionForCandidate(sha, cwd, gitResult) {
         ? /^100644 blob ([a-f0-9]{40})\t\.github\/workflows\/ci\.yml$/.exec(String(workflowResult.stdout ?? '').trim())
         : null;
     const workflowBlob = workflowRow?.[1]?.toLowerCase() ?? '';
-    if (workflowBlob !== NON_CANCELLING_CI_WORKFLOW_BLOB) return null;
+    if (workflowBlob !== pin.workflowBlob) return null;
     return { version: CI_PRECONDITION_VERSION, kind: 'non-cancelling-ci', workflowBlob, workflowTree };
   } catch {
     return null;

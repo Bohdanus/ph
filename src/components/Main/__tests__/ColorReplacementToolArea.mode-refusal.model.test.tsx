@@ -27,7 +27,8 @@ import {
  *     pointer go, commits nothing and leaves the tool args alone, at any opacity, and nothing later in that
  *     gesture (moves, release, cancel) logs again, commits or throws;
  *   - a press that only picks the colour to replace does not use the mode and is not refused;
- *   - a valid press commits at its release exactly the settings seen at the press: the mode and the opacity are
+ *   - a valid press at zero opacity claims nothing, lets the pointer go and commits nothing (PEWORK-2261);
+ *   - a valid press above zero opacity commits at its release exactly the settings seen at the press: the mode and the opacity are
  *     the press's, whatever the settings become during the drag, and a mode that turns invalid mid-drag
  *     neither throws nor refuses the stroke that is already under way;
  *   - the stroke after a refusal starts normally.
@@ -425,6 +426,11 @@ function violation(o: Observation): string | null {
   }
   if (o.logsAfterEnd.length !== 0)
     return `a valid or default mode logged ${JSON.stringify(o.logsAfterEnd.map((l) => String(l[0])))}`;
+  if (g.alpha === 0) {
+    if (o.openAfterPress || o.heldAfterPress) return 'a zero-opacity press claimed the gesture or the pointer';
+    if (o.openAfterEnd || o.heldAfterEnd) return 'a zero-opacity gesture left the pointer or the gesture held';
+    return o.commits.length === 0 ? null : 'a zero-opacity gesture committed';
+  }
   if (!o.openAfterPress) return 'valid press did not claim the document gesture';
   if (!o.heldAfterPress) return 'valid press did not hold the pointer';
   if (o.openAfterEnd || o.heldAfterEnd) return 'valid gesture left the pointer or the gesture held';

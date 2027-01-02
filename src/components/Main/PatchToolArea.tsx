@@ -90,8 +90,23 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     };
   };
 
-  // A patch onto itself is not a no-op: it composites translucent pixels over their own copy (PEWORK-2237).
-  const isAtStart = (point: Point, state: DragState) => point.x === state.start.x && point.y === state.start.y;
+  /**
+   * The patch this pointer position asks for, or null when every pixel would be its own donor. A patch onto itself is
+   * not a no-op: it composites translucent pixels over their own copy (PEWORK-2237). The processor rounds each donor
+   * plus its integer offset, so only a donor safely inside half a pixel, or exactly half below (Math.round takes that
+   * back up), lands on the selection at every pixel.
+   */
+  const patchAt = (point: Point, state: DragState) => {
+    if (point.x === state.start.x && point.y === state.start.y) return null;
+    const patch = buildArgs(state.args, donorAt(point, state), state.selectionPos, state.origin);
+    const samePixel = (donor: number, destination: number) => {
+      const target = Math.round(destination);
+      return Math.abs(donor - target) < 0.5 - 1e-6 || donor === target - 0.5;
+    };
+    return samePixel(patch.donorPoint.x, patch.sourceRect.x) && samePixel(patch.donorPoint.y, patch.sourceRect.y)
+      ? null
+      : patch;
+  };
 
   const isDragContextCurrent = (state: DragState) => {
     const current = getCurrentState();
@@ -176,17 +191,14 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       cancel(event);
       return;
     }
-    const point = getLocalCoords(event);
-    if (isAtStart(point, state)) {
+    const patch = patchAt(getLocalCoords(event), state);
+    if (!patch) {
       if (state.hasPreview) cancelLayerPreview(state.layerId);
       state.hasPreview = false;
       return;
     }
     state.hasPreview = true;
-    tempUpdateLayer({
-      id: state.layerId,
-      toolArgs: buildArgs(state.args, donorAt(point, state), state.selectionPos, state.origin),
-    });
+    tempUpdateLayer({ id: state.layerId, toolArgs: patch });
   };
 
   const finish = async (event: PointerEvent<HTMLDivElement>) => {
@@ -196,8 +208,8 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       cancel(event);
       return;
     }
-    const point = getLocalCoords(event);
-    if (isAtStart(point, state)) {
+    const patch = patchAt(getLocalCoords(event), state);
+    if (!patch) {
       if (state.hasPreview) cancel(event);
       else {
         dragRef.current = null;
@@ -206,7 +218,6 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       }
       return;
     }
-    const donorPoint = donorAt(point, state);
     dragRef.current = null;
     let committed = false;
     try {
@@ -214,7 +225,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       committed =
         (await updateLayerByTool({
           id: state.layerId,
-          toolArgs: buildArgs(state.args, donorPoint, state.selectionPos, state.origin),
+          toolArgs: patch,
         })) !== false;
     } finally {
       try {

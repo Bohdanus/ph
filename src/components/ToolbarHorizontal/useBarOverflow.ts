@@ -83,9 +83,14 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     for (const child of children) child.removeAttribute('data-bar-overflow');
     row.removeAttribute('data-bar-row');
     tagHelp(row);
+    // A More button that is gone owns no panel: its return must not bring the panel back by itself.
+    const settle = (moved: boolean) => {
+      setOverflowing(moved);
+      if (!moved) setOpen(false);
+    };
     const fine = typeof window.matchMedia === 'function' && window.matchMedia(BAR_FINE_POINTER_QUERY).matches;
     if (!fine) {
-      setOverflowing(false);
+      settle(false);
       return;
     }
     row.setAttribute('data-bar-row', '');
@@ -111,7 +116,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
     const widthOf = (items: HTMLElement[]) =>
       items.reduce((sum, child, index) => sum + roomFor(child) + (index === 0 ? 0 : gap), 0);
     if (widthOf(shown) <= available) {
-      setOverflowing(false);
+      settle(false);
       return;
     }
     // Move controls into More until the rest plus the More button fits. Sliders go first (the widest and the
@@ -129,7 +134,7 @@ export function useBarOverflow(wrapperRef: RefObject<HTMLElement | null>, toolKe
       child.setAttribute('data-bar-overflow', '');
     }
     // A More button whose panel would be empty (everything left is pinned or help text) is no use to anyone.
-    setOverflowing(children.some((child) => child.hasAttribute('data-bar-overflow')));
+    settle(children.some((child) => child.hasAttribute('data-bar-overflow')));
   }, [wrapperRef]);
 
   useEffect(() => {
