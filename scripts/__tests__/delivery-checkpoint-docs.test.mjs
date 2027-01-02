@@ -54,11 +54,16 @@ describe('delivery checkpoint instructions', () => {
       hasStatement(checkpoint, [/handoff/i, /prepar(?:e|ing|ation)/i, /delivery work/i])
     ).toBe(true);
     expect(
-      hasStatement(checkpoint, [/authorized publisher/i, /demand/i, /not demand|excluded|not counted|does not count/i])
+      hasStatement(checkpoint, [
+        /authorized publisher/i,
+        /wait(?:s|ing)?/i,
+        /demand/i,
+        /not demand|excluded|not counted|does not count/i,
+      ])
     ).toBe(true);
   });
 
-  it('ties the ready transition to an exact-head CI run and records the absent-run reason', () => {
+  it('ties the ready transition to a qualifying exact-head CI run and records why none was triggered', () => {
     expect(
       hasStatement(guide, [
         /exact head/i,
@@ -66,6 +71,7 @@ describe('delivery checkpoint instructions', () => {
         /confirms? that a CI run covers that head/i,
         /records? why none does/i,
         /without waiting for (?:the )?result/i,
+        /qualifying|full[^.]{0,60}CI|CI[^.]{0,60}(?:qualifying|full)/i,
       ])
     ).toBe(true);
   });
