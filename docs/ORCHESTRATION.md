@@ -77,10 +77,10 @@ qualified publication). Implementation agents own delivery too (PEDEC-57/58).
   ageing.
 - Actionable means a named PR at an exact head that you may work on now, and never a review of your
   own change. An unfinished, root-held or stacked-parent-pending draft, a blocked item, one that
-  only waits for CI, an unknown total and a raw count of `Review` cards are not demand. A finished
+  only waits for CI or for the authorized publisher, an unknown total and a raw count of `Review` cards are not demand. A finished
   draft explicitly handed off for review is; after that review its authorized custodian marks the
   exact head ready so that full CI covers it, and it is never published while a draft.
-- A publication handoff is delivery work too, and ages within its priority like a review. An
+- Preparing a publication handoff is delivery work too, and ages within its priority like a review. An
   unknown total does not stop a named item you have verified yourself.
 - A qualified candidate (exact head, base and tree independently reviewed, focused tests and any
   required checks passed) goes to publication. Use the guarded route only if this session is already
@@ -104,8 +104,8 @@ publisher, and both use only focused tests locally.
 - Reuse an open PR of the same scope. A draft may be pushed early to keep work safe; do not push
   unfinished iterations only to churn CI.
 - Record each PR as draft or ready, with the reason. Once an exact head is complete and reviewed,
-  whoever holds its custody marks it ready and confirms that a CI run covers that head, without
-  waiting for the result. An incomplete or root-held PR stays draft; a stacked one names its parent
+  whoever holds its custody marks it ready and confirms that a CI run covers that head, or records
+  why none does, without waiting for the result. An incomplete or root-held PR stays draft; a stacked one names its parent
   and is published in order or as one exact combined candidate.
 - Implementation is Done under [Completion](../AGENTS.md#completion). Do not wait or poll for review
   or the pipeline: record the exact PR and go to the [delivery checkpoint](#delivery-checkpoint).

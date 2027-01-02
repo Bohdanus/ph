@@ -32,7 +32,9 @@ describe('delivery checkpoint instructions', () => {
   it('counts a handed-off finished draft and a publication handoff, without publishing a draft', () => {
     expect(checkpoint).toContain('A finished draft explicitly handed off for review is');
     expect(checkpoint).toContain('never published while a draft');
-    expect(checkpoint).toContain('A publication handoff is delivery work too');
+    expect(checkpoint).toContain('Preparing a publication handoff is delivery work too');
+    expect(checkpoint).toContain('only waits for CI or for the authorized publisher');
+    expect(guide).toMatch(/confirms that a CI run covers that head, or records\s+why none does/);
   });
 
   it('grants no new publishing or claim rights', () => {
