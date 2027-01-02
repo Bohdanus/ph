@@ -4,19 +4,21 @@ PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
 A new push must not cancel the running CI of a previous publication. The publisher skips its pre-push hosted-CI
-registration wait only when the candidate contains one of two exact reviewed workflow directory trees with its
-`ci.yml` Git blob at regular-file path `.github/workflows/ci.yml`:
+registration wait only when the candidate contains one of the exact reviewed pairs of workflow directory tree and
+`ci.yml` Git blob, at regular-file path `.github/workflows/ci.yml`:
 
-| Receipt                           | Workflow directory tree                    | `ci.yml` blob                              | What a `main` push does                                 |
-| --------------------------------- | ------------------------------------------ | ------------------------------------------ | ------------------------------------------------------- |
-| version 1 `non-cancelling-ci`     | `df60e6a817c76a36ced854d0caf740264ff25645` | `ffd2185bd4098f0ae47864558fffd3015196a761` | Gets a run of its own                                   |
-| version 2 `pending-coalescing-ci` | `aeb8e6484a38e708342540c4ec03f6e8613f0161` | `0b0847c3dd300b8a79ecc7164aaa90570cdee38e` | Waits behind the running run, replacing any waiting one |
+| Receipt                           | Workflow directory tree                    | `ci.yml` blob                              | Reviewed for                                                        |
+| --------------------------------- | ------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------- |
+| version 1 `non-cancelling-ci`     | `df60e6a817c76a36ced854d0caf740264ff25645` | `ffd2185bd4098f0ae47864558fffd3015196a761` | per-commit `main` runs                                              |
+| version 1 `non-cancelling-ci`     | `1a67f8a768b1c7228e1fbb38dededa27edace8ae` | `9053fbc6be49278021407c6590b6b8d24ba43128` | the same, with draft pull requests kept cheap                       |
+| version 2 `pending-coalescing-ci` | `aeb8e6484a38e708342540c4ec03f6e8613f0161` | `0b0847c3dd300b8a79ecc7164aaa90570cdee38e` | draft pull requests kept cheap, and waiting `main` runs replaceable |
 
-The whole directory is pinned because GitHub concurrency groups can be shared across workflows. The publisher writes
-the versioned local precondition receipt bound to both object IDs; the pre-push hook checks those candidate tree
-entries and the receipt again for each leg, so a receipt never stands for the other policy. This is a local publication
-precondition, not a CI registration or success claim. Every other, missing, unreadable or changed workflow keeps the
-full hosted-CI registration and idle wait, as does an older publisher that does not know the newer pin.
+A tree is accepted only with its own blob. The whole directory is pinned because GitHub concurrency groups can be shared
+across workflows. The publisher writes the versioned local precondition receipt bound to both object IDs; the pre-push
+hook checks those candidate tree entries and the receipt again for each leg, so a receipt never stands for the other
+policy. This is a local publication precondition, not a CI registration or success claim. Every other, missing,
+unreadable or changed workflow keeps the full hosted-CI registration and idle wait, as does an older publisher that does
+not know the newer pin.
 
 ### Coalesced `main` runs
 

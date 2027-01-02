@@ -33,24 +33,32 @@ export const CI_PRECONDITION_VERSION = 1;
 export const NON_CANCELLING_CI_WORKFLOW_BLOB = 'ffd2185bd4098f0ae47864558fffd3015196a761';
 /** The full reviewed workflow directory; another workflow can share a concurrency group with ci.yml. */
 export const NON_CANCELLING_WORKFLOWS_TREE = 'df60e6a817c76a36ced854d0caf740264ff25645';
-/** A different promise than the one above, so it has a version and a kind of its own. */
+/**
+ * Every reviewed (workflow directory tree, ci.yml blob) pair, each accepted only as a pair. The second one skips the
+ * heavy jobs of a draft pull request (PEWORK-2274) and leaves the concurrency of `main` pushes as it was.
+ */
+export const NON_CANCELLING_WORKFLOW_PINS = Object.freeze([
+  Object.freeze({ workflowTree: NON_CANCELLING_WORKFLOWS_TREE, workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB }),
+  Object.freeze({
+    workflowTree: '1a67f8a768b1c7228e1fbb38dededa27edace8ae',
+    workflowBlob: '9053fbc6be49278021407c6590b6b8d24ba43128',
+  }),
+]);
+/** A different promise than the pairs above, so it has a version and a kind of its own. */
 export const COALESCING_CI_PRECONDITION_VERSION = 2;
 /** Exact reviewed ci.yml blob: a main push never cancels a running run, but a newer arrival replaces a waiting one. */
 export const COALESCING_CI_WORKFLOW_BLOB = '0b0847c3dd300b8a79ecc7164aaa90570cdee38e';
 export const COALESCING_WORKFLOWS_TREE = 'aeb8e6484a38e708342540c4ec03f6e8613f0161';
 /** Every reviewed workflow state. A receipt means what its own version and kind say, never what a later one says. */
 const CI_PRECONDITIONS = Object.freeze([
-  Object.freeze({
-    version: CI_PRECONDITION_VERSION,
-    kind: 'non-cancelling-ci',
-    workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
-    workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
-  }),
+  ...NON_CANCELLING_WORKFLOW_PINS.map((pin) =>
+    Object.freeze({ version: CI_PRECONDITION_VERSION, kind: 'non-cancelling-ci', ...pin })
+  ),
   Object.freeze({
     version: COALESCING_CI_PRECONDITION_VERSION,
     kind: 'pending-coalescing-ci',
-    workflowBlob: COALESCING_CI_WORKFLOW_BLOB,
     workflowTree: COALESCING_WORKFLOWS_TREE,
+    workflowBlob: COALESCING_CI_WORKFLOW_BLOB,
   }),
 ]);
 /** The lease `createPublicationGuard` holds for the whole publication. */
@@ -76,8 +84,8 @@ export function ciPreconditionForCandidate(sha, cwd, gitResult) {
         ? /^040000 tree ([a-f0-9]{40})\t\.github\/workflows$/.exec(String(treeResult.stdout ?? '').trim())
         : null;
     const workflowTree = treeRow?.[1]?.toLowerCase() ?? '';
-    const reviewed = CI_PRECONDITIONS.filter((entry) => entry.workflowTree === workflowTree);
-    if (reviewed.length === 0) return null;
+    const pin = CI_PRECONDITIONS.find((reviewed) => reviewed.workflowTree === workflowTree);
+    if (!pin) return null;
 
     const workflowResult = gitResult(['ls-tree', sha, '--', '.github/workflows/ci.yml'], { cwd });
     const workflowRow =
@@ -85,8 +93,8 @@ export function ciPreconditionForCandidate(sha, cwd, gitResult) {
         ? /^100644 blob ([a-f0-9]{40})\t\.github\/workflows\/ci\.yml$/.exec(String(workflowResult.stdout ?? '').trim())
         : null;
     const workflowBlob = workflowRow?.[1]?.toLowerCase() ?? '';
-    const precondition = reviewed.find((entry) => entry.workflowBlob === workflowBlob);
-    return precondition ? { ...precondition } : null;
+    if (workflowBlob !== pin.workflowBlob) return null;
+    return { version: pin.version, kind: pin.kind, workflowBlob, workflowTree };
   } catch {
     return null;
   }

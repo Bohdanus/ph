@@ -1322,4 +1322,30 @@ describe('contour mask round trips', () => {
     expect(traced.points).toHaveLength(2);
     expect(Array.from(rasterized)).toEqual(Array.from(mask));
   });
+
+  // PEWORK-2271: the release trusts this count to decide whether anything is selected at all.
+  it.each([1, 2])('keeps selectedPixelCount equal to the mask population (preview scale %i)', (scale) => {
+    const width = 12;
+    const height = 9;
+    let state = 2271;
+    const next = (limit: number) => {
+      state = (state * 48271) % 0x7fffffff;
+      return state % limit;
+    };
+    const imageData = solidImage(width, height, RED);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) if (next(3) === 0) setPixel(imageData, x, y, next(2) ? BLUE : BLACK);
+    }
+    const base = Uint8Array.from({ length: width * height }, () => (next(4) === 0 ? 255 : 0));
+    const accumulator = createQuickSelectionAccumulator({ width, height }, base, (width * height) / (scale * scale));
+    const population = () => accumulator.mask.reduce((total, pixel) => total + pixel, 0);
+    expect(accumulator.selectedPixelCount).toBe(population());
+
+    for (let step = 0; step < 300; step += 1) {
+      const seed = { x: next(width), y: next(height) };
+      const mode = next(2) ? 'add' : 'subtract';
+      growAlongStroke(accumulator, imageData, [seed, seed], { tolerance: next(3) === 0 ? 100 : 0, mode });
+      expect(accumulator.selectedPixelCount, `step ${step}`).toBe(population());
+    }
+  });
 });
