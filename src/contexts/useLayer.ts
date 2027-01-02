@@ -505,6 +505,8 @@ export const useLayers = () => {
   const smallCapsDraftLayerIdRef = useRef<LayerId | null>(null);
   const smallCapsPresentationRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const smallCapsPresentationRetryAttemptRef = useRef(0);
+  /** Stops the one page watcher that a refused display paint armed to repaint once the page has settled, or null. */
+  const refusedPaintWatchRef = useRef<(() => void) | null>(null);
   const bedrockConversionClaimsRef = useRef(new Set<string>());
   // One slot: the composite of the committed layers record a sampling stroke is previewing
   // against. Every pointer move of a stroke and its commit reuse it; `depth` tells a Current & Below
@@ -530,7 +532,8 @@ export const useLayers = () => {
     layersRecord: LayersRecord,
     frame: DocumentFrame,
     args: Readonly<Record<string, unknown>>,
-    paintedId: LayerId
+    paintedId: LayerId,
+    passive: boolean
   ): DocumentSample | undefined => {
     const stack = documentSampleStack(getSortedLayersArray(layersRecord), args, ({ id }) => id === paintedId);
     const cached = documentSampleRef.current;
@@ -543,8 +546,12 @@ export const useLayers = () => {
       return cached.sample ?? undefined;
     }
     releaseDocumentSample();
-    const sample = composeDocumentSample(stack, frame);
-    documentSampleRef.current = { layers: layersRecord, frame, depth: stack.length, sample };
+    const sample = composeDocumentSample(stack, frame, { passive });
+    // A sample refused because the page owes memory is not kept as this gesture's answer: once the debt settles, the next
+    // preview composes one. Any other refusal is kept, so a pointer move does not ask for it again.
+    if (sample || !pageView().hasUnsettledMemory()) {
+      documentSampleRef.current = { layers: layersRecord, frame, depth: stack.length, sample };
+    }
     return sample ?? undefined;
   };
   // Lets a live Smudge preview resume from the previous pointer move (`smudge-preview-session.ts`). It decides by
@@ -561,6 +568,26 @@ export const useLayers = () => {
   useEffect(() => releasePreviewScratch, [documentId, documentRevision, activeLayerId, releasePreviewScratch]);
   const keyboardNudgeContinuationRef = useRef<KeyboardNudgeContinuation | null>(null);
   const drawAllLayersRef = useRef<((reportFailure?: boolean) => LayerDrawResult) | null>(null);
+  /**
+   * A display paint that was refused because the page owes memory leaves the last accepted pixels on the canvas, and nothing else
+   * would repaint them once the debt settles. This asks the page, once, to say when it is free again (the same notice the other
+   * presentations that were put off wait for): no timer, no polling and no retry of its own. One is pending per editor. When it is
+   * told it unregisters before it does anything, and it paints the latest accepted state only if the page owes nothing, runs no
+   * release and is held by no command; otherwise it waits for the page's next notice. A paint that succeeds, or an unmount, ends it.
+   */
+  const armRepaintAfterDebt = useCallback(function arm() {
+    if (refusedPaintWatchRef.current) return;
+    refusedPaintWatchRef.current = pageView().watchReleaseEnd(() => {
+      refusedPaintWatchRef.current?.();
+      refusedPaintWatchRef.current = null;
+      const page = pageView();
+      if (page.hasUnsettledMemory() || page.releaseExecuting() || page.operationHeld()) {
+        arm();
+        return;
+      }
+      drawAllLayersRef.current?.(false);
+    });
+  }, []);
 
   useEffect(
     () => () => {
@@ -569,6 +596,8 @@ export const useLayers = () => {
       }
       smallCapsPresentationRetryTimerRef.current = null;
       smallCapsPresentationRetryAttemptRef.current = 0;
+      refusedPaintWatchRef.current?.();
+      refusedPaintWatchRef.current = null;
       drawAllLayersRef.current = null;
     },
     []
@@ -2673,7 +2702,9 @@ export const useLayers = () => {
               currentState.layers,
               currentState.documentFrame ?? documentFrameFromSize(currentState.totalSize),
               argsRecord,
-              id
+              id,
+              // A preview asks on every pointer move and starts no retry of the page's debt; the commit does.
+              purpose === 'preview'
             )
           : undefined;
       const liftOnce: LiftOnce = (selection, cut) => {
@@ -2848,6 +2879,9 @@ export const useLayers = () => {
       const renderFrame = durableProjection ? durableProjection.frame : documentFrame;
       try {
         if (drawLayersToCanvas(canvas, sorted, renderFrame, new Set(previewLayerIds), dpr)) {
+          // A newer accepted paint ends the repaint that an earlier refusal was waiting to make.
+          refusedPaintWatchRef.current?.();
+          refusedPaintWatchRef.current = null;
           if (smallCapsPresentationRetryTimerRef.current !== null) {
             clearTimeout(smallCapsPresentationRetryTimerRef.current);
           }
@@ -2868,7 +2902,12 @@ export const useLayers = () => {
           return 'rendered';
         } else {
           setDevPaintState('failed', durableProjection?.historyCursor ?? historyIndex);
-          if (reportFailure) console.error('Unable to publish runtime layer presentation');
+          // A mandatory paint (no preview in it) that the page's debt refused is repainted once, by the page's own notice. It is
+          // said once for the episode: while that repaint is pending a further refusal is not reported again.
+          const owedPage = !hasPreview && pageView().hasUnsettledMemory();
+          const newEpisode = refusedPaintWatchRef.current === null;
+          if (owedPage) armRepaintAfterDebt();
+          if (reportFailure && (newEpisode || !owedPage)) console.error('Unable to publish runtime layer presentation');
           return 'failed';
         }
       } catch (error) {
@@ -2880,6 +2919,7 @@ export const useLayers = () => {
       }
     },
     [
+      armRepaintAfterDebt,
       branchRevision,
       canvasRef,
       documentFrame,

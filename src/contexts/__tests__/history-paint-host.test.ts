@@ -749,8 +749,12 @@ describe('a report that cannot be made changes neither the paint nor the way bac
   it('refuses, and leaves the canvas as it was, when the private copy cannot take the size it keeps and the logger throws', () => {
     const target = targetOf(4, 3, BLUE);
     // The second surface the renderer makes is the copy of the canvas: it ignores the size it is given.
+    let ignoring: { on: boolean } | undefined;
     fault.configure = (surface, index) => {
-      if (index === 1) ignoreAxis(surface, 'width').on = true;
+      if (index === 1) {
+        ignoring = ignoreAxis(surface, 'width');
+        ignoring.on = true;
+      }
     };
     hostile();
     const { host } = hostOver(target);
@@ -760,6 +764,9 @@ describe('a report that cannot be made changes neither the paint nor the way bac
     expect([target.width, target.height]).toEqual([4, 3]);
     expect(isAll(target, BLUE)).toBe(true);
     expect(host.held()).toBe(false);
+    // The copy stays owed to the page until a retry finds it empty; the next case starts with the page owing nothing.
+    ignoring!.on = false;
+    expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
   });
 
   it('still puts the old pixels back when the logger throws while it does', () => {

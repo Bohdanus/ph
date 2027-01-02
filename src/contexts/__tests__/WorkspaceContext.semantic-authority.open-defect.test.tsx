@@ -17,7 +17,7 @@ import { getAssetRegistry } from '../asset-registry.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import { captureDocumentSlice } from '../document-slice.ts';
 import { foregroundAdmits } from '../foreground-authority.ts';
-import { drawLayersToCanvas } from '../layer-renderer.ts';
+import { drawLayerSource } from '../layer-renderer.ts';
 import { createOpenTicket } from '../open-ticket.ts';
 import { SaveDialogLiveStoreBridge } from '../save-dialog-live-store.tsx';
 import { StoreProvider, useStore, type Action, type StoreData } from '../StoreContext.tsx';
@@ -90,7 +90,12 @@ function useEditor() {
 function acceptedState(live: StoreData) {
   const canvas = document.createElement('canvas');
   Object.assign(canvas, size);
-  expect(drawLayersToCanvas(canvas, Object.values(live.layers), frame)).toBe(true);
+  // Read through the layers' own drawing, not through the paint: the paint refuses while the page owes memory, and several
+  // cases here hold exactly that while they measure.
+  const context = canvas.getContext('2d') as CanvasRenderingContext2D;
+  for (const layer of Object.values(live.layers).sort((left, right) => left.order - right.order)) {
+    if (layer.visible) expect(drawLayerSource(context, layer, layer.pos, frame)).toBe(true);
+  }
   return {
     documentId: live.documentId,
     revision: live.documentRevision,
