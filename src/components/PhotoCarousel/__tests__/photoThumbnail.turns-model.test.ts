@@ -184,17 +184,17 @@ class LineModel {
     }
     this.watchDue();
   }
-  settle(published: boolean) {
+  settle(result: 'ok' | 'reject' | 'no-url') {
     const f = this.flight!;
     this.flight = null;
     const e = this.open.get(f.id);
     const current = f.gen === this.gen && e !== undefined && e.inc === f.inc;
-    if (published) {
+    if (result === 'ok') {
       if (current && e.want === f.version) {
         e.shown = f.version;
         e.failed = null;
       }
-    } else if (current) e.failed = f.version;
+    } else if (current && (result === 'reject' || e.want === f.version)) e.failed = f.version;
     if (current) {
       this.line = this.line.filter((x) => x !== f.id);
       this.line.push(f.id);
@@ -307,7 +307,7 @@ async function runSeed(seed: number, steps: number) {
       }
       await flush();
       h.fault.urlThrows = false;
-      model.settle(kind === 'ok');
+      model.settle(kind);
     } else {
       log.push('dispose');
       cache.dispose();
@@ -342,7 +342,7 @@ async function runSeed(seed: number, steps: number) {
   for (let guard = 0; guard < 50 && model.flight; guard++) {
     h.renders.find((q) => !q.settled)!.finish();
     await flush();
-    model.settle(true);
+    model.settle('ok');
   }
   cache.dispose();
   for (const q of h.renders) if (!q.settled) q.finish();

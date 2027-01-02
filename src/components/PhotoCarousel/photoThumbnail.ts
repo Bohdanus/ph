@@ -266,33 +266,51 @@ export class ThumbnailCache {
       entry.failedVersion = request.version;
       return this.pump();
     }
-    const giveBack = request.borrow ? request.borrow() : () => {};
-    if (!giveBack) {
-      entry.ready = false;
-      entry.freed = request;
-      return this.pump();
-    }
     const generation = this.generation;
     const version = request.version;
+    // Borrowing is external code: it can synchronously reconcile the cache. Own the turn before
+    // invoking it, so a reentrant pump cannot start a second encoder alongside this one.
     entry.ready = false;
     this.inFlight += 1;
+    let giveBack: (() => void) | null = null;
+    const current = () => generation === this.generation && this.entries.get(id) === entry && entry.version === version;
     try {
+      giveBack = request.borrow ? request.borrow() : () => {};
+      if (!giveBack) {
+        if (current()) {
+          entry.freed = request;
+          // A newer request could have arrived while borrow was deciding.
+          if (this.requests.get(id) !== request) entry.ready = true;
+        }
+        return;
+      }
+      // A borrow can synchronously close, pause, or replace its request. Do not read the old
+      // source in any of those cases; let the current request take a fresh turn instead.
+      if (!current() || this.paused || this.requests.get(id) !== request) {
+        if (current()) entry.ready = true;
+        return;
+      }
       const blob = await this.deps.render(request.source, size.width, size.height);
+      // Avoid creating an object URL when the encode is already obsolete. Creation itself is
+      // external code, so retain the second check and revoke if it changes the cache reentrantly.
+      if (!current()) return;
       const url = this.deps.createObjectURL(blob);
-      // Thrown away if the photo closed, the cache was disposed, or newer pixels were requested meanwhile.
-      if (generation !== this.generation || this.entries.get(id) !== entry || entry.version !== version) {
+      if (!current()) {
         this.revoke(url);
       } else {
-        if (entry.url !== null) this.revoke(entry.url);
+        // Make the new URL the entry's responsibility before revoking the old one: the
+        // revoker may reenter and close this entry, which must then retire the new URL too.
+        const previous = entry.url;
         entry.url = url;
         entry.renderedVersion = version;
         entry.failedVersion = undefined;
-        this.publish();
+        if (previous !== null) this.revoke(previous);
+        if (generation === this.generation && this.entries.get(id) === entry && entry.url === url) this.publish();
       }
     } catch {
       if (generation === this.generation && this.entries.get(id) === entry) entry.failedVersion = version;
     } finally {
-      giveBack();
+      giveBack?.();
       this.inFlight -= 1;
       // To the back of the line, behind whatever started waiting while this one was encoding.
       entry.turn = ++this.turns;
