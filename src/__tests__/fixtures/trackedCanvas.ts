@@ -19,6 +19,8 @@ export type CanvasFaults = {
   withoutGetImageData?: boolean;
   /** Assigning `width` or `height` throws. */
   throwOnResize?: boolean;
+  /** Assigning zero dimensions silently leaves the physical surface unchanged. */
+  ignoreZeroResize?: boolean;
   /** The constructor throws, as a surface over the platform limit does. */
   throwOnConstruct?: boolean;
 };
@@ -51,6 +53,7 @@ export class TrackedCanvas extends PixelOffscreenCanvas {
       set: (value: number) => {
         this.record(`set-width:${value}`);
         if (faults.throwOnResize) throw new Error('The canvas cannot be resized');
+        if (faults.ignoreZeroResize && value === 0) return;
         currentWidth = value;
         drop();
       },
@@ -61,6 +64,7 @@ export class TrackedCanvas extends PixelOffscreenCanvas {
       set: (value: number) => {
         this.record(`set-height:${value}`);
         if (faults.throwOnResize) throw new Error('The canvas cannot be resized');
+        if (faults.ignoreZeroResize && value === 0) return;
         currentHeight = value;
         drop();
       },

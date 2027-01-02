@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { colorReplacement, readLayerImageData, type ColorReplacementToolArgs } from '../colorReplacement.ts';
 import { PixelContext } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
+import { OwnedRasterScratchRetirementError } from '../../contexts/owned-raster-scratch.ts';
 import {
   installTrackedCanvas,
+  setCanvasFaults,
   releasedAfterLastUse,
   TrackedCanvas,
   usesAfterRelease,
@@ -181,6 +184,35 @@ describe('readLayerImageData gives its scratch canvas back', () => {
 });
 
 describe('the Color Replacement processor', () => {
+  it('refuses output beside unsettled readback scratch and admits a fresh run after exact retry', () => {
+    const canvases = installTrackedCanvas({ ignoreZeroResize: true });
+    const bitmap = bitmapOf(6, 4);
+    const args: ColorReplacementToolArgs = {
+      toolName: 'color-replacement',
+      alpha: 1,
+      color: '#ff0000',
+      lineWidth: 18,
+      mode: 'color',
+      tolerance: 100,
+      limits: 'discontinuous',
+      sampling: 'current-layer',
+      smoothness: 0,
+      sampleColor: { r: 13, g: 5, b: 1, a: 255 },
+      points: [{ x: 3, y: 2 }],
+    };
+    expect(() => colorReplacement({ bitmap, size: { width: 6, height: 4 } } as never)(args as never)).toThrow(
+      OwnedRasterScratchRetirementError
+    );
+    expect(canvases).toHaveLength(1);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    expect(pageView().holdHeavy('independent processor')).toBeNull();
+    setCanvasFaults({});
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    const [fresh] = colorReplacement({ bitmap, size: { width: 6, height: 4 } } as never)(args as never);
+    expect(fresh).toBeInstanceOf(TrackedCanvas);
+    expect(canvases).toHaveLength(3);
+  });
+
   it('gives back the canvas it reads the layer into and returns the canvas it painted, untouched', () => {
     const canvases = installTrackedCanvas();
     const bitmap = bitmapOf(6, 4);

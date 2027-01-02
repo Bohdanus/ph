@@ -4,6 +4,8 @@ import type { BitmapSource, Point, Size } from '../contexts/general-types.ts';
 import { createModeSubstitution, type Substitution } from './colorReplacementModes.ts';
 import type { CreatorToolParams, ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireScratch } from '../contexts/retire-scratch.ts';
+import { OwnedRasterScratchRetirementError } from '../contexts/owned-raster-scratch.ts';
 
 /**
  * Adobe's Limits control. `contiguous` replaces the whole connected region of colour-matching
@@ -761,7 +763,11 @@ export const colorReplacement =
       );
     }
 
-    const imageData = readLayerImageData(params.bitmap, size);
+    const imageData = readLayerImageData(params.bitmap, size, undefined, (scratch) => {
+      if (!retireScratch(scratch)) {
+        throw new OwnedRasterScratchRetirementError(new Error('Color Replacement readback reset was not confirmed'));
+      }
+    });
     const plan = imageData ? createBoundedColorReplacementPlan(imageData, replacementArgs) : null;
     if (imageData && plan) applyColorReplacementPlan(imageData, plan, replacementArgs);
 
@@ -772,7 +778,7 @@ export const colorReplacement =
       if (imageData) ctx.putImageData(imageData, 0, 0);
       else ctx.drawImage(params.bitmap, 0, 0, size.width, size.height);
     } catch (error) {
-      releaseCanvas(canvas);
+      retireScratch(canvas);
       throw error;
     }
 
