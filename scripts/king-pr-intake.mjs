@@ -15,7 +15,7 @@ import {
 export const USAGE = `Usage: node scripts/king-pr-intake.mjs SNAPSHOT.json|-
        node scripts/king-pr-intake.mjs --cards-sql [PEWORK-123,...]
        node scripts/king-pr-intake.mjs --handoff AGENT_UUID INPUT.json|-
-       node scripts/king-pr-intake.mjs --queue INPUT.json|- [--json]
+       node scripts/king-pr-intake.mjs --queue INPUT.json|- [--json|--full]
 Read-only PR recovery report; does not contact GitHub, King, or Git.
 Input: authorized bohdanus/ph snapshot, optional immutable repositoryId,
 prInventoryComplete, kingInventoryComplete, mappingInventoryComplete,
@@ -43,7 +43,9 @@ cards and cardTotal from the query; see lib/king-pr-handoff.mjs. A truncated,
 incomplete or older than 30 minutes input plans nothing and exits 3.
 Queue (PEWORK-2250) puts each open PR in one lane: needs-repair, needs-review,
 ci-waiting, publish-ready, unknown, blocked-draft or superseded-delivered.
-The text is a bounded summary; --json has one row per PR. Read-only. INPUT is the --handoff input with pullRequests fields
+The text is a bounded summary; --full ends it with every row, --json has one row per PR.
+It lists pull requests only, not small changes published locally without one.
+Read-only. INPUT is the --handoff input with pullRequests fields
 ${QUEUE_PULL_REQUEST_FIELDS}
 and per-PR handoff, review, finding, ci, blocked and priority facts in
 evidence; see lib/king-pr-queue.mjs. Optional demand: {implementations,
@@ -93,7 +95,11 @@ export function run(argv = process.argv.slice(2), io = { stdout: process.stdout,
       return 2;
     }
   }
-  if (argv[0] === '--queue' && argv[1] && (argv.length === 2 || (argv.length === 3 && argv[2] === '--json'))) {
+  if (
+    argv[0] === '--queue' &&
+    argv[1] &&
+    (argv.length === 2 || (argv.length === 3 && /^--(json|full)$/.test(argv[2])))
+  ) {
     try {
       const input = JSON.parse(io.readInput(argv[1]));
       const report = projectReviewQueue(input, { now: io.now?.() });
@@ -104,7 +110,11 @@ export function run(argv = process.argv.slice(2), io = { stdout: process.stdout,
           inventoryComplete: report.inventoryComplete,
         });
       }
-      io.stdout.write((argv[2] ? JSON.stringify(report, null, 2) : formatReviewQueue(report)) + '\n');
+      const text =
+        argv[2] === '--json'
+          ? JSON.stringify(report, null, 2)
+          : formatReviewQueue(report, { full: argv[2] === '--full' });
+      io.stdout.write(text + '\n');
       return report.inventoryComplete ? 0 : 3;
     } catch {
       io.stderr.write('Invalid or oversized PR queue input.\n');

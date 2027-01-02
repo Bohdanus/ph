@@ -358,9 +358,10 @@ export function chooseNextWork({
 
 /**
  * The compact form a worker reads: counts, the exact item to take, a histogram of every row and a few other
- * actionable rows. It stays this size however long the queue is; `--json` is the whole report.
+ * actionable rows. It stays this size however long the queue is; `full` (`--full`) ends with every row instead of
+ * the few, and `--json` is the whole report.
  */
-export function formatReviewQueue(report) {
+export function formatReviewQueue(report, { full = false } = {}) {
   const show = (value) => value ?? '?';
   const describe = (row) =>
     [
@@ -390,11 +391,17 @@ export function formatReviewQueue(report) {
     `oldest actionable minutes: ${show(report.oldestActionableAgeMinutes)}`,
     ...(next ? [`next: ${next} (${reason})`] : []),
     ...(selected ? ['take: ' + describe(selected)] : []),
-    ...(next === 'implementation' && item.code ? [`take: ${item.code} | ${show(item.priority)}`] : []),
-    `rows seen: ${report.rows.length}: ${[...histogram].map(([key, total]) => key + '=' + total).join(', ')}`,
-    ...others.slice(0, ALTERNATIVES).map((row) => (selected ? 'also: ' : 'actionable: ') + describe(row)),
-    ...(others.length > ALTERNATIVES
-      ? [`${others.length - ALTERNATIVES} more actionable; --json lists every row`]
+    ...(next === 'implementation' && item.code
+      ? [`take: ${item.code} | attempt ${show(item.attempt)} | ${show(item.priority)}`]
+      : []),
+    `rows seen: ${report.rows.length}${report.inventoryComplete ? '' : ' (inventory incomplete)'}: ` +
+      [...histogram].map(([key, total]) => key + '=' + total).join(', '),
+    'not listed: small changes published locally without a PR, so publish-ready is not the whole publisher queue',
+    ...(full
+      ? report.rows.map((row) => 'row: ' + describe(row))
+      : others.slice(0, ALTERNATIVES).map((row) => (selected ? 'also: ' : 'actionable: ') + describe(row))),
+    ...(!full && others.length > ALTERNATIVES
+      ? [`${others.length - ALTERNATIVES} more actionable; --full or --json lists every row`]
       : []),
   ].join('\n');
 }

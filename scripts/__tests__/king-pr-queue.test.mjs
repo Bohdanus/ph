@@ -558,9 +558,22 @@ describe('--queue', () => {
     assert.ok(lines.length <= 12 && text.length < 1800, String(text.length));
     assert.match(text, new RegExp(`^take: PR 7 \\| needs-review \\| review \\| \\? \\| 720m \\| head ${sha(7)} `, 'm'));
     assert.equal(lines.filter((line) => line.startsWith('also: ')).length, 4);
-    assert.match(text, /^2 more actionable; --json lists every row$/m);
+    assert.match(text, /^2 more actionable; --full or --json lists every row$/m);
     assert.match(text, /^rows seen: 160: .*ci-waiting\/ci-pending=50.*unknown\/writer-custody-unknown=3/m);
     assert.doesNotMatch(text, /PR (8|58|101)\b/);
+    assert.match(text, /^not listed: small changes published locally without a PR,/m);
+    // The full view adds rows and changes nothing else: same selection, and the JSON is the report itself.
+    const full = invoke(['--queue', '-', '--full'], JSON.stringify(value)).stdout.trimEnd().split('\n');
+    const head_ = lines.filter((line) => !/^(also: |\d+ more )/.test(line));
+    assert.deepEqual(full.slice(0, head_.length), head_);
+    const listed = full.slice(head_.length).map((line) => Number(/^row: PR (\d+) \|/.exec(line)?.[1]));
+    assert.deepEqual(
+      listed,
+      json.rows.map((item) => item.number)
+    );
+    const report = project(value);
+    const advice = chooseNextWork({ implementations, reviews: report.rows, inventoryComplete: true });
+    assert.deepEqual(json, { ...report, next: advice });
   });
 
   it('says there is nothing to take rather than naming a row', () => {
@@ -568,5 +581,27 @@ describe('--queue', () => {
     const text = invoke(['--queue', '-'], JSON.stringify(value)).stdout;
     assert.match(text, /^next: idle \(nothing-eligible\)$/m);
     assert.doesNotMatch(text, /^(take|also|actionable): /m);
+    assert.match(text, /^not listed: small changes published locally without a PR,/m);
+  });
+
+  it('does not show an incomplete inventory as an empty one', () => {
+    const value = input({ pullRequests: [], cards: undefined });
+    for (const argv of [
+      ['--queue', '-'],
+      ['--queue', '-', '--full'],
+    ]) {
+      const { status, stdout } = invoke(argv, JSON.stringify(value));
+      assert.equal(status, 3);
+      assert.match(stdout, /^counts: unknown \(card-list-incomplete\)$/m);
+      assert.match(stdout, /^rows seen: 0 \(inventory incomplete\): $/m);
+      assert.doesNotMatch(stdout, /=0\b/);
+    }
+  });
+
+  it('names the implementation to take with the attempt a claim is fenced on', () => {
+    const implementations = [{ code: 'PEWORK-5', attempt: 3, priority: 'P0', eligible: true }];
+    const value = input({ demand: { implementations } });
+    const { stdout } = invoke(['--queue', '-'], JSON.stringify(value));
+    assert.match(stdout, /^take: PEWORK-5 \| attempt 3 \| P0$/m);
   });
 });
