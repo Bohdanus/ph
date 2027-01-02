@@ -1,0 +1,430 @@
+/**
+ * A delete confirmation and an opacity draft of the touch layer drawer are about the layer object they were made on: the
+ * drawer drops both when that object changes (PEWORK-2363). It drops them at its next render, so a confirm or a release
+ * that reaches the rendered control first still finds the old object equal to itself, and `removeLayer` and `updateLayer`
+ * then resolve the id against the accepted layers: the newer layer is deleted, or takes the obsolete opacity.
+ *
+ * Mounted drawer, Store, tool provider and hooks; nothing is mocked. A stale schedule is one `act`: the real Store accepts
+ * a rename, another opacity edit or an undo, and the event reaches the control that is still on screen. A kept handler is
+ * the other schedule: the handler of an earlier render called after the next one, which no DOM event can do.
+ *
+ * The `it.fails` cases state what the drawer does not do yet: they pass while the defect is there and fail once it is
+ * fixed, and the change that fixes it turns them into ordinary cases. The other cases are the controls.
+ */
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useEffect } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
+import { MobileLayersDrawer } from '@/components/Mobile/MobileLayersDrawer.tsx';
+import type { Layer, LayersRecord } from '@/contexts/layer-types.ts';
+import { StoreProvider, useStore } from '@/contexts/StoreContext.tsx';
+import { CurrentToolProvider } from '@/contexts/useCurrentTool.tsx';
+import { useHistory } from '@/contexts/useHistory.ts';
+import { useLayers } from '@/contexts/useLayer.ts';
+import { resetDocumentGestures } from '@/hooks/document-gesture.ts';
+import { defaultSettings } from '@/tools/settings.ts';
+import {
+  LOCK_LAYER_ACTION,
+  OPEN_DOCUMENT_ACTION,
+  REMOVE_ACTION,
+  RENAME_LAYER_ACTION,
+  SET_LAYER_OPACITY_ACTION,
+} from '@/util/constants.ts';
+
+const size = { width: 80, height: 60 };
+const frame = { x: 0, y: 0, ...size };
+const rect = { x1: 0, y1: 0, x2: 80, y2: 60 };
+
+let editor: {
+  store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
+  layers: ReturnType<typeof useLayers>;
+  history: ReturnType<typeof useHistory>;
+};
+
+function Harness() {
+  const [store, dispatch] = useStore();
+  const layers = useLayers();
+  const history = useHistory();
+  useEffect(() => {
+    editor = { store, dispatch, layers, history };
+  });
+  return <MobileLayersDrawer isOpen onClose={() => undefined} />;
+}
+
+const live = () => editor.store.getCurrentState();
+
+const shape = (id: string, order: number, color: string) =>
+  ({
+    ...createMockLayer({ id, name: id, order, pos: frame }),
+    source: { kind: 'tool' as const, args: { ...defaultSettings.shape, toolName: 'shape', color, rect } as never },
+  }) as unknown as Layer;
+
+const twoShapes = (): LayersRecord => ({ a: shape('a', 0, '#ff0000'), b: shape('b', 1, '#0000ff') });
+
+function load(documentId: string) {
+  const layers = twoShapes();
+  editor.dispatch({
+    type: 'REPLACE_DOCUMENT',
+    payload: {
+      documentId,
+      history: [
+        {
+          id: `${documentId}-open`,
+          actionName: OPEN_DOCUMENT_ACTION,
+          layerId: 'a',
+          documentSource: { layers, size, frame },
+        },
+      ],
+      historyIndex: 0,
+      updates: {
+        layers,
+        activeLayerId: 'b',
+        hasImage: true,
+        totalSize: size,
+        documentFrame: frame,
+        fileName: 'a.png',
+      },
+    },
+  });
+}
+
+function open() {
+  render(
+    <StoreProvider>
+      <CurrentToolProvider>
+        <Harness />
+      </CurrentToolProvider>
+    </StoreProvider>
+  );
+  act(() => load('doc-first'));
+}
+
+/** The slider of the row of a layer, by the name the Store holds now. A rename keeps the node. */
+const slider = (id = 'b') => screen.getByRole('slider', { name: `Opacity for ${live().layers[id]!.name}` });
+const deleteButton = () => screen.getByRole('button', { name: 'Delete active layer' });
+const confirmButton = () => screen.getByTestId('confirm-dialog-confirm-button');
+const draw = (node: HTMLElement, percent: number) => fireEvent.change(node, { target: { value: String(percent) } });
+
+/** Each makes a request or a draft on layer `b` and returns the event that finishes it, on the control then rendered. */
+const TERMINALS = [
+  [
+    'the delete confirmation',
+    REMOVE_ACTION,
+    () => {
+      fireEvent.click(deleteButton());
+      const node = confirmButton();
+      return () => fireEvent.click(node);
+    },
+  ],
+  [
+    'the pointer release of an opacity draft',
+    SET_LAYER_OPACITY_ACTION,
+    () => {
+      const node = slider();
+      fireEvent.pointerDown(node, { pointerId: 1 });
+      draw(node, 40);
+      return () => fireEvent.pointerUp(node, { pointerId: 1 });
+    },
+  ],
+  [
+    'the key release of an opacity draft',
+    SET_LAYER_OPACITY_ACTION,
+    () => {
+      const node = slider();
+      draw(node, 40);
+      return () => fireEvent.keyUp(node, { key: 'ArrowLeft' });
+    },
+  ],
+  [
+    'the blur of an opacity draft',
+    SET_LAYER_OPACITY_ACTION,
+    () => {
+      const node = slider();
+      draw(node, 40);
+      return () => fireEvent.blur(node);
+    },
+  ],
+] as const;
+
+/** Accepted edits of the same document that put another object under the id `b`. */
+const SCHEDULES = [
+  [
+    'a rename of the layer',
+    () => undefined,
+    () => editor.layers.updateLayer('b', { name: 'renamed' }, RENAME_LAYER_ACTION),
+  ],
+  [
+    'another opacity edit of the layer',
+    () => undefined,
+    () => editor.layers.updateLayer('b', { opacity: 0.8 }, SET_LAYER_OPACITY_ACTION),
+  ],
+  [
+    'an undo of an earlier edit of the layer',
+    () => editor.layers.updateLayer('b', { opacity: 0.6 }, SET_LAYER_OPACITY_ACTION),
+    () => editor.history.undo(),
+  ],
+] as const;
+
+const snapshot = () => {
+  const state = live();
+  return {
+    documentId: state.documentId,
+    documentRevision: state.documentRevision,
+    layers: state.layers,
+    deletedLayers: state.deletedLayers,
+    activeLayerId: state.activeLayerId,
+    history: state.history,
+    historyIndex: state.historyIndex,
+    hasUnsavedChanges: state.hasUnsavedChanges,
+  };
+};
+
+/**
+ * Has the Store accept something and sends the event before the drawer renders it. A preview of `b` stands by, to show that
+ * an event that is refused takes nothing else with it.
+ */
+async function fireAfter(accept: () => unknown, fire: () => void) {
+  let seen!: {
+    before: ReturnType<typeof snapshot>;
+    after: ReturnType<typeof snapshot>;
+    keptPreview: boolean;
+  };
+  await act(async () => {
+    const was = live().layers.b!;
+    const accepted = accept();
+    const before = snapshot();
+    const preview = { layer: live().layers.b ?? was };
+    live().previewLayers.current.b = preview;
+    fire();
+    seen = { before, after: snapshot(), keptPreview: live().previewLayers.current.b === preview };
+    delete live().previewLayers.current.b;
+    await accepted;
+  });
+  return seen;
+}
+
+function expectRefused({ before, after, keptPreview }: Awaited<ReturnType<typeof fireAfter>>) {
+  for (const key of Object.keys(before) as (keyof typeof before)[]) expect(after[key], key).toBe(before[key]);
+  expect(keptPreview).toBe(true);
+}
+
+/** The request or draft made now, on what is rendered now, is accepted as exactly one titled step. */
+function expectTakenOnce(actionName: string, arm: () => () => void) {
+  const { history, historyIndex } = live();
+  const other = live().layers.a;
+  act(arm());
+  expect(live().historyIndex).toBe(historyIndex + 1);
+  expect(live().history).toHaveLength(historyIndex + 2);
+  expect(live().history.slice(0, historyIndex + 1)).toEqual(history.slice(0, historyIndex + 1));
+  expect(live().history.at(-1)).toMatchObject({ layerId: 'b', actionName });
+  if (actionName === REMOVE_ACTION) expect(live().layers.b).toBeUndefined();
+  else expect(live().layers.b!.opacity).toBe(0.4);
+  expect(live().layers.a).toBe(other);
+  expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+}
+
+/** The props React last rendered onto a node: what keeps a handler of that render. */
+const reactProps = (node: HTMLElement) => {
+  const key = Object.keys(node).find((name) => name.startsWith('__reactProps'));
+  if (!key) throw new Error('no React props on the node');
+  return (node as unknown as Record<string, Record<string, (event: unknown) => void>>)[key]!;
+};
+
+afterEach(() => {
+  cleanup();
+  resetDocumentGestures();
+});
+
+describe.each(SCHEDULES)('after %s was accepted and before the drawer renders it', (_, prepare, accept) => {
+  it('the controls on screen are about a layer the Store no longer holds, in the same document', async () => {
+    open();
+    act(() => {
+      prepare();
+    });
+    const was = live().layers.b!;
+    const { documentId, documentRevision } = live();
+    const node = slider();
+    const shown = () => [node.getAttribute('aria-label'), node.getAttribute('aria-valuetext')];
+    draw(node, 40);
+    const rendered = shown();
+    await act(async () => {
+      const accepted = accept();
+      expect(live().layers.b).toBeDefined();
+      expect(live().layers.b).not.toBe(was);
+      expect(live().documentId).toBe(documentId);
+      expect(live().documentRevision).toBe(documentRevision);
+      expect(shown()).toEqual(rendered);
+      await accepted;
+    });
+    expect(shown()).not.toEqual(rendered);
+  });
+
+  describe.each(TERMINALS)('%s', (__, actionName, arm) => {
+    it.fails('is refused, and one made again on the newer layer is taken', async () => {
+      open();
+      act(() => {
+        prepare();
+      });
+      expectRefused(await fireAfter(accept, arm()));
+      expect(screen.queryByTestId('confirm-dialog')).toBeNull();
+      expectTakenOnce(actionName, arm);
+    });
+  });
+
+  it.fails('a press on the slider on screen captures no pointer, and a press after the render does', async () => {
+    open();
+    act(() => {
+      prepare();
+    });
+    const node = slider();
+    const capture = vi.fn();
+    Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: capture });
+    expectRefused(await fireAfter(accept, () => fireEvent.pointerDown(node, { pointerId: 1 })));
+    expect(capture).not.toHaveBeenCalled();
+    fireEvent.pointerDown(node, { pointerId: 2 });
+    expect(capture).toHaveBeenCalledExactlyOnceWith(2);
+    draw(node, 40);
+    fireEvent.pointerUp(node, { pointerId: 2 });
+    expect(live().layers.b!.opacity).toBe(0.4);
+  });
+});
+
+describe('a handler kept from a render before the accepted rename', () => {
+  const rename = () => act(() => editor.layers.updateLayer('b', { name: 'renamed' }, RENAME_LAYER_ACTION));
+
+  it.fails('of the confirm button deletes nothing and leaves the newer request open', () => {
+    open();
+    fireEvent.click(deleteButton());
+    const kept = reactProps(confirmButton()).onClick!;
+    rename();
+    fireEvent.click(deleteButton());
+    const { layers, history } = live();
+
+    act(() => kept({}));
+
+    expect(live().layers).toBe(layers);
+    expect(live().history).toBe(history);
+    expect(screen.getByTestId('confirm-dialog')).toHaveTextContent('renamed');
+    expectTakenOnce(REMOVE_ACTION, () => () => fireEvent.click(confirmButton()));
+  });
+
+  describe.each([
+    ['key release', 'onKeyUp'],
+    ['blur', 'onBlur'],
+  ] as const)('of the %s of the slider', (_, handler) => {
+    it.fails('writes nothing and leaves the newer draft', () => {
+      open();
+      const node = slider();
+      draw(node, 70);
+      const kept = reactProps(node)[handler]!;
+      rename();
+      draw(node, 40);
+      const { layers, history } = live();
+
+      act(() => kept({}));
+
+      expect(live().layers).toBe(layers);
+      expect(live().history).toBe(history);
+      expect(node).toHaveAttribute('aria-valuetext', '40%');
+      expectTakenOnce(SET_LAYER_OPACITY_ACTION, () => () => fireEvent.keyUp(node, { key: 'ArrowLeft' }));
+    });
+  });
+
+  it('of the pointer release leaves the newer gesture of the same pointer alone', () => {
+    open();
+    const node = slider();
+    fireEvent.pointerDown(node, { pointerId: 1 });
+    draw(node, 70);
+    const kept = reactProps(node).onPointerUp!;
+    rename();
+    fireEvent.pointerDown(node, { pointerId: 1 });
+    draw(node, 40);
+    const { layers, history } = live();
+
+    act(() => kept({ pointerId: 1 }));
+
+    expect(live().layers).toBe(layers);
+    expect(live().history).toBe(history);
+    expect(node).toHaveAttribute('aria-valuetext', '40%');
+    expectTakenOnce(SET_LAYER_OPACITY_ACTION, () => () => fireEvent.pointerUp(node, { pointerId: 1 }));
+  });
+});
+
+/** What the writers already refuse, so the same schedules take nothing today. */
+const REFUSED_BY_THE_WRITER = [
+  ['its layer was removed', () => editor.layers.removeLayer('b')],
+  ['its layer was locked', () => editor.layers.updateLayer('b', { locked: true }, LOCK_LAYER_ACTION)],
+  ['the document was replaced by one with the same layer ids', () => load('doc-next')],
+] as const;
+
+describe.each(REFUSED_BY_THE_WRITER)('control: after %s and before the drawer renders it', (_, accept) => {
+  it.each(TERMINALS)('%s is refused', async (__, ___, arm) => {
+    open();
+    expectRefused(await fireAfter(accept, arm()));
+  });
+});
+
+describe('control: with nothing else accepted', () => {
+  it.each(TERMINALS)('%s is taken once', (_, actionName, arm) => {
+    open();
+    expectTakenOnce(actionName, arm);
+  });
+
+  it('a row that is not the active layer takes an opacity edit', () => {
+    open();
+    const node = slider('a');
+    fireEvent.pointerDown(node, { pointerId: 1 });
+    draw(node, 40);
+    fireEvent.pointerUp(node, { pointerId: 1 });
+
+    expect(live().activeLayerId).toBe('b');
+    expect(live().layers.a!.opacity).toBe(0.4);
+    expect(live().history).toHaveLength(2);
+    expect(live().history.at(-1)).toMatchObject({ layerId: 'a', actionName: SET_LAYER_OPACITY_ACTION });
+  });
+
+  it('a competing pointer neither captures, draws nor finishes the gesture of the owner', () => {
+    open();
+    const node = slider();
+    const capture = vi.fn();
+    Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: capture });
+    fireEvent.pointerDown(node, { pointerId: 1 });
+    draw(node, 40);
+    fireEvent.pointerDown(node, { pointerId: 2 });
+    draw(node, 70);
+    fireEvent.pointerUp(node, { pointerId: 2 });
+
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1);
+    expect(node).toHaveAttribute('aria-valuetext', '40%');
+    expect(live().history).toHaveLength(1);
+    expectTakenOnce(SET_LAYER_OPACITY_ACTION, () => () => fireEvent.pointerUp(node, { pointerId: 1 }));
+  });
+
+  // Holds whether the failed press installs an owner (cancelled here) or is refused outright (PEWORK-2351).
+  it('a press whose capture failed, once cancelled, does not stop a fresh gesture', () => {
+    // The drawer may let the browser's refusal escape the handler; React reports that to the window.
+    const swallow = (event: ErrorEvent) => event.preventDefault();
+    window.addEventListener('error', swallow);
+    try {
+      open();
+      const node = slider();
+      const capture = vi.fn().mockImplementationOnce(() => {
+        throw new DOMException('Pointer is no longer active', 'NotFoundError');
+      });
+      Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: capture });
+      fireEvent.pointerDown(node, { pointerId: 1 });
+      fireEvent.pointerCancel(node, { pointerId: 1 });
+      expect(live().history).toHaveLength(1);
+
+      expectTakenOnce(SET_LAYER_OPACITY_ACTION, () => {
+        fireEvent.pointerDown(node, { pointerId: 2 });
+        draw(node, 40);
+        return () => fireEvent.pointerUp(node, { pointerId: 2 });
+      });
+    } finally {
+      window.removeEventListener('error', swallow);
+    }
+  });
+});
