@@ -245,6 +245,8 @@ describe('Curves knot drag whose list changed under it', () => {
     ['Backspace', 2],
     ['Delete', 3],
     ['ArrowUp', 1],
+    // Moves that point sideways only, so the check has to compare x as well as y.
+    ['ArrowRight', 1],
   ])('edits nothing more once %s on point %i has changed the list', (name, index) => {
     render(<Curves />);
     fire('pointerdown', 50, 50);
