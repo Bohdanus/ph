@@ -37,7 +37,7 @@ import { useDisplayBackingRevision } from '../../contexts/display-backing.ts';
 import { effectiveViewZoom } from '../../contexts/view-state.ts';
 import { pageView } from '../../contexts/open-physical-scope.ts';
 import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
-import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
+import { isPaintedForOtherDocument, markPaintedDocument, paintedDocument } from '../../contexts/painted-document.ts';
 import {
   checkedMul,
   type WorkspaceMemoryLedger,
@@ -724,10 +724,8 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         return true;
       };
 
-      // Keep the composed source uncut. The visible preview clears the current frame to avoid
-      // double-compositing, but a later frame shrink can expose pixels that were cleared during the
-      // previous crop. Recopying from this source restores those pixels without recomposing when a
-      // subsequent composition fails.
+      // The composed source stays uncut: the visible preview clears the current frame to avoid double-compositing, and a
+      // later frame shrink copies the cleared pixels back from it.
       const composed = drawLayersToCanvas(
         sourceCanvas,
         getSortedLayersArray(layers),
@@ -735,16 +733,27 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         undefined,
         recoveryPreviewBackingScale
       );
+      // The renderer forgets a canvas's mark before it writes and puts it back only with the old pixels, so the mark says
+      // the source is whole.
+      if (composed) markPaintedDocument(sourceCanvas, 'crop retained preview');
+      // A composition, succeeded or not, may leave staging surfaces owed: then nothing more is copied.
+      if (page.hasUnsettledMemory()) {
+        hideUnlessCurrent();
+        return;
+      }
       const previous = renderedRecoveryPreviewRef.current;
       const samePreview =
         previous !== null &&
         previous.backingScale === recoveryPreviewBackingScale &&
         isEqual(previous.frame, recoveryPreviewFrame);
       if (next === held) {
-        // A failed composition recopies the source only while it still holds these layers.
-        const recopy = composed || (samePreview && held.shownFor?.layers === layers);
+        // A failed composition recopies the source only while it still holds these layers whole.
+        const recopy =
+          composed || (samePreview && held.shownFor?.layers === layers && paintedDocument(sourceCanvas) !== null);
         if (!recopy || !presentPreview()) {
-          hideUnlessCurrent();
+          // A canvas that was already written to no longer shows what its marker says.
+          if (presenting) dropHeld();
+          else hideUnlessCurrent();
           return;
         }
         if (!composed) return;
@@ -763,14 +772,20 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
           }
           next.lease = acquired.lease;
         }
-        // The successor's charge covers the shown canvas before it grows.
+        // The successor's charge covers the shown canvas before it grows. The old source is retired after the last
+        // write to that canvas, so a reset that will not take cannot be followed by a larger backing.
         const old = previewHoldRef.current;
         previewHoldRef.current = next;
-        if (old) {
-          old.shown = null;
-          retirePreview(old);
+        let shown = false;
+        try {
+          shown = presentPreview();
+        } finally {
+          if (old) {
+            old.shown = null;
+            retirePreview(old);
+          }
         }
-        if (!presentPreview()) {
+        if (!shown) {
           dropHeld();
           return;
         }

@@ -346,6 +346,78 @@ describe('Crop retained-pixel preview charge (PEWORK-2347)', () => {
     expect(ledger.snapshot().liveBytes).toBe(0);
   });
 
+  it('grows nothing when the composition for a larger preview leaves memory owed', async () => {
+    const ledger = ledgerOf(20 * SURFACE);
+    const view = mountAndPaint();
+    const shown = view.preview()!;
+    const compose = vi.mocked(drawLayersToCanvas).getMockImplementation()!;
+    let owed = true;
+    vi.mocked(drawLayersToCanvas).mockImplementationOnce((...args) => {
+      openPhysicalScope().retire({}, () => !owed);
+      return compose(...args);
+    });
+
+    grow(view);
+
+    expect(backing(shown)).toEqual([880, 700]);
+    expect(shown.style.visibility).toBe('hidden');
+    expect(ledger.snapshot().liveBytes).toBe(2 * SURFACE);
+    owed = false;
+    openPhysicalScope().retryUnsettledMemory();
+    // The next repaint, here of the same layers in a new object.
+    store.layers = { retained: layer };
+    await act(async () => view.rerender(<CropToolArea className="crop" overlayCtxRef={{ current: null }} />));
+    expect(backing(view.preview()!)).toEqual([960, 720]);
+    expect(view.preview()!.style.visibility).toBe('');
+    view.unmount();
+  });
+
+  it('shows the larger preview before it resets the old source', () => {
+    const ledger = ledgerOf(20 * SURFACE);
+    const view = mountAndPaint();
+    const source = composedSource();
+    let owed = true;
+    const shownAtReset: number[][] = [];
+    Object.defineProperty(source, 'width', {
+      configurable: true,
+      get: () => widthProperty.get!.call(source) as number,
+      set: (value: number) => {
+        if (value !== 1 || !owed) return widthProperty.set!.call(source, value);
+        shownAtReset.push(backing(view.preview()!));
+      },
+    });
+
+    grow(view);
+
+    expect(shownAtReset[0]).toEqual([960, 720]);
+    expect(openPhysicalScope().hasUnsettledMemory()).toBe(true);
+    owed = false;
+    openPhysicalScope().retryUnsettledMemory();
+    expect(backing(source)).toEqual([1, 1]);
+    view.unmount();
+    expect(ledger.snapshot().liveBytes).toBe(0);
+  });
+
+  it('drops the preview when the shown canvas will not take the size of a redraw', () => {
+    const ledger = ledgerOf(20 * SURFACE);
+    const view = mountAndPaint();
+    const shown = view.preview()!;
+    Object.defineProperty(shown, 'width', { configurable: true, get: () => 1, set: () => {} });
+    store.history = [
+      {
+        actionName: SET_DOCUMENT_FRAME_ACTION,
+        args: { previousFrame: { x: 160, y: 200, width: 800, height: 600 }, nextFrame: CURRENT_FRAME },
+      },
+    ];
+
+    view.rerender(<CropToolArea className="crop" overlayCtxRef={{ current: null }} />);
+
+    expect(view.preview()!.style.visibility).toBe('hidden');
+    expect(ledger.snapshot().liveBytes).toBe(0);
+    expect(pageIsFree()).toBe(true);
+    view.unmount();
+  });
+
   it('does not move the overlay to a frame whose pixels could not be presented', () => {
     const view = mountAndPaint();
     const shown = view.preview()!;
@@ -365,6 +437,7 @@ describe('Crop retained-pixel preview charge (PEWORK-2347)', () => {
     expect(backing(view.preview()!)).toEqual([880, 700]);
     expect(view.preview()!.style.left).toBe(placed);
     expect(view.preview()!.style.visibility).toBe('hidden');
+    view.unmount();
   });
 
   it('hides the preview cut around an older frame while the page is held, then redraws it', async () => {
