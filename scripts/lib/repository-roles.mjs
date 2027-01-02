@@ -48,7 +48,8 @@ export function repositoryIdentity(url) {
     const match = form.exec(url);
     if (!match) continue;
     const [, owner, repo] = match;
-    if ([owner, repo].some((part) => part === '.' || part === '..')) return null;
+    // `ph.git.git` or `ph.` is not a standard form; left to the mention check below.
+    if (owner === '.' || owner === '..' || /(?:\.|\.git)$/i.test(repo)) return null;
     return `github.com/${owner}/${repo}`.toLowerCase();
   }
   return null;
@@ -62,21 +63,32 @@ function checkPolicy(policy) {
   }
 }
 
+/** The URL as written, and as a server would read its path: percent-decoded, dot segments and `//` collapsed. */
+function spellings(url) {
+  const written = String(url).toLowerCase();
+  let read = written.replace(/%([0-9a-f]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16))).toLowerCase();
+  let previous;
+  do {
+    previous = read;
+    read = read.replace(/\/{2,}|\/(?:\.\/)+/g, '/').replace(/\/(?!\.\.\/)[^/]+\/\.\.\//, '/');
+  } while (read !== previous);
+  return [written, read];
+}
+
 /** Whether an unrecognized URL still spells a protected repository's `owner/repo`. */
 function mentions(url, identity) {
   const path = identity.startsWith('github.com/') ? identity.slice('github.com/'.length) : null;
   if (path === null) return false;
-  const text = String(url).toLowerCase();
-  let at = text.indexOf(path);
-  while (at !== -1) {
-    const before = text[at - 1];
-    const after = text.slice(at + path.length);
-    if ((before === undefined || before === '/' || before === ':') && /^(?:\.git)?(?:[/?#]|\s|$)/.test(after)) {
-      return true;
+  return spellings(url).some((text) => {
+    for (let at = text.indexOf(path); at !== -1; at = text.indexOf(path, at + 1)) {
+      const before = text[at - 1];
+      const after = text.slice(at + path.length);
+      if ((before === undefined || before === '/' || before === ':') && /^(?:\.git|\.)*(?:[/?#]|\s|$)/.test(after)) {
+        return true;
+      }
     }
-    at = text.indexOf(path, at + 1);
-  }
-  return false;
+    return false;
+  });
 }
 
 /** `primary` or `release` for a recognized protected URL, `unverified` for an unrecognized spelling of one. */

@@ -72,6 +72,14 @@ describe('classifyEndpoint', () => {
     'git@gh-alias:drguz69/lightshopy.com.git',
     'https://user:secret@github.com/drguz69/lightshopy.com',
     'https://github.com/drguz69/lightshopy.com?x=1',
+    'ssh://git@github.com/drguz69%2Flightshopy.com',
+    'ssh://git@github.com/drguz69/lightshopy.co%6D',
+    'https://github.com/drguz69/x/../lightshopy.com',
+    'https://github.com/drguz69/x/y/../../lightshopy.com',
+    'https://github.com/drguz69//./lightshopy.com',
+    'git@github.com:drguz69/lightshopy.com.git.git',
+    'https://github.com/drguz69/lightshopy.com.',
+    'https://github.com/drguz69/lightshopy.com.git.',
   ])('does not let an unaccepted spelling of a protected repository pass as other: %s', (url) => {
     expect(classifyEndpoint(url, SINGLE)).toBe('unverified');
     expect(classifyEndpoint(url)).toBe('unverified');
@@ -127,7 +135,14 @@ describe('resolvePrimaryRemote', () => {
 
   it('never repeats a URL, which could carry a credential', () => {
     const leaky = 'https://user:s3cret@github.com/Bohdanus/ph';
-    expect(() => resolve(remote('origin', leaky))).toThrow(expect.not.stringContaining('s3cret'));
+    let refusal;
+    try {
+      resolve(remote('origin', leaky));
+    } catch (error) {
+      refusal = error.message;
+    }
+    expect(refusal).toContain('remote origin');
+    expect(refusal).not.toContain('s3cret');
     const release = resolve(
       remote('mirror', PRIMARY),
       remote('origin', 'https://user:s3cret@github.com/drguz69/lightshopy.com')
