@@ -7,7 +7,7 @@ import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useHistory } from '../../../contexts/useHistory.ts';
 import { resetDocumentGestures } from '../../../hooks/document-gesture.ts';
-import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
+import { pageView, openPhysicalScope, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
 import type { FillToolArgs } from '../../../tools/fill.ts';
 import type { Pos } from '../../../contexts/general-types.ts';
 import {
@@ -417,7 +417,7 @@ describe('a fill click that meets a fault in one of its scratch surfaces', () =>
 });
 
 describe('redoing a recorded All Layers fill when the scratch surfaces cannot be resized', () => {
-  it('lands the same pixels and moves the cursor', async () => {
+  it('is refused, keeps the layer and the cursor, and lands once the surface is given back (PEWORK-2388)', async () => {
     const env = await openDocument();
     env.arm(bucket());
     const start = pixelsOf(env.paint);
@@ -433,9 +433,14 @@ describe('redoing a recorded All Layers fill when the scratch surfaces cannot be
     await run(() => now().history.redo());
     disarmCanvasFaults();
 
+    expect(pixelsOf(env.paint)).toBe(start);
+    expect(now().store.historyIndex).toBe(cursor);
+
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    await run(() => now().history.redo());
+
     expect(pixelsOf(env.paint)).toBe(filled);
     expect(now().store.historyIndex).toBe(cursor + 1);
-    expect(consoleError).not.toHaveBeenCalled();
   });
 });
 
