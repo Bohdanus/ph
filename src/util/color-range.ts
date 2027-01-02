@@ -118,9 +118,15 @@ function clamp01(value: number): number {
 // ---------------------------------------------------------------------------------------------------------------
 
 /** The sRGB transfer curve undone, for any value from 0 to 255, not only whole bytes. */
-function srgbToLinear(value: number): number {
+function srgbToLinearFormula(value: number): number {
   const c = value / 255;
   return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+const LINEAR_BYTES = Float64Array.from({ length: 256 }, (_, value) => srgbToLinearFormula(value));
+
+function srgbToLinear(value: number): number {
+  return value > 0 && value <= 255 && Number.isInteger(value) ? LINEAR_BYTES[value] : srgbToLinearFormula(value);
 }
 
 const WHITE_X = 0.95047;
@@ -263,10 +269,16 @@ export function classify(image: RangeImage, samples: readonly RgbaColor[], param
     pixel.a = data[i * 4 + 3];
     let nearest = Number.POSITIVE_INFINITY;
     if (params.metric === LEGACY_METRIC) {
-      for (const sample of samples) nearest = Math.min(nearest, getMagicWandColorDistance(pixel, sample));
+      for (const sample of samples) {
+        nearest = Math.min(nearest, getMagicWandColorDistance(pixel, sample));
+        if (nearest <= inner) break;
+      }
     } else {
       const lab = toLab(pixel);
-      for (const sample of labSamples) nearest = Math.min(nearest, labDistance(lab, sample));
+      for (const sample of labSamples) {
+        nearest = Math.min(nearest, labDistance(lab, sample));
+        if (nearest <= inner) break;
+      }
     }
     coverage[i] = coverageRamp(nearest, threshold, inner);
   }
