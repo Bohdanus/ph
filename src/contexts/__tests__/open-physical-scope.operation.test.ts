@@ -482,3 +482,62 @@ describe('the editor authority and the operation of its Store', () => {
     expect(held(authority.holdOperation('undo')).isHeld(), 'a command of the new lifetime is granted').toBe(true);
   });
 });
+
+describe('the child of an operation and the way back (PEWORK-1672, P6.5 S3b)', () => {
+  it('is false before the child starts, true from its start, and survives the release of its operation and owed memory, while `current` does not', () => {
+    const scope = openPhysicalScope();
+    const operation = held(scope.holdOperation('undo'));
+    const child = beginHeavyResource(operation.owner)!;
+    expect(child.settlementCurrent(), 'a child that never started has nothing to settle').toBe(false);
+    child.start();
+    expect(child.settlementCurrent()).toBe(true);
+    expect(child.current()).toBe(true);
+
+    let forgiven = false;
+    scope.retire({ receipt: 'owed' }, () => forgiven);
+    expect(child.current(), 'owed memory ends the right to start something').toBe(false);
+    expect(child.settlementCurrent(), 'and not the right to put back').toBe(true);
+
+    operation.release();
+    expect(child.current(), 'a released operation has no forward authority').toBe(false);
+    expect(child.settlementCurrent(), 'the page is still held for the way back').toBe(true);
+    expect(scope.operationHeld()).toBe(true);
+    forgiven = true;
+    scope.retryUnsettledMemory();
+    expect(scope.hasUnsettledMemory()).toBe(false);
+  });
+
+  it('is false for good once the child finishes or the page is reset, and one child finishing does not end another', () => {
+    const scope = openPhysicalScope();
+    const operation = held(scope.holdOperation('undo'));
+    const first = beginHeavyResource(operation.owner)!;
+    const second = beginHeavyResource(operation.owner)!;
+    first.start();
+    second.start();
+    operation.release();
+
+    first.finish();
+    expect(first.settlementCurrent()).toBe(false);
+    expect(second.settlementCurrent(), 'the other child still keeps the page').toBe(true);
+    expect(scope.operationHeld()).toBe(true);
+
+    resetOpenPhysicalScopeForTests();
+    expect(second.settlementCurrent(), 'a reset page keeps nothing').toBe(false);
+    expect(scope.operationHeld()).toBe(false);
+  });
+
+  it('permits nothing forward: asking does not start, attach or release anything, and a child that was not started cannot start after its operation ended', () => {
+    const scope = openPhysicalScope();
+    const operation = held(scope.holdOperation('undo'));
+    const child = beginHeavyResource(operation.owner)!;
+    operation.release();
+
+    expect(child.settlementCurrent()).toBe(false);
+    expect(() => child.start(), 'the release ended the right to start').toThrow('no live operation authority');
+    expect(child.settlementCurrent(), 'asking and failing to start changed nothing').toBe(false);
+    expect(scope.operationHeld(), 'the child still drains until it finishes').toBe(true);
+    expect(beginHeavyResource(operation.owner), 'no new child for the ended command').toBeNull();
+    child.finish();
+    expect(scope.operationHeld()).toBe(false);
+  });
+});

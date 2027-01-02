@@ -396,12 +396,32 @@ offer per operation, whatever it came to (a publication, a refusal, a debt, a th
 `ownsReadyOperation` first (an operation that is not this Store's, or not ready yet, is refused
 without being marked, so asking too early does not end the intent), and refuses a second offer on
 the same operation before any producer starts; a fresh command has its own operation. A second
-command while one runs is dropped, not queued. When the
-canvas cannot be put back the command keeps the page and the copy (`recovering()`), refuses
-new commands with `recovery-required`, and `recover()` tries once per call; a canvas the
-command no longer held asks for one coalesced redraw of the accepted state. It has no
-production caller yet, and the ledger admission of the paint's own backing is the `admit` its
-caller passes.
+command while one runs is dropped, not queued.
+
+The right to put the canvas back is not the right to start anything. Between the plan and the
+publication the command attaches one private child to its operation's owner (`attach`, a
+`HeavyResource`; a page that admits none, for owed memory or another holder, ends the command
+with `debt` or `heavy` before anything is written) and starts it. The paint's forward authority
+(reservation, surface, draw, write) is the operation (`admits()`), the child's `current()` and
+the plan still being the accepted state; its rollback authority is the child's
+`settlementCurrent()` (started, attached to a live page entry: it survives the operation's
+release and owed memory, and permits nothing forward) and `stillPlanned`, which the wiring must
+make cover the Store lifetime, the document activation and the accepted state, so that a Store
+that went away, a replaced document, a page that was reset, or another canvas is never written
+over by a way back. When the canvas cannot be put back the command ENDS its own operation
+(nothing it composed can write or publish again), keeps the copy and the child, so the page stays
+held by the child alone (`recovering()`), refuses new commands with `recovery-required`, and
+`recover()` makes one attempt per call by the rollback authority with nothing new allocated, one
+at a time. A putting back that was made, or that found the canvas no longer the command's (one
+coalesced redraw of the accepted state), lets the child go and the page with it. `dispose()` is
+the owner's last act (its Store unmounts): one last attempt, which writes nothing once the owner
+is gone, the copy given up (it stays owed to the page when it will not empty), the redraw mark
+unless the old pixels are back, and the child let go (asked inside an attempt, it is carried out when
+the attempt is over). The host takes the two authorities as two ports, `holdsTarget` (forward) and
+`holdsRollback` (default: the forward one), each with the identity of the canvas it captured, and
+`giveUp()` is its half of `dispose`: the copy is given back without a write and the answer is
+`left`. It has no production caller yet, and the ledger admission of the paint's own backing is
+the `admit` its caller passes.
 
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then

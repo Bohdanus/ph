@@ -776,3 +776,108 @@ describe('a report that cannot be made changes neither the paint nor the way bac
     expect(isAll(target, BLUE)).toBe(true);
   });
 });
+
+describe('the right to put back is asked apart from the right to start', () => {
+  it("writes nothing while the target is not the command's, yet puts BLUE back under the rollback authority alone", () => {
+    const target = targetOf(4, 3, BLUE);
+    markPaintedDocument(target, 'doc');
+    const before = paintedDocument(target);
+    const state = { forward: true, rollback: true };
+    const { host } = hostOver(target, { holdsTarget: () => state.forward, holdsRollback: () => state.rollback });
+
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    state.forward = false;
+
+    expect(host.settle(false), 'the command ended, the page did not').toEqual({ state: 'restored' });
+    expect([target.width, target.height]).toEqual([4, 3]);
+    expect(isAll(target, BLUE)).toBe(true);
+    expect(paintedDocument(target)).toBe(before);
+  });
+
+  it('does not put back when the rollback authority is gone, whatever the forward one says, and retires the copy', () => {
+    const target = targetOf(4, 3, BLUE);
+    const state = { forward: true, rollback: true };
+    const { host } = hostOver(target, { holdsTarget: () => state.forward, holdsRollback: () => state.rollback });
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    state.rollback = false;
+
+    expect(host.settle(false)).toEqual({ state: 'left', restore: 'not-current' });
+    expect([target.width, target.height], 'the paint stays where it was written').toEqual([2, 2]);
+    expect(host.held()).toBe(false);
+    expect(
+      made.every((surface) => surface.width === 0 && surface.height === 0),
+      'the copy is retired'
+    ).toBe(true);
+  });
+
+  it('starts nothing under the rollback authority: a forward refusal ends the paint before anything is made', () => {
+    const target = targetOf(4, 3, BLUE);
+    const { host } = hostOver(target, { holdsTarget: () => false, holdsRollback: () => true });
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    expect(made, 'nothing was made').toHaveLength(0);
+    expect(isAll(target, BLUE)).toBe(true);
+  });
+
+  it('asks the forward authority for the way back when no rollback authority is given', () => {
+    const target = targetOf(4, 3, BLUE);
+    const state = { forward: true };
+    const { host } = hostOver(target, { holdsTarget: () => state.forward });
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    state.forward = false;
+    expect(host.settle(false)).toEqual({ state: 'left', restore: 'not-current' });
+  });
+
+  it('still requires the canvas to be the one it captured, whatever the rollback authority says', () => {
+    const first = targetOf(4, 3, BLUE);
+    const second = targetOf(6, 5, BLUE);
+    const state = { canvas: first };
+    const host = createHistoryPaint({
+      canvas: () => state.canvas,
+      devicePixelRatio: () => 1,
+      holdsTarget: () => true,
+      holdsRollback: () => true,
+    });
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    state.canvas = second;
+    expect(host.settle(false)).toEqual({ state: 'left', restore: 'not-current' });
+    expect([second.width, second.height], 'the other canvas was not written').toEqual([6, 5]);
+  });
+});
+
+describe('giving up a copy that cannot be put back', () => {
+  it('gives the copy up without writing, says the owner is gone, and is final', () => {
+    const target = targetOf(4, 3, BLUE);
+    const width = ignoreAxis(target, 'width');
+    width.after = 1;
+    const { host } = hostOver(target);
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(true);
+    expect(host.settle(false)).toEqual({ state: 'kept' });
+    width.after = Infinity;
+
+    expect(host.giveUp()).toEqual({ state: 'left', restore: 'not-current' });
+
+    expect(host.held()).toBe(false);
+    expect(host.retry(), 'nothing left to retry').toBeNull();
+    expect(host.settle(true), 'the answer is final').toEqual({ state: 'left', restore: 'not-current' });
+    expect(
+      made.every((surface) => surface.width === 0 && surface.height === 0),
+      'the copy is retired'
+    ).toBe(true);
+    expect(host.giveUp(), 'and there is nothing to give up').toBeNull();
+  });
+
+  it('gives up a failed paint too, and says null when nothing was held', () => {
+    const target = targetOf(4, 3, BLUE);
+    const width = ignoreAxis(target, 'width');
+    width.after = 1;
+    const height = ignoreAxis(target, 'height');
+    height.on = true;
+    const { host } = hostOver(target);
+    expect(host.giveUp(), 'before any paint').toBeNull();
+    expect(host.paint(recordOf(layerOf(2, 2, RED)), crop())).toBe(false);
+    expect(host.held()).toBe(true);
+
+    expect(host.giveUp()).toEqual({ state: 'left', restore: 'not-current' });
+    expect(host.held()).toBe(false);
+  });
+});

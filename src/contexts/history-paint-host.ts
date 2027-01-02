@@ -17,8 +17,10 @@ import type { LayersRecord } from './layer-types.ts';
  *  - `restored`: the Store did not publish, and the old pixels, geometry, ratio and paint mark were put back from that one copy.
  *  - `kept`: the Store did not publish and putting back could not be confirmed. The copy and the paint's identity are still held,
  *    nothing new was allocated, and `retry()` may try again; the canvas may show a paint the state does not hold.
- *  - `left`: the canvas no longer belonged to the command (it ended, the canvas moved on, another paint replaced this one), so the
- *    pixels were not written over; the copy was given back. `restore` says which of the renderer's answers it was.
+ *  - `left`: the canvas no longer belonged to the command (the way back's own authority was gone: the Store, the activation or the
+ *    accepted state moved on, the page was reset, the canvas is another one, or another paint replaced this one), so the pixels were
+ *    not written over; the copy was given back. `restore` says which of the renderer's answers it was. A command that merely ENDED
+ *    (its operation was released) while the page is still held for its way back is not this: its paint is put back.
  */
 export type HistoryPaintEnd =
   | Readonly<{ state: 'nothing-painted' }>
@@ -35,9 +37,16 @@ export type HistoryPaintPorts = Readonly<{
   devicePixelRatio: () => number;
   /**
    * Whether the command still holds the page and what it was asked against: asked before anything is started, before the first
-   * write, after the paint, and before putting back. The host itself adds that the canvas is the one it captured at entry.
+   * write, and after the paint (and before putting back when no `holdsRollback` is given). The host itself adds that the canvas is
+   * the one it captured at entry.
    */
   holdsTarget: () => boolean;
+  /**
+   * Whether the paint may still be PUT BACK: asked only by the way back, so a command whose own authority has ended (it was
+   * released) can still put the old pixels back while everything forward stays refused. It permits no start. The host adds that the
+   * canvas is the one it captured. Defaults to `holdsTarget`.
+   */
+  holdsRollback?: () => boolean;
   /** Native backing the paint and its way back need, asked once before anything is allocated; a refusal touches nothing. */
   admit?: (needed: PaintAdmission) => boolean;
 }>;
@@ -65,6 +74,11 @@ export type HistoryPaint = Readonly<{
    * any other state, in particular before the Store has answered: a prepared paint is never put back by asking early.
    */
   retry: () => HistoryPaintEnd | null;
+  /**
+   * The owner is going and the old pixels cannot be put back: the copy is given up (it stays owed to the page when it will not
+   * empty), nothing is written, and the answer is `left`. Null when no copy is held. Never throws.
+   */
+  giveUp: () => HistoryPaintEnd | null;
 }>;
 
 function ended(restore: PaintRestore): HistoryPaintEnd {
@@ -110,6 +124,7 @@ export function createHistoryPaint(ports: HistoryPaintPorts): HistoryPaint {
       if (!canvas) return false;
       // The canvas captured here is the only one this paint ever writes or puts back.
       const onTarget = () => ports.holdsTarget() && ports.canvas() === canvas;
+      const onRollback = () => (ports.holdsRollback ?? ports.holdsTarget)() && ports.canvas() === canvas;
       // The renderer asks it first of all, before it reserves, makes or draws anything.
       const result = prepareLayersPaint(
         canvas,
@@ -118,7 +133,7 @@ export function createHistoryPaint(ports: HistoryPaintPorts): HistoryPaint {
         undefined,
         ports.devicePixelRatio(),
         true,
-        { admit: ports.admit, stillCurrent: onTarget, requireComplete: true }
+        { admit: ports.admit, stillCurrent: onTarget, rollbackCurrent: onRollback, requireComplete: true }
       );
       if (!result) return false;
       held = result;
@@ -141,6 +156,15 @@ export function createHistoryPaint(ports: HistoryPaintPorts): HistoryPaint {
       return (outcome = putBack(receipt, true));
     },
     held: () => held !== null,
+    giveUp() {
+      const receipt = held;
+      if (!receipt) return null;
+      held = null;
+      // A paint that was never accepted has no acceptance to give: the copy leaves, and only the page's debt says whether it emptied.
+      if (receipt.kind === 'failed') receipt.abandon();
+      else receipt.accept();
+      return (outcome = { state: 'left', restore: 'not-current' });
+    },
     retry() {
       const receipt = held;
       if (!receipt || outcome?.state !== 'kept') return null;

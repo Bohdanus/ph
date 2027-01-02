@@ -97,7 +97,12 @@ describe.each([true, false])('compositor operation gate, qualified=%s', (qualifi
     expect(f.scope.hold(hold)).toBe(true);
     try {
       expect(() =>
-        reserveCompositionBacking(f.ledger, 4, 3, true, { start() {}, current: () => true, finish() {} })
+        reserveCompositionBacking(f.ledger, 4, 3, true, {
+          start() {},
+          current: () => true,
+          settlementCurrent: () => true,
+          finish() {},
+        })
       ).toThrow('no live authority');
       expect(f.ledger?.snapshot().openReservations ?? 0).toBe(0);
     } finally {
