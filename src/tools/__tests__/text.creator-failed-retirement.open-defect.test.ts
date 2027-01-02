@@ -69,9 +69,11 @@ const render = (value: string) =>
   text({ size: { width: 50, height: 25 } })(args(value))[0] as unknown as FailedRetirementCanvas;
 
 let made: FailedRetirementCanvas[];
+let resetMode: ResetMode;
 
 beforeEach(() => {
   made = [];
+  resetMode = 'ignore';
   vi.stubGlobal(
     'OffscreenCanvas',
     class extends FailedRetirementCanvas {
@@ -90,7 +92,7 @@ afterEach(() => {
 
 describe('Text creator failed retirement (PEWORK-2399)', () => {
   it('keeps the primary setup error and records an unresolved backing when reset is ignored', () => {
-    const resetMode: ResetMode = 'ignore';
+    resetMode = 'ignore';
 
     expect(() => render('unretired')).toThrow('transform refused');
 
@@ -102,7 +104,7 @@ describe('Text creator failed retirement (PEWORK-2399)', () => {
   });
 
   it('does not mask the primary setup error when physical reset throws', () => {
-    const resetMode: ResetMode = 'throw';
+    resetMode = 'throw';
 
     expect(() => render('reset-failed')).toThrow('transform refused');
 
