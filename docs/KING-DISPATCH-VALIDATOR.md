@@ -37,6 +37,7 @@ select json_build_object(
     'evidence', case when length(s.e) <= 1000 then nullif(s.e, '')
       else (select string_agg(m[1], ' ... ') from regexp_matches(s.e, '(.{0,90}\m[0-9a-f]{9,40}\M.{0,60})', 'gi') m) end,
     'evidenceComplete', length(s.e) <= 1000,
+    'publicationBlockers', public.dependency_publication_blockers(w.code, w.dependencies),
     'dependencies', w.dependencies) order by w.id)
 ) as snapshot
 from work_items w
@@ -44,6 +45,8 @@ cross join lateral (select regexp_replace(coalesce(w.evidence, ''),
   '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', ' ', 'gi') as e) s
 where w.code in (select code from closure);
 ```
+
+`publicationBlockers` needs the [publication gate](#publication-gate-pework-2222) migration. Until it is applied, delete that line from the query: the validator then reports `publication-unverified` for every card that has a dependency, and each prerequisite is checked by hand. Never write the field by hand.
 
 Optional top-level keys you add by hand: `classification` (below), `phase` (`dispatch`, the default, or `closure`), `partialReceipts`, `knownShas`.
 
@@ -113,10 +116,88 @@ is not proof, so verify again instead of feeding it back as trust.
 - A recycled Proposed row requires an explicit verified prior-attempt disposition as described above.
 - A `Proposed` row whose evidence contains a commit-like word (9 to 40 hex characters in upper, lower or mixed case, an all-digit CI run id included) goes to the reconciliation lane and is not dispatched. That only ever errs towards holding a card back.
 - The one closed exception is a source-only planning record (PEWORK-405): evidence that is, as a whole, `Exact source <link> ; static source reasoning; no test execution in this planning pass.` (or the tail `actual focused source tests required`, or the reasoning `static source reasoning and executed arithmetic counterexample`; more than one link allowed; or a bare list of links), where each `<link>` is `https://github.com/Bohdanus/ph/blob/<40 hex>/<file path>` or the same on `drguz69/lightshopy.com`, with an optional `#Lnn` or `#Lnn-Lnn`. The commit in such a link is the file version a card was planned against, not a delivery. The exception applies only to a row with `evidenceComplete: true`; with `false` or no field the row is held, with the extra reason `source-only-record-not-trusted:evidence-truncated` or `...-unknown`, so a window or an old snapshot never frees a card. Recognition is whole-record: one more sentence, a second commit, a numeric run id, a different repository or host, a short commit, a query string, an empty, `.` or `..` path segment, a `/commit/`, `/compare/` or `/tree/` link, a claim that something was implemented or tested, or the notes added when work is recorded on the card, and the record is no longer recognized, so every commit-like word in it counts and the card is held, exactly as before. There is no per-link or per-word exemption, and `king-reconcile-report.mjs` keeps its own separate, report-only base-URL rule.
-- An unclassified dependency is a hard prerequisite and must be `Done`. A dependency token that is not exactly the code of one row is unknown: a missing code, a `PEDEC-` decision id, a bare number (ambiguous with a Notion number), or a foreign `source:id`. An unknown token blocks the card on a `hard` or `decision` edge, and on a `verification` edge in the `closure` phase; it does not block on a `related` edge, or on a `verification` edge in the `dispatch` phase, because those edges do not gate. An unknown token is never read as satisfied.
+- A card with dependencies is eligible only with `publicationBlockers: []`. That verdict covers every edge, whatever its classification, and under it a `Review` or `Ready for publication` prerequisite and a `PEDEC-` token count as satisfied. `Done` or a partial receipt alone releases nothing. Otherwise the reasons are `publication-unverified` or `unpublished:<blocker>`.
+- An unclassified dependency is a hard prerequisite and must be `Done` (or covered by that verdict). A dependency token that is not exactly the code of one row is unknown: a missing code, a `PEDEC-` decision id, a bare number (ambiguous with a Notion number), or a foreign `source:id`. An unknown token blocks the card on a `hard` or `decision` edge, and on a `verification` edge in the `closure` phase; it does not block on a `related` edge, or on a `verification` edge in the `dispatch` phase, because those edges do not gate. An unknown token is never read as satisfied.
 - A hard cycle blocks every card in it. The report proposes (never applies) the edge changes that would break it.
 - Duplicate codes or row ids make the rows involved unusable and are reported on each. A prerequisite with a duplicate or missing row id satisfies nothing, neither by `Done` nor by a partial receipt (`unusable-dependency`).
 - A partial receipt counts only with a non-blank text `slice` and the dependent's exact code in the `acceptedBy` list.
+
+## Publication gate (PEWORK-2222)
+
+`supabase/migrations/20270102000000_pework_2222_dependency_publication_gate.sql` is **not applied** by merging it; applying it needs owner authorization. It adds one predicate, `public.dependency_publication_blockers(code, dependencies)`, used by `pickup()`, by the query above, and by a trigger on every start of work: a move into `Claimed`, and a resume from `Blocked`, `Review` or `Ready for publication` to `In progress`. Work that is already `Claimed` or `In progress` is not judged again: its lease can be renewed after the proof is withdrawn. The trigger judges dependencies only; a `HOLD` note on a card does not stop `claim_work_item`, as before.
+
+On application, every card with a `PEWORK-` dependency is refused until each edge has the rows below. That includes cards now in `Blocked`, `Review` or `Ready for publication`, which could not go back to work. A `PEDEC-` dependency needs only an `Approved`, unsuperseded decision. Other tokens are refused. The database owner runs every statement here, one per transaction.
+
+1. **Accept a scope.** When the prerequisite is settled (`Review`, `Ready for publication` or `Done`), its reviewer reads the card:
+
+   ```sql
+   select w.attempt, public.publication_rework_mark(w.code) as rework_event,
+     coalesce((select max(s.id) from public.accepted_scopes s where s.work_item_code = w.code), 0) as scope,
+     coalesce((select max(r.id) from public.publication_receipts r where r.work_item_code = w.code), 0) as receipt
+   from public.work_items w where w.code = 'PEWORK-1';
+   ```
+
+   and then prints and runs the record of the exact accepted commit, its tree, and the git object of every path in scope:
+
+   ```sh
+   node scripts/king-publication-receipt.mjs scope --ticket PEWORK-1 --attempt 2 --rework-event <rework_event> \
+     --replaces <scope> --candidate <full sha> --recorded-by <agent uuid> --path scripts/lib/a.mjs
+   ```
+
+   It returns the `accepted_scope_id`. Cite that number in the handoff: it is the scope generation. **Whenever the accepted commit or required paths change, record a new scope, also when the card stays settled.** The newest scope is the current one and every receipt for an earlier one stops counting at once. Going back to work also spends the scope.
+
+2. **Declare the edge.** Read the dependent's card and its fingerprint in one statement, `select title, body, lane, dependencies, public.card_declaration_mark(code) from public.work_items where code = 'PEWORK-2';`, so that an edit in between cannot attach the new fingerprint to what was read before it. For implementation work, name the paths the dependent needs, as they are in one accepted scope:
+
+   ```sql
+   insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, accepted_scope_id, required_paths, declared_for, declared_by)
+   values ('PEWORK-2', 'PEWORK-1', 'implementation', 12, array['scripts/lib/a.mjs'], '<fingerprint>', '<agent uuid>');
+   ```
+
+   A row counts only for the dependent as it was when declared. Once its title, body, lane or dependencies change, even by a typo fix, the blocker is `publication-requirement-outdated`: read the card, then delete the row and declare it again. Claims, new attempts, resumes and evidence do not change the fingerprint. A card already `Claimed`, even one whose work has not started, and work already running go on; the next start is judged again.
+
+   A later scope of the prerequisite satisfies the edge only if it still has the same git object at each of these paths. Otherwise the blocker is `required-scope-changed`, and somebody has to look at the change and declare the edge again.
+
+3. **Record the publication.** After the paired publication the publisher reads the card again (the query in step 1), fetches both remotes, and prints and runs the receipt for the current scope, with that scope's commit and every one of its paths:
+
+   ```sh
+   node scripts/king-publication-receipt.mjs receipt --ticket PEWORK-1 --attempt 2 --scope <scope> \
+     --replaces <receipt> --candidate <full sha> --recorded-by <agent uuid> --path scripts/lib/a.mjs
+   ```
+
+   Both remotes must be the `github.com` repositories; a local copy or another host is refused. So is any other commit, path or object than the accepted ones.
+
+Read from King first and look at git second, and never edit a printed statement. If the card has been reworked, or has a newer scope or receipt than was read, the insert is refused and records nothing: read and print again. The same statement run twice is refused the second time.
+
+### Work that does not need the publication
+
+Some work on a dependent changes no product code: repairing or reviewing its own open pull request, a read-only inventory, a test. It is released only by an explicit row with a reason, never by words in the card:
+
+```sql
+insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, note, declared_for, declared_by)
+values ('PEWORK-2', 'PEWORK-1', 'read-only-recovery', 'reviews the open pull request 55', '<fingerprint>', '<agent uuid>');
+```
+
+`work_scope` is `read-only-recovery` or `test-only`. The row covers one edge, and the prerequisite must still be settled. `pickup()` returns such edges in `non_implementation_dependencies`; whoever claims by name has to read the row. Rewriting the card, for example into implementation work, spends the row like any other. The database cannot see a worker who goes beyond an unchanged card.
+
+### Limits
+
+- Lock order: a session may wait for its own card and then for the proof lock, never for another card while it holds either. A claim, resume, scope or receipt that meets a card another session is changing fails at once with `could not obtain lock on row` (`55P03`) and has changed nothing: run it again. A transaction that also changes a card after writing proof breaks that order, and so does one that writes proof after claiming: two such transactions can deadlock. All of them need `READ COMMITTED`.
+- `pickup()` does not skip a card whose prerequisite is locked or whose proof is withdrawn while it runs: the whole call fails with `55P03` or `23514`, even if another card was ready. That is not "nothing to pick up"; call it again.
+- `pickup()` releases expired leases again inside `claim_work_item`, while it holds its card. A lease expiring in that instant can still deadlock it against another claim, as the functions without this gate can; PostgreSQL aborts one session and a retry works.
+- The gate judges the dependencies a card has when work starts. Removing an edge from a `Proposed` or `Blocked` card and then claiming or resuming it passes, and an edge added to `Claimed` work is not judged again. Treat an edit of `dependencies` as a reviewed change.
+- Any move from a settled state to an unsettled one counts as rework. A trip such as `Review` to `Blocked` and back spends the accepted scope although no code changed: record a new scope and receipt.
+- Some prerequisites cannot be proven, and their implementation dependents stay refused: a `PEWORK-` card with no repository deliverable, a code that is not `PEWORK-<number>` (such as `PEWORK-R7`), free text in `dependencies`, and a scope that only deletes files. Whether such an edge should be removed or replaced by a `PEDEC-` decision is the owner's call, best settled before the migration is applied.
+- A receipt says `paired-main/1`: both `origin/main` and `mirror/main` had the scope. If the repositories change roles, that needs a new policy name in the script, the constraint and the predicate. Old receipts keep their meaning, and a receipt under a name the predicate does not know releases nothing.
+- The database cannot see git. An accepted commit that changed without a new scope row is not noticed, and **a later revert or replacement on main must be withdrawn by hand**. A revoke row is accepted at any time:
+
+  ```sql
+  insert into public.publication_receipts (work_item_code, attempt, status, recorded_by, note)
+  values ('PEWORK-1', 2, 'revoked', '<agent uuid>', 'reverted on main by <sha>');
+  ```
+
+- Anyone connected as the database owner can record a false row; `recorded_by` is attribution, not authentication. `scripts/publish-main.mjs` does not record or withdraw receipts: it has no King connection and does not know the tickets in a batch. The report's `publicationBlockers` is a copy from the moment of the snapshot.
+
+Rehearse with `PG_BIN=<postgresql 17 bin> node --test scripts/integration/dependency-publication-gate.integration.mjs`, which uses only a temporary local cluster. Roll back with `supabase/rollback/pework_2222_dependency_publication_gate.sql`.
 
 ## Edge kinds (the `classification` object)
 
@@ -124,7 +205,7 @@ is not proof, so verify again instead of feeding it back as trust.
 { "classification": { "PEWORK-257>PEWORK-85": "decision", "PEWORK-250>PEWORK-251": "related" } }
 ```
 
-The key is `FROM>TO` and the value one of `hard` (default), `related` (never gates), `decision` (must be Done, in both phases), `verification` (gates only the `closure` phase). An unknown kind fails closed to `hard` and is listed in `edgeKindProblems`.
+The key is `FROM>TO` and the value one of `hard` (default), `related` (never gates; the publication verdict still covers it), `decision` (must be Done, in both phases), `verification` (gates only the `closure` phase). An unknown kind fails closed to `hard` and is listed in `edgeKindProblems`.
 
 ## What it does not do
 

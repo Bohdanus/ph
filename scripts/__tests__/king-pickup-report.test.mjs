@@ -11,6 +11,7 @@ function card(n, overrides = {}) {
     state: 'Proposed',
     attempt: 0,
     dependencies: [],
+    publicationBlockers: [],
     unowned: true,
     prescreen: false,
     held: false,
@@ -27,6 +28,15 @@ function snapshot(cards, sessions = []) {
 }
 
 describe('read-only pickup report', () => {
+  it('excludes a Done prerequisite that has no publication verdict (PEWORK-2222)', () => {
+    for (const publicationBlockers of [undefined, null, ['publication-receipt-missing:PEWORK-1']]) {
+      const cards = [card(1, { state: 'Done' }), card(2, { dependencies: ['PEWORK-1'], publicationBlockers })];
+      const report = reportPickup(snapshot(cards));
+      expect(report.reserve.offerable, JSON.stringify(publicationBlockers)).toBe(0);
+      expect(JSON.stringify(report)).toContain('dependency-unpublished');
+    }
+  });
+
   it('excludes holds, imported prescreens, duplicates, landed work and open dependencies', () => {
     const cards = [
       card(1, { held: true }),
@@ -34,7 +44,7 @@ describe('read-only pickup report', () => {
       card(3, { duplicate: true }),
       card(4, { landed: true }),
       card(5, { state: 'Review' }),
-      card(6, { dependencies: ['PEWORK-5'] }),
+      card(6, { dependencies: ['PEWORK-5'], publicationBlockers: ['publication-receipt-missing:PEWORK-5'] }),
       card(7, { state: 'Done' }),
       card(8, { dependencies: ['PEWORK-7'] }),
     ];

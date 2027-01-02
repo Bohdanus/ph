@@ -178,6 +178,8 @@ function normalizedRow(snapshot, row) {
     // Match the validator: only literal booleans establish completeness.
     evidenceComplete: typeof row.evidenceComplete === 'boolean' ? row.evidenceComplete : null,
     priorAttemptDisposition: dispositionFingerprint(row.priorAttemptDisposition),
+    // A changed or revoked publication verdict must never read as unchanged.
+    publicationBlockers: Array.isArray(row.publicationBlockers) ? row.publicationBlockers.map(String).sort() : null,
     dependencies: sorted(
       new Set(row.dependencies.map((t) => `${String(t)}(${kindOf(snapshot, row.code, String(t))})`))
     ),
@@ -204,6 +206,7 @@ function diffRow(before, after) {
     'evidence',
     'evidenceComplete',
     'priorAttemptDisposition',
+    'publicationBlockers',
   ]) {
     if (!same(before[field], after[field])) changes.push({ field, before: before[field], after: after[field] });
   }

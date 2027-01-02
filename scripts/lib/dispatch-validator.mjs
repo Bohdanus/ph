@@ -43,6 +43,10 @@
  *  - A dependency token that is not exactly the code of exactly one row is UNKNOWN and blocks: it may be a code
  *    that does not exist, a decision id (PEDEC-), a bare number that could be a Notion number or a PEWORK number,
  *    or a foreign `source:id`. Unknown is never read as satisfied and never guessed by case or whitespace.
+ *  - PEWORK-2222: a row with dependencies is blocked unless it carries `publicationBlockers: []`, the verdict of the
+ *    database predicate `public.dependency_publication_blockers` that also guards the claim. Done, Review or a partial
+ *    receipt alone never release it. With a clean verdict a Review or Ready for publication prerequisite and a PEDEC
+ *    token count as satisfied. This module does not re-derive the verdict.
  *  - A hard dependency that is not Done blocks, unless an explicit partial receipt names that dependency, a
  *    non-blank slice, and this very row in `acceptedBy`. A receipt never excuses a prerequisite with an identity defect.
  *  - A row in a hard cycle (a strongly connected component of more than one row, or a self-loop) is blocked.
@@ -116,6 +120,8 @@ export function compareCodes(a, b) {
 }
 
 const isNonEmptyString = (v) => typeof v === 'string' && v.length > 0;
+const DECISION_CODE = /^PEDEC-[1-9][0-9]*$/;
+const PUBLISHABLE_STATES = ['Review', 'Ready for publication'];
 // Whitespace and zero-width characters (which String.prototype.trim does not remove) make text that says nothing.
 const isBlankText = (v) => v.replace(/[\s\u200B-\u200D\u2060\uFEFF]/gu, '') === '';
 // A row id is a non-blank string or a finite number. Anything else (an array or object would be coerced to text by
@@ -343,6 +349,7 @@ export function snapshotDigest(snapshot) {
         evidence: r.evidence ?? null,
         // Only when the snapshot says it: a snapshot without the field keeps the digest it always had.
         ...(r.evidenceComplete === undefined ? {} : { evidenceComplete: r.evidenceComplete }),
+        ...(r.publicationBlockers === undefined ? {} : { publicationBlockers: r.publicationBlockers }),
         ...(r.priorAttemptDisposition === undefined
           ? {}
           : { priorAttemptDisposition: dispositionFingerprint(r.priorAttemptDisposition) }),
@@ -647,14 +654,21 @@ export function validateDispatch(snapshot, { verifiedDispositionFingerprints } =
     for (const kind of malformedByCode.get(code) ?? []) reasons.push(`malformed-dependency:${kind}`);
 
     if (state === 'Proposed') {
+      // The database predicate gates every dependency, whatever its classification, and so does the claim.
+      const verdict = row.publicationBlockers;
+      const needsProof = row.dependencies.length > 0;
+      const proven = needsProof && Array.isArray(verdict) && verdict.length === 0;
+      if (needsProof && !Array.isArray(verdict)) reasons.push('publication-unverified');
+      else if (needsProof) for (const blocker of verdict) reasons.push(`unpublished:${String(blocker)}`);
       for (const u of unknownEdges.filter((e) => e.from === code)) {
         if (u.kind === 'related') continue;
+        if (proven && DECISION_CODE.test(u.to)) continue;
         if (u.kind === 'verification' && phase === 'dispatch') continue;
         reasons.push(`unknown-dependency:${u.to}:${u.why}`);
       }
       for (const e of edgeList.filter((x) => x.from === code)) {
         const dep = rowOf.get(e.to);
-        const done = dep.state === 'Done';
+        const done = dep.state === 'Done' || (proven && PUBLISHABLE_STATES.includes(dep.state));
         if (e.kind === 'related') continue;
         if (e.kind === 'verification' && phase === 'dispatch') continue;
         // A row whose own identity is defective (a shared or missing row id) satisfies nothing, by Done or by a receipt.

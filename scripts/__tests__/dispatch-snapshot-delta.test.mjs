@@ -10,6 +10,8 @@ import {
 
 const NOW = '2026-12-13T10:00:00.000Z';
 const LATER = '2026-12-13T10:05:00.000Z';
+// `publicationBlockers: []` is the database saying every dependency edge is proven (PEWORK-2222); tests of the other
+// rules assume it, and the publication cases below override or remove it.
 const row = (code, dependencies = [], state = 'Proposed', extra = {}) => ({
   code,
   id: `id-${code}`,
@@ -19,6 +21,7 @@ const row = (code, dependencies = [], state = 'Proposed', extra = {}) => ({
   claimedUntil: null,
   evidence: null,
   dependencies,
+  publicationBlockers: [],
   ...extra,
 });
 const snap = (rows, extra = {}) => ({ now: NOW, rows, ...extra });

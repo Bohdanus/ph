@@ -33,6 +33,9 @@ function add(a, b) {
   return sum;
 }
 
+/** `publicationBlockers: []` is the verdict of public.dependency_publication_blockers; anything else is unproven. */
+const isPublished = (card) => Array.isArray(card.publicationBlockers) && card.publicationBlockers.length === 0;
+
 function inventory(snapshot) {
   const complete = snapshot.inventoryComplete === true;
   const cards = rows(snapshot.cards, 'cards');
@@ -73,8 +76,11 @@ function inventory(snapshot) {
     else if (card.attempt != null && card.attempt > 0) reason = 'retry-needs-receipt';
     else if (card.prescreen === true || card.held === true || card.duplicate === true || card.landed === true) {
       reason = 'prescreen-hold-duplicate-or-landed';
-    } else if (card.dependencies.some((code) => byCode.has(code) && byCode.get(code).state !== 'Done')) {
-      reason = 'dependency-open';
+    } else if (card.dependencies.length > 0 && !isPublished(card)) {
+      // PEWORK-2222: only the database verdict releases a dependency. A prerequisite's Done state does not.
+      reason = card.dependencies.some((code) => byCode.has(code) && byCode.get(code).state !== 'Done')
+        ? 'dependency-open'
+        : 'dependency-unpublished';
     } else if (
       card.attempt !== 0 ||
       card.unowned !== true ||

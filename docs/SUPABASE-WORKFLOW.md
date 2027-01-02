@@ -306,6 +306,8 @@ where state = 'Proposed'
 order by created_at;
 ```
 
+Its dependency clause does not prove publication: check every prerequisite's published scope by hand. Once the [publication gate](KING-DISPATCH-VALIDATOR.md#publication-gate-pework-2222) is applied, replace that clause with `cardinality(public.dependency_publication_blockers(code, dependencies)) = 0`.
+
 Before implementing a picked ticket, check what git already holds: `npm run king:landed -- PEWORK-123`. It is read-only, does not fetch, and prints `contained`, `possible` (only on another branch, or reverted), `none` or `unknown` (exit 3: a missing or shallow ref, or a revert that was itself reverted; never proof of absence), with canonical, mirror and local `main` shown separately. A `main` that another one already contains is behind and is not counted. On `contained`, stop and hand off through the fenced path: the transition above that names the expected owner, state and attempt, with the commit ids as evidence.
 
 `none` means the scanned refs have no positively attributed work. An ambiguous mention can still appear with its commit SHA and searched ref. Read the full King card and check any exact candidate or delivery receipt before editing. For future commits, put the ticket code in the subject or in a whole-value trailer such as `Ticket: PEWORK-123` or `Work-Item: PEWORK-123`.
