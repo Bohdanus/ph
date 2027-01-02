@@ -2477,7 +2477,8 @@ export const loadImageFile = async (
 
   // These formats stay on the native decoder path after their existing admission checks, so
   // opening a GIF does not create a base64 copy of the complete source.
-  if (isGif || isPng || isWebp || isJpeg) {
+  // A flattened self-export is already a checked PNG: an object URL decodes it without a second base64 copy.
+  if (flattenedPng || isGif || isPng || isWebp || isJpeg) {
     const loadImage = (url: string): Promise<HTMLImageElement> =>
       new Promise((resolve, reject) => {
         const img = new Image();
