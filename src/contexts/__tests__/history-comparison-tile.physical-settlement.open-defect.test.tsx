@@ -2,9 +2,10 @@
  * A History comparison tile is native scratch. A failed reset must remain in the page's custody ledger and stop the
  * comparison/replay that follows it, even when releaseCanvas swallows the reset exception.
  *
- * The isIdleOnSmallerRaster scenario uses the real History hook; worksOnlyOutside is a direct helper probe. Both use
- * the harness software canvas and prove controlled callback behavior only; they make no native-memory or browser-OOM
- * claim.
+ * A switch is compared twice: by isIdleOnSmallerRaster while the new timeline is replayed, and by worksOnlyOutside while the
+ * timeline before it is replayed. Both run here through the real History hook, and worksOnlyOutside once more as a direct
+ * helper probe. All use the harness software canvas and prove controlled callback behavior only; they make no native-memory or
+ * browser-OOM claim.
  */
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -26,7 +27,7 @@ import {
   type Hook,
   SoftCanvas,
 } from './pixel-history.harness.ts';
-import { worksOnlyOutside, type ReplayedRasterStep } from '../raster-frame.ts';
+import { RasterFrameMismatchError, worksOnlyOutside, type ReplayedRasterStep } from '../raster-frame.ts';
 import { pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 
@@ -40,7 +41,9 @@ const BASE = { x: 20, y: 10, w: 30, h: 20 };
 type Caller = 'isIdleOnSmallerRaster' | 'worksOnlyOutside';
 type ResetMode = 'throw' | 'ignore';
 const resetModes: ResetMode[] = ['throw', 'ignore'];
-const scenarios = resetModes.map((mode) => ({ caller: 'isIdleOnSmallerRaster' as const, mode }));
+const scenarios = (['isIdleOnSmallerRaster', 'worksOnlyOutside'] as const).flatMap((caller) =>
+  resetModes.map((mode) => ({ caller, mode }))
+);
 
 beforeEach(() => {
   installCanvasGlobals();
@@ -197,8 +200,9 @@ function installResetFault(caller: Caller, mode: ResetMode, paintCount: () => nu
 }
 
 function acceptedSnapshot(hook: Hook) {
-  const { history, historyIndex, branchRevision, layers, selections, hasUnsavedChanges } = hook.result.current.store;
-  return { history, historyIndex, branchRevision, layers, selections, hasUnsavedChanges };
+  const { history, historyIndex, branchRevision, layers, selections, hasUnsavedChanges, durableStatus } =
+    hook.result.current.store;
+  return { history, historyIndex, branchRevision, layers, selections, hasUnsavedChanges, durableStatus };
 }
 
 type SelectedRasterSnapshot = { x: number; y: number; width: number; height: number; bytes: Uint8ClampedArray };
@@ -230,16 +234,16 @@ function sharedRasterPixelsAreEqual(before: SelectedRasterSnapshot, after: Selec
   return true;
 }
 
-async function runFaultedToggle(scenario: { caller: 'isIdleOnSmallerRaster'; mode: ResetMode }, id: string) {
+async function runFaultedToggle(scenario: { caller: Caller; mode: ResetMode }, id: string) {
   const hook = mount(id, BASE);
   const growth = await grow(hook, 'right');
   await commit(hook, fill(21, 10));
-  // A later sentinel edit proves replay continues after the first idle-raster comparison for this branch.
+  // A later sentinel edit would run a processor if the replay went on after the comparison that failed.
   await commit(hook, fill(22, 11));
   const paints = watchPaintReplays();
   const before = acceptedSnapshot(hook);
   const pixelsBefore = selectedRasterSnapshot(hook);
-  vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
   let observation:
     | {
@@ -251,6 +255,7 @@ async function runFaultedToggle(scenario: { caller: 'isIdleOnSmallerRaster'; mod
         paintsAfterDebt: number;
         unsettledMemory: boolean;
         extraHeavyAdmitted: boolean;
+        refusedAsUnchecked: boolean;
         stateUnchanged: boolean;
         stateDetails: Record<string, boolean>;
         sharedRasterPixelsUnchanged: boolean | null;
@@ -286,6 +291,8 @@ async function runFaultedToggle(scenario: { caller: 'isIdleOnSmallerRaster'; mod
       layersSame: after.layers === before.layers,
       selectionsSame: after.selections === before.selections,
       dirtySame: after.hasUnsavedChanges === before.hasUnsavedChanges,
+      // A refused comparison is not a broken replay: the accepted durable document still stands.
+      durableStatusSame: after.durableStatus === before.durableStatus,
     };
     const stateUnchanged = Object.values(stateDetails).every(Boolean);
     const sharedRasterPixelsUnchanged = sharedRasterPixelsAreEqual(pixelsBefore, selectedRasterSnapshot(hook));
@@ -298,6 +305,10 @@ async function runFaultedToggle(scenario: { caller: 'isIdleOnSmallerRaster'; mod
       paintsAfterDebt: paintsAtFirstReset === null ? 0 : totalPaints - paintsAtFirstReset,
       unsettledMemory,
       extraHeavyAdmitted,
+      // Refused because the comparison could not be made, not because something else failed on the way.
+      refusedAsUnchecked: logged.mock.calls
+        .flat()
+        .some((value) => value instanceof RasterFrameMismatchError && value.unchecked),
       stateUnchanged,
       stateDetails,
       sharedRasterPixelsUnchanged,
@@ -432,8 +443,8 @@ describe('History comparison tile physical settlement (PEWORK-2187)', () => {
   });
 
   for (const scenario of scenarios) {
-    it(`keeps a tile whose ${scenario.mode} reset failed owed, compares nothing more and refuses the switch`, async () => {
-      const result = await runFaultedToggle(scenario, `pework-2187-stop-${scenario.mode}`);
+    it(`keeps a tile whose ${scenario.mode} reset failed in ${scenario.caller} owed, compares nothing more and refuses the switch`, async () => {
+      const result = await runFaultedToggle(scenario, `pework-2187-stop-${scenario.caller}-${scenario.mode}`);
       expect(result.targetedConstructions).toBe(1);
       expect(result.tileCount).toBe(1);
       expect(result.firstResetAttempts).toEqual(['width', 'height']);
@@ -441,6 +452,7 @@ describe('History comparison tile physical settlement (PEWORK-2187)', () => {
       expect(result.readsAfterDebt).toBe(0);
       expect(result.unsettledMemory).toBe(true);
       expect(result.extraHeavyAdmitted).toBe(false);
+      expect(result.refusedAsUnchecked).toBe(true);
       expect(result.stateDetails).toEqual({
         historySame: true,
         cursorSame: true,
@@ -448,16 +460,21 @@ describe('History comparison tile physical settlement (PEWORK-2187)', () => {
         layersSame: true,
         selectionsSame: true,
         dirtySame: true,
+        durableStatusSame: true,
       });
       expect(result.sharedRasterPixelsUnchanged).toBe(true);
       expect(result.unsettledAfterRetry).toBe(false);
       expect(result.firstTileSizeAfterRetry).toEqual([0, 0]);
     });
+  }
 
-    // Open: the builder keeps replaying after the comparison fails (history-replay-build.ts). Flip when it stops.
-    it(`witness: the replay still runs a later processor after a ${scenario.mode} reset failed`, async () => {
-      const result = await runFaultedToggle(scenario, `pework-2187-open-${scenario.mode}`);
-      expect(result.paintsAfterDebt).toBeGreaterThan(0);
+  // A later step runs after a comparison only on the new timeline here; the same stop on the timeline before the switch is
+  // pinned with scripted timelines in history-replay-build.comparison-stop.
+  for (const scenario of scenarios.filter(({ caller }) => caller === 'isIdleOnSmallerRaster')) {
+    it(`runs no later processor after a ${scenario.mode} reset failed in ${scenario.caller}: the replay ends at the comparison that left memory owed`, async () => {
+      const result = await runFaultedToggle(scenario, `pework-2187-stop-paints-${scenario.caller}-${scenario.mode}`);
+      expect(result.firstSize?.[0], 'the tile is still owed').toBeGreaterThan(0);
+      expect(result.paintsAfterDebt).toBe(0);
     });
   }
 
