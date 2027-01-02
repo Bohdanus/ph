@@ -284,6 +284,18 @@ describe('control: schedules that must keep working', () => {
   });
 });
 
+describe('PEDEC-51 target, not met yet (PEWORK-2020): History is first-wins', () => {
+  // Today the newer press wins (the control above). Turn this into an ordinary test when the runtime refuses the second
+  // press, and rewrite the "newer Undo" cases here and in `e2e/history-overlap-rollback.spec.ts` with it.
+  it.fails('a second Undo pressed while the first is pending changes nothing', async () => {
+    const p = mount();
+    const r = await overlappingUndos(p, 'ok');
+    // The second press moves nothing, whether the first one moves the cursor before or after its publication.
+    expect(r.cursorAfterCall[1]).toBe(r.cursorAfterCall[0]);
+    expect(view(p)).toEqual([2, 2, 0.8]);
+  });
+});
+
 describe('which presentation path this file is on', () => {
   it('runs on the durable presentation gate: a navigation resolves durable, a superseded one stale, none legacy-fallback', async () => {
     const statuses = observePublishStatuses();
