@@ -416,6 +416,67 @@ describe('cold GPU admission with a physically pending independent Open (PEWORK-
     });
   });
 
+  // A runner that is there is looked at, not asked: the creating getter reads the native context twice, and a context lost between
+  // the two reads would be dropped and created on the held page. The texture limit is below the layer's size, so the run is refused
+  // from the probe's own answer and nothing after the probe reads the context again.
+  describe('a warm runner whose context is lost between two reads, beside an Open that is decoding', () => {
+    function warmWithLossBetweenReads() {
+      gl = fakeGl({ maxTextureSize: 2 });
+      expect(getWebGL2FilterRunner()).not.toBeNull();
+      contextStarts.mockClear();
+      const reads = { count: 0 };
+      gl.isContextLost = () => {
+        reads.count += 1;
+        return reads.count >= 2;
+      };
+      return { reads, warmed: gpuWork() };
+    }
+
+    it('Gallery preview looks once, refuses on the limit, and creates nothing', async () => {
+      const { result } = await mountGallery();
+      const { reads, warmed } = warmWithLossBetweenReads();
+      const before = accepted(result);
+      await holdDecode(() => {
+        const response = previewGallery(result);
+        expect({
+          gpu: gpuWork(),
+          reads: reads.count,
+          runs: processor.mock.calls.length,
+          state: accepted(result),
+          refused: !response.ok,
+        }).toEqual({
+          gpu: warmed,
+          reads: 1,
+          runs: 0,
+          state: before,
+          refused: true,
+        });
+      });
+    });
+
+    it('Dialog preview looks once, refuses on the limit, and creates nothing', async () => {
+      const { editor, dialog } = await mountDialog();
+      const { reads, warmed } = warmWithLossBetweenReads();
+      const before = accepted(editor);
+      await holdDecode(() => {
+        runScheduledPreview();
+        expect({
+          gpu: gpuWork(),
+          reads: reads.count,
+          runs: processor.mock.calls.length,
+          state: accepted(editor),
+          refused: dialog().status !== null,
+        }).toEqual({
+          gpu: warmed,
+          reads: 1,
+          runs: 0,
+          state: before,
+          refused: true,
+        });
+      });
+    });
+  });
+
   it('does not probe the GPU when the user turns off the queued dialog preview', async () => {
     const { editor, dialog } = await mountDialog();
     const before = accepted(editor);

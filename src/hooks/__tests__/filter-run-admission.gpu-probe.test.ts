@@ -1,9 +1,9 @@
 /**
- * The GPU questions of a filter run are asked on a page that admits a producer when they could create a runner (PEWORK-2306), and
- * are not asked of the runner at all where they could not. The page is the real one of the app's scope; the lifecycle's state is the
- * caller's and the backoff of a lost runner is decided here, since what they answer decides whether a question can create anything.
- * What the real runner and clock do is in `filter-run-admission.gpu-probe.lifecycle`; the mounted Gallery and dialog cases are in
- * `filter-cold-gpu-admission.store`.
+ * The GPU questions of a filter run are asked on a page that admits a producer when they could create a runner (PEWORK-2306), are not
+ * asked of the runner at all where they could not, and are only a look at what is in hand where a runner is there already. The page is
+ * the real one of the app's scope; the lifecycle's state is the caller's and the backoff of a lost runner is decided here, since what
+ * they answer decides whether a question can create anything. What the real runner and clock do is in
+ * `filter-run-admission.gpu-probe.lifecycle`; the mounted Gallery and dialog cases are in `filter-cold-gpu-admission.store`.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,20 +21,30 @@ const scope = () => openPhysicalScope();
 const LABEL = 'Gaussian Blur';
 type State = 'unknown' | 'available' | 'lost' | 'restoring' | 'blocked';
 const NO_RUNNER = { available: false, maxSide: null };
+const AVAILABLE = { available: true, maxSide: 4096 };
 
-/** The questions as a caller injects them, counted, with what the page looked like while the runner was asked. */
-function questions(
-  state: State,
-  runner: { available: boolean; maxSide: number | null } = { available: true, maxSide: 4096 }
-) {
+/**
+ * The questions as a caller injects them, counted, with what the page looked like while the runner was asked or looked at. The runner
+ * answers `runner` to the asking questions and to the look alike.
+ */
+function questions(state: State, runner: { available: boolean; maxSide: number | null } = AVAILABLE) {
   const heldWhenAsked: boolean[] = [];
+  const heldWhenPeeked: boolean[] = [];
   const gpuAvailable = vi.fn(() => {
     heldWhenAsked.push(pageView().heavyHeld());
     return runner.available;
   });
   const gpuMaxSide = vi.fn(() => runner.maxSide);
-  const live: GpuQuestions = { gpuState: () => ({ state }), gpuAvailable, gpuMaxSide };
-  return { live, gpuAvailable, gpuMaxSide, heldWhenAsked };
+  const gpuPeek = vi.fn(() => {
+    heldWhenPeeked.push(pageView().heavyHeld());
+    return runner.available ? { available: true, maxSide: runner.maxSide } : NO_RUNNER;
+  });
+  const live: GpuQuestions = { gpuState: () => ({ state }), gpuAvailable, gpuMaxSide, gpuPeek };
+  const calls = () => ({
+    asked: gpuAvailable.mock.calls.length + gpuMaxSide.mock.calls.length,
+    peeked: gpuPeek.mock.calls.length,
+  });
+  return { live, gpuAvailable, gpuMaxSide, gpuPeek, heldWhenAsked, heldWhenPeeked, calls };
 }
 
 /** The owners of the page that a producer must wait for, each with the way it lets go. */
@@ -110,11 +120,9 @@ describe('gpuProbeOnAdmittedPage', () => {
 
     it('asks on a page held for the questions alone, and gives it back after them', () => {
       const asked = questions(state);
-      expect(gpuProbeOnAdmittedPage(LABEL, asked.live)).toEqual({
-        ok: true,
-        value: { available: true, maxSide: 4096 },
-      });
+      expect(gpuProbeOnAdmittedPage(LABEL, asked.live)).toEqual({ ok: true, value: AVAILABLE });
       expect(asked.heldWhenAsked).toEqual([true]);
+      expect(asked.calls().peeked, 'it asks, and does not only look').toBe(0);
       expect(pageView().heavyHeld()).toBe(false);
       const next = scope().holdHeavy('another producer');
       expect(next).not.toBeNull();
@@ -131,7 +139,7 @@ describe('gpuProbeOnAdmittedPage', () => {
       const release = take();
       const asked = questions(state);
       const probed = gpuProbeOnAdmittedPage(LABEL, asked.live);
-      expect([asked.gpuAvailable, asked.gpuMaxSide].map((ask) => ask.mock.calls.length)).toEqual([0, 0]);
+      expect(asked.calls()).toEqual({ asked: 0, peeked: 0 });
       expect(probed.ok).toBe(false);
       if (!probed.ok) expect(probed.refusal.code).toBe('busy');
       release();
@@ -141,7 +149,7 @@ describe('gpuProbeOnAdmittedPage', () => {
     it('refuses, and asks nothing, inside a release callback', () => {
       const asked = questions(state);
       const probed = pageView().runRelease(() => gpuProbeOnAdmittedPage(LABEL, asked.live));
-      expect(asked.gpuAvailable).not.toHaveBeenCalled();
+      expect(asked.calls()).toEqual({ asked: 0, peeked: 0 });
       expect(probed.ok).toBe(false);
     });
 
@@ -150,7 +158,7 @@ describe('gpuProbeOnAdmittedPage', () => {
       expect(scope().retire({}, () => !debt.owed)).toBe(false);
       const asked = questions(state);
       const refused = gpuProbeOnAdmittedPage(LABEL, asked.live);
-      expect(asked.gpuAvailable).not.toHaveBeenCalled();
+      expect(asked.calls()).toEqual({ asked: 0, peeked: 0 });
       expect(refused.ok).toBe(false);
       if (!refused.ok) {
         expect(refused.refusal.code).toBe('over-memory-budget');
@@ -171,25 +179,28 @@ describe('gpuProbeOnAdmittedPage', () => {
   });
 
   describe.each(['available', 'blocked'] as const)(
-    'with a lifecycle that is %s, where a question only reads',
+    'with a lifecycle that is %s, where a question only looks',
     (state) => {
-      // A blocked lifecycle has no runner and can make none: the answer is the runner's, and the page is not asked.
-      const runner = state === 'available' ? { available: true, maxSide: 4096 } : { available: false, maxSide: null };
+      // A blocked lifecycle has no runner and can make none: the answer is the look's, and the page is not asked.
+      const runner = state === 'available' ? AVAILABLE : NO_RUNNER;
 
-      it.each(OWNERS)('reads as it is, without taking the page, while $name holds it', ({ take }) => {
-        const release = take();
-        const held = pageView().heavyHeld();
+      it.each(OWNERS)(
+        'looks at what is in hand, without taking the page or asking the runner, while $name holds it',
+        ({ take }) => {
+          const release = take();
+          const held = pageView().heavyHeld();
+          const asked = questions(state, runner);
+          expect(gpuProbeOnAdmittedPage(LABEL, asked.live)).toEqual({ ok: true, value: runner });
+          expect(asked.heldWhenPeeked).toEqual([held]);
+          expect(asked.calls()).toEqual({ asked: 0, peeked: 1 });
+          release();
+        }
+      );
+
+      it('takes the answer of the one look, whatever the runner would say to a question', () => {
         const asked = questions(state, runner);
+        asked.gpuAvailable.mockReturnValue(!runner.available);
         expect(gpuProbeOnAdmittedPage(LABEL, asked.live)).toEqual({ ok: true, value: runner });
-        expect(asked.heldWhenAsked).toEqual([held]);
-        release();
-      });
-
-      it('asks for no texture limit of a runner that is not there, or was found lost at the question', () => {
-        const asked = questions(state, { available: false, maxSide: null });
-        expect(gpuProbeOnAdmittedPage(LABEL, asked.live)).toEqual({ ok: true, value: NO_RUNNER });
-        expect(asked.gpuAvailable).toHaveBeenCalledOnce();
-        expect(asked.gpuMaxSide).not.toHaveBeenCalled();
       });
     }
   );
@@ -207,7 +218,7 @@ describe('gpuProbeOnAdmittedPage', () => {
         expect(gpuProbeOnAdmittedPage(LABEL, asked.live)).toEqual({ ok: true, value: NO_RUNNER });
         release();
       }
-      expect([asked.gpuAvailable, asked.gpuMaxSide].map((ask) => ask.mock.calls.length)).toEqual([0, 0]);
+      expect(asked.calls(), 'neither asked nor looked at').toEqual({ asked: 0, peeked: 0 });
       expect(pageView().heavyHeld()).toBe(false);
     });
   });

@@ -923,6 +923,23 @@ export const getWebGL2FilterRunner = (): WebGL2FilterRunner | null => {
 
 export type { WebGL2FilterRunner };
 
+/**
+ * The runner already in hand, asked of nothing that can make one (PEWORK-2306): one look at the instance and one read of whether its
+ * context is lost, then the lifecycle's state when the context is not. A context found lost is recorded (the lifecycle starts its
+ * backoff) and the answer is no runner at once; the lifecycle is not read again after that, since a subscriber may have moved it. It
+ * never drops, creates or rebuilds a runner: that is `getWebGL2FilterRunner`, which reads the context twice and may go on to a
+ * creation, and is asked only where the page admits one.
+ */
+export const peekWebGL2FilterRunner = (): WebGL2FilterRunner | null => {
+  const current = instance;
+  if (!current) return null;
+  if (contextIsLost(current.gl)) {
+    lifecycle.dispatch({ type: 'contextlost' });
+    return null;
+  }
+  return lifecycle.snapshot().state === 'available' ? current.runner : null;
+};
+
 /** The GPU lifecycle as it is now. */
 export const getGpuState = (): GpuLifecycleSnapshot => lifecycle.snapshot();
 

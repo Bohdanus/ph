@@ -12,7 +12,7 @@ import {
   resolveFilterEdgeMode,
   type FilterStackV2,
 } from '../filters/filter-contract.ts';
-import { getGpuState, getWebGL2FilterRunner, subscribeGpuState } from '../filters/webgl2-filter-runner.ts';
+import { getGpuState, subscribeGpuState } from '../filters/webgl2-filter-runner.ts';
 import type { GpuFailureReason, GpuLifecycleSnapshot } from '../filters/gpu-runner-lifecycle.ts';
 import { withGpuRunScope } from '../filters/gpu-filter-dispatch.ts';
 import {
@@ -42,7 +42,15 @@ import {
 import { pageView, type HeavyRelease } from '../contexts/open-physical-scope.ts';
 import { readLayerFilterRasterInBands } from './filter-layer-raster.ts';
 import { filterDialogGpuRefusal, filterGpuRefusal } from './filter-gpu-refusal.ts';
-import { filterDialogAdmissionRefusal, filterLiveGpuState, gpuProbeOnAdmittedPage } from './filter-run-admission.ts';
+import {
+  filterDialogAdmissionRefusal,
+  filterLiveGpuState,
+  gpuPeekOf,
+  gpuProbeOnAdmittedPage,
+  runnerGpuAvailable,
+  runnerGpuMaxSide,
+  type GpuAnswer,
+} from './filter-run-admission.ts';
 import { useGpuRetryWhileRefused } from './useGpuRetryWhileRefused.ts';
 
 /**
@@ -144,6 +152,8 @@ export type FilterDialogOptions = Readonly<{
   gpuMaxSide?: () => number | null;
   /** The GPU lifecycle, for the reason the GPU cannot run; `getGpuState` unless a test supplies another. */
   gpuState?: () => GpuLifecycleSnapshot;
+  /** What a runner already in hand answers, asked of nothing that can create one; the runner's own unless a test supplies the questions. */
+  gpuPeek?: () => GpuAnswer;
   /** For tests: the raster a sliced filter reads from the layer, in one task; `readLayerFilterRasterInBands` by default. */
   readRaster?: (layer: Layer) => FilterRaster;
   /** For tests: the scheduler, clock and slice budget of a sliced run; `runSliced`'s own by default. */
@@ -156,34 +166,17 @@ export type FilterRunProgress = Readonly<{ percent: number; etaMs: number | null
 /** The share of the work that must be done before the time left is estimated from the time taken. */
 const ETA_AFTER_FRACTION = 0.05;
 
-/** A context the runner cannot use, however it fails, is no WebGL2: the probe never throws. */
-const webgl2Available = (): boolean => {
-  try {
-    return getWebGL2FilterRunner() !== null;
-  } catch {
-    return false;
-  }
-};
-
 /** Thrown inside the read-and-plan phase when the dialog closed or Cancel was pressed between its tasks. */
 class RunLeftError extends Error {}
-
-/** The runner's texture limit per side, or null with no usable runner. */
-const webgl2MaxSide = (): number | null => {
-  try {
-    return getWebGL2FilterRunner()?.maxTextureSize ?? null;
-  } catch {
-    return null;
-  }
-};
 
 export const useFilterDialog = ({
   type,
   onClose,
   schedulePreview = animationFrameScheduler,
-  gpuAvailable = webgl2Available,
-  gpuMaxSide = webgl2MaxSide,
+  gpuAvailable = runnerGpuAvailable,
+  gpuMaxSide = runnerGpuMaxSide,
   gpuState = getGpuState,
+  gpuPeek = gpuPeekOf(gpuAvailable, gpuMaxSide),
   readRaster,
   slicedRun,
 }: FilterDialogOptions) => {
@@ -210,6 +203,7 @@ export const useFilterDialog = ({
     gpuAvailable,
     gpuMaxSide,
     gpuState,
+    gpuPeek,
     readRaster,
     slicedRun,
   });
@@ -224,6 +218,7 @@ export const useFilterDialog = ({
       gpuAvailable,
       gpuMaxSide,
       gpuState,
+      gpuPeek,
       readRaster,
       slicedRun,
     };
