@@ -1,6 +1,6 @@
 import type { ProcessorToolParams, ToolResult } from './toolProcessors.ts';
 import { requireCanvasFilter } from '../util/canvas-filter.ts';
-import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireScratch } from '../contexts/retire-scratch.ts';
 import { gaussianBlurRgba8, gaussianWeights } from '../filters/gaussian.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import {
@@ -228,7 +228,8 @@ export const blur =
       blurStroke(ctx, extent, args);
       return [canvas];
     } catch (error) {
-      releaseCanvas(canvas);
+      // A reset that does not take stays owed to the page; the failure keeps its own error.
+      retireScratch(canvas);
       throw error;
     }
   };
