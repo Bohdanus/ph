@@ -346,6 +346,11 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
         clearGesture();
         return;
       }
+      // Nothing to paint (PEWORK-2261): a held drag must not keep the document from Save or Undo.
+      if (Number.isFinite(args.alpha) && args.alpha <= 0) {
+        clearGesture();
+        return;
+      }
       if (!claimDocumentGesture('color-replacement', event.pointerId)) {
         releasePointer();
         clearGesture();
@@ -426,7 +431,6 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const layer = current.layers[gesture.layerId];
     if (!layer) return;
     const gestureArgs = gesture.toolArgs;
-    if (Number.isFinite(gestureArgs.alpha) && gestureArgs.alpha <= 0) return;
 
     const coords = toLayerPoint(getLocalCoords(event), gesture.rasterBounds, gesture.documentFrame);
     const lastPoint = points[points.length - 1];

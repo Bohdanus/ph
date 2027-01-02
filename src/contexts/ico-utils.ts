@@ -295,12 +295,14 @@ export async function encodeIco(canvas: HTMLCanvasElement): Promise<Blob> {
   assertWithinMaxEdge(canvas.width, canvas.height, 'save');
   const { width, height } = canvas;
 
-  const png = new Uint8Array(await (await canvasToPngBlob(canvas)).arrayBuffer());
+  // The PNG goes into the file as a Blob part, so its bytes are never read into JavaScript here.
+  const png = await canvasToPngBlob(canvas);
+  if (png.size > 0xffffffff) throw new Error('ICO image data is too large to save');
 
   const headerSize = 6;
   const directorySize = 16;
   const imageOffset = headerSize + directorySize;
-  const buffer = new ArrayBuffer(imageOffset + png.length);
+  const buffer = new ArrayBuffer(imageOffset);
   const view = new DataView(buffer);
   view.setUint16(0, 0, true);
   view.setUint16(2, 1, true);
@@ -311,8 +313,7 @@ export async function encodeIco(canvas: HTMLCanvasElement): Promise<Blob> {
   view.setUint8(9, 0);
   view.setUint16(10, 1, true);
   view.setUint16(12, 32, true);
-  view.setUint32(14, png.length, true);
+  view.setUint32(14, png.size, true);
   view.setUint32(18, imageOffset, true);
-  new Uint8Array(buffer, imageOffset).set(png);
-  return new Blob([buffer], { type: 'image/x-icon' });
+  return new Blob([buffer, png], { type: 'image/x-icon' });
 }

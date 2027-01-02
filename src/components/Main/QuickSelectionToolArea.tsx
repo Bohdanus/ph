@@ -562,11 +562,12 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
 
       const accumulator = accumulatorRef.current;
       selectionChanged = selectionChangedRef.current;
+      // The accumulator already counts its selected pixels, so an empty mask is neither traced nor scanned.
+      const hasSelectedPixels = (accumulator?.selectedPixelCount ?? 0) > 0;
       const polygon =
-        accumulator && selectionChanged
+        accumulator && selectionChanged && hasSelectedPixels
           ? createQuickSelectionPolygon(accumulator.mask, accumulator.width, accumulator.height)
           : null;
-      const hasSelectedPixels = accumulator?.mask.some((pixel) => pixel === 1) ?? false;
       shouldClearEmptiedSelection = selectionChanged && !hasSelectedPixels && baseSelectionIdRef.current !== null;
 
       selection = polygon
