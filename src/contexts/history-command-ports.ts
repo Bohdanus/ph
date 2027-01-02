@@ -46,6 +46,9 @@ const REFUSAL: Readonly<Record<HistoryIntentRefusal, HistoryCommandRefusal>> = {
   protected: 'protected',
 };
 
+/** The one notice of the command for a reason an intent does not stand (sealing at the event says the same as resolving after the flush). */
+export const historyRefusalOf = (reason: HistoryIntentRefusal): HistoryCommandRefusal => REFUSAL[reason];
+
 /** What the wiring reads of the accepted state: the plan's five things, and what the Text flush needs. */
 export type HistoryWiringState = HistoryIntentView & Readonly<{ toolName: StoreData['toolName']; layers: LayersOf }>;
 
