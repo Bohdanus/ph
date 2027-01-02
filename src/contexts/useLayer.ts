@@ -26,6 +26,7 @@ import {
   carryAppendRefusal,
   commandStatusScope,
   reportAppendRefusal,
+  reportCommandRefusal,
   retireAppendRefusal,
 } from '../hooks/command-status-store.ts';
 import {
@@ -61,6 +62,7 @@ import {
   type DocumentSampleReadback,
 } from '../tools/documentSample.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
+import { TURNED_TEXT_TOO_LARGE } from '../hooks/raster-command-refusal.ts';
 import {
   isDocumentGestureOpen,
   refuseWhileDocumentGestureOpen,
@@ -92,10 +94,23 @@ import {
   sameLayerExceptPresentation,
   sameLayerMaterializationInputs,
 } from './layer-presentation.ts';
-import { calculateNewRect, reduceRect, sortRect, sortRoundRect, sortedRectToPos } from '../util/rect.ts';
+import {
+  calculateNewRect,
+  reduceRect,
+  sortRect,
+  sortRoundRect,
+  sortedRectToPos,
+  textRasterBox,
+  textRasterFits,
+} from '../util/rect.ts';
 import type { Optional } from '../util/type-utils.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
-import { isTextOriginPinned, isValidTextLayerGeometry } from './text-layer-edit.ts';
+import {
+  isTextOriginPinned,
+  isValidTextLayerGeometry,
+  startsAtTextOrigin,
+  pinnedRasterOrigin,
+} from './text-layer-edit.ts';
 import { getActiveSelection } from '../util/selection.ts';
 import {
   readSelectionMove,
@@ -1100,6 +1115,20 @@ export const useLayers = () => {
       if (ownsOperation) appendOwner?.();
     }
   };
+  /**
+   * A turned text raster too large to allocate is refused before anything is built, however large the layer it replaces,
+   * and the draft and the layer stay as they were. Measured at the scale History redraws it at. Replay does not ask, so
+   * History recorded before this check redraws as it did.
+   */
+  const refusesTurnedText = (source: ToolLayerSource): boolean => {
+    if (source.kind !== 'tool' || source.args.toolName !== 'text' || !('pos' in source)) return false;
+    const { rect, angle = 0 } = source.args as TextToolArgs;
+    return Boolean(rect) && !textRasterFits(source.pos, rect!, angle, source.backingScale ?? dpr);
+  };
+
+  const reportTurnedTextRefusal = () =>
+    reportCommandRefusal(TURNED_TEXT_TOO_LARGE, commandStatusScope(getCurrentState()));
+
   const buildLayerFromTool = (
     sourceArgs: Optional<FullArgs, 'pos'>,
     backingScale = 1,
@@ -1114,7 +1143,9 @@ export const useLayers = () => {
         throw new Error('Missing rect in args');
       }
       const rect = sortRect(args.rect);
-      const localPos = sortedRectToPos(rect);
+      // A turned text layer's raster covers the box as it is drawn; its source keeps the box unturned.
+      const box = args.toolName === 'text' ? textRasterBox(rect, (args as TextToolArgs).angle ?? 0) : rect;
+      const localPos = sortedRectToPos(box);
       const newPos = canvasToDocumentPos(localPos, documentFrame);
       const worldRect = {
         x1: rect.x1 + documentFrame.x,
@@ -1144,6 +1175,7 @@ export const useLayers = () => {
       } as ToolLayerSource; // clone args anyway
     }
 
+    if (refusesTurnedText(source)) return null;
     const newLayer = createLayerSource({ layers: currentLayers, source, backingScale, issuedNames: namesInHistory() });
     return { newLayer, source };
   };
@@ -1175,7 +1207,12 @@ export const useLayers = () => {
       return null;
     }
     const currentLayers = current.layers;
-    const { newLayer, source } = buildLayerFromTool(sourceArgs, dpr, currentLayers);
+    const built = buildLayerFromTool(sourceArgs, dpr, currentLayers);
+    if (!built) {
+      reportTurnedTextRefusal();
+      return null;
+    }
+    const { newLayer, source } = built;
 
     // A refused write may give back its private raster, but a creator can already have shared it through a cache. Once accepted
     // the History owns it, and a fault that comes after (PEWORK-1879) must leave it live.
@@ -1231,6 +1268,7 @@ export const useLayers = () => {
     ) {
       return layer;
     }
+    if (refusesTurnedText(nextSource)) return null;
     // Render the replacement before returning it so export uses the same source and raster.
     let rebuilt: Layer;
     try {
@@ -1277,6 +1315,7 @@ export const useLayers = () => {
     const currentLayers = current.layers;
     const layer = currentLayers[id];
     const nextLayer = buildReplacementLayerSource(id, source, currentLayers);
+    if (!nextLayer && refusesTurnedText(source)) reportTurnedTextRefusal();
     if (!layer || !nextLayer) return null;
     if (nextLayer === layer) {
       delete previewLayersRef.current[id];
@@ -1927,10 +1966,12 @@ export const useLayers = () => {
       if (activeLayer?.source?.kind === 'tool' && activeLayer.source.args.toolName === 'text') {
         const pinned = isTextOriginPinned(requestedLayerId ? activeLayer : undefined);
         const measuredRect = calculateNewRect(args, canvasRef, totalSize, pinned) ?? args.rect;
-        const pos = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
+        const keptOrigin = pinnedRasterOrigin(requestedLayerId ? activeLayer : undefined, measuredRect);
+        const rasterBox = textRasterBox(measuredRect, args.angle ?? 0, keptOrigin);
+        const pos = canvasToDocumentPos(sortedRectToPos(rasterBox), documentFrame);
         // A new drag on a different origin creates a new text layer. Selection hydration
         // preserves the active layer's origin, which is the explicit in-place-edit signal.
-        if (requestedLayerId || (pos.x === activeLayer.pos.x && pos.y === activeLayer.pos.y)) {
+        if (requestedLayerId || startsAtTextOrigin(activeLayer, measuredRect, documentFrame)) {
           const replacementArgs = { ...args };
           delete replacementArgs.editingLayerId;
           const source: ToolLayerSource = {
@@ -2198,11 +2239,9 @@ export const useLayers = () => {
 
       const replacementArgs = { ...args, text: '', rect: originalRect, placeholderUntouched: false };
       delete replacementArgs.editingLayerId;
-      const replaced = buildReplacementLayerSource(activeLayer.id, {
-        kind: 'tool',
-        args: replacementArgs,
-        pos: { ...originalPos },
-      });
+      const source: EditableToolLayerSource = { kind: 'tool', args: replacementArgs, pos: { ...originalPos } };
+      if (refusesTurnedText(source)) return layers;
+      const replaced = buildReplacementLayerSource(activeLayer.id, source);
       return replaced ? { ...layers, [activeLayer.id]: replaced } : null;
     }
 
@@ -2220,8 +2259,10 @@ export const useLayers = () => {
     if (activeLayer?.source?.kind === 'tool' && activeLayer.source.args.toolName === 'text') {
       const pinned = isTextOriginPinned(requestedLayerId ? activeLayer : undefined);
       const measuredRect = calculateNewRect(args, canvasRef, totalSize, pinned) ?? args.rect;
-      const pos = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
-      if (requestedLayerId || (pos.x === activeLayer.pos.x && pos.y === activeLayer.pos.y)) {
+      const keptOrigin = pinnedRasterOrigin(requestedLayerId ? activeLayer : undefined, measuredRect);
+      const rasterBox = textRasterBox(measuredRect, args.angle ?? 0, keptOrigin);
+      const pos = canvasToDocumentPos(sortedRectToPos(rasterBox), documentFrame);
+      if (requestedLayerId || startsAtTextOrigin(activeLayer, measuredRect, documentFrame)) {
         const replacementArgs = { ...args };
         delete replacementArgs.editingLayerId;
         const source: EditableToolLayerSource = {
@@ -2233,6 +2274,8 @@ export const useLayers = () => {
           },
           pos,
         };
+        // A draft that cannot be drawn is not saved; the committed layers still are.
+        if (refusesTurnedText(source)) return layers;
         const replaced = buildReplacementLayerSource(activeLayer.id, source);
         return replaced ? { ...layers, [activeLayer.id]: replaced } : null;
       }
@@ -2241,13 +2284,13 @@ export const useLayers = () => {
 
     const { editingLayerId, ...persistedArgs } = args;
     void editingLayerId;
-    const { newLayer } = buildLayerFromTool(
+    const built = buildLayerFromTool(
       {
         args: { ...persistedArgs, placeholderUntouched: false },
       },
       dpr
     );
-    return { ...layers, [newLayer.id]: newLayer };
+    return built ? { ...layers, [built.newLayer.id]: built.newLayer } : layers;
   };
 
   const activeTextEditArgs = () => {
@@ -3031,12 +3074,14 @@ export const useLayers = () => {
       const candidateRect = sortRect(repaintRect);
       const pinned = isTextOriginPinned(editingLayer);
       measuredRect = calculateNewRect({ ...args, rect: candidateRect }, canvasRef, totalSize, pinned) ?? candidateRect;
-      position = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
+      const keptOrigin = pinnedRasterOrigin(editingLayer, measuredRect);
+      const rasterBox = textRasterBox(measuredRect, args.angle ?? 0, keptOrigin);
+      position = canvasToDocumentPos(sortedRectToPos(rasterBox), documentFrame);
       localRect = sortRect(canvasRectToLocal(measuredRect, position, documentFrame));
 
       const width = Math.ceil(position.width);
       const height = Math.ceil(position.height);
-      if (width <= 0 || height <= 0) {
+      if (width <= 0 || height <= 0 || !textRasterFits(position, localRect, args.angle ?? 0, 1)) {
         return clearAndReportUnavailable();
       }
 

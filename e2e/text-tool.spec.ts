@@ -3227,6 +3227,89 @@ test.describe('Text tool', () => {
     await expect(layerRows).toHaveCount(initial + 1);
   });
 
+  test('a line committed turned a quarter keeps its whole length', async ({ page }, testInfo) => {
+    await setTextToolColor(page, TEXT_COLOR);
+    const box = await canvasBox(page);
+    await page.mouse.click(box.x + CLICK_POINT.x, box.y + CLICK_POINT.y);
+    await replaceDraftText(page, 'MMMMMMMMMM');
+    const overlay = await settledDraftOverlayBox(page);
+    await rotateDraftByNinetyDegrees(page, overlay);
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'Apply did not commit the turned line').toHaveCount(0);
+
+    const canvasImage = async (name: string) => {
+      const captureBox = await canvasBox(page);
+      const capture = await captureCanvasScreenshot(page, captureBox, testInfo, name);
+      return { captureBox, image: await loadImageData(capture) };
+    };
+    type Captured = Awaited<ReturnType<typeof canvasImage>>;
+    const ink = async ({ image }: Captured) => scanPixelsForBounds(image, isRedInk);
+    const samePixels = (a: Captured, b: Captured) => Buffer.from(a.image.data).equals(Buffer.from(b.image.data));
+
+    const committed = await canvasImage('turned-line');
+    const found = await ink(committed);
+    expect(found.found, 'no red pixels on the canvas').toBe(true);
+    const bounds = imageBoundsToCss(
+      { width: committed.image.width, height: committed.image.height },
+      committed.captureBox,
+      found
+    );
+    // Turned a quarter, the line is about as tall as it was wide.
+    expect(bounds.bottom - bounds.top, JSON.stringify(bounds)).toBeGreaterThan(overlay.width * 0.7);
+
+    // Reopening the layer and applying it unchanged changes no pixel and adds no layer.
+    const layerRows = page.getByTitle('Drag to reorder');
+    const layerCount = await layerRows.count();
+    await page.mouse.click(overlay.x + overlay.width / 2, overlay.y + overlay.height / 2);
+    await expect(draftOverlay(page), 'clicking the turned line did not reopen it').toHaveText('MMMMMMMMMM');
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'Apply did not close the reopened line').toHaveCount(0);
+    expect(samePixels(await canvasImage('turned-line-again'), committed)).toBe(true);
+    await expect(layerRows).toHaveCount(layerCount);
+
+    // Nor did it add a history step: one undo takes the whole line away, and redo brings the same pixels back.
+    await getUndoButton(page).click();
+    await expect.poll(async () => (await ink(await canvasImage('turned-line-undone'))).found).toBe(false);
+    await getRedoButton(page).click();
+    await expect.poll(async () => samePixels(await canvasImage('turned-line-redone'), committed)).toBe(true);
+  });
+
+  test('a turned line too large to draw is refused, and the draft survives to be shortened', async ({ page }) => {
+    const layerRows = page.getByTitle('Drag to reorder');
+    const layerCount = await layerRows.count();
+    const box = await canvasBox(page);
+    await page.mouse.click(box.x + CLICK_POINT.x, box.y + CLICK_POINT.y);
+    await replaceDraftText(page, 'MMMMMMMMMMMMMMMMMMMM');
+    const overlay = await settledDraftOverlayBox(page);
+
+    // Between the quarters, by dragging the grip part of the way along its circle.
+    const centerX = overlay.x + overlay.width / 2;
+    const centerY = overlay.y + overlay.height / 2;
+    const radius = centerY - (overlay.y - 36);
+    await page.mouse.move(centerX, centerY - radius);
+    await page.mouse.down();
+    await page.mouse.move(centerX + radius * Math.SQRT1_2, centerY - radius * Math.SQRT1_2, { steps: 12 });
+    await page.mouse.up();
+    const rotation = async () => Number(await page.locator('.cursor-text').getAttribute('data-rotation'));
+    await expect.poll(rotation, { message: 'the draft was not turned' }).toBeGreaterThan(5);
+    expect(await rotation()).toBeLessThan(85);
+
+    const size = page.locator('#font-size-input');
+    await size.fill('1296');
+    await size.press('Enter');
+    await commitDraft(page);
+
+    await expect(page.getByTestId('footer-command-status')).toContainText('too large to draw');
+    await expect(draftOverlay(page), 'the refused draft was lost').toHaveText('MMMMMMMMMMMMMMMMMMMM');
+    await expect(layerRows).toHaveCount(layerCount);
+
+    await size.fill('24');
+    await size.press('Enter');
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'a line that fits was not committed').toHaveCount(0);
+    await expect(layerRows).toHaveCount(layerCount + 1);
+  });
+
   test('Apply preserves the committed text angle and resets the next placement to zero degrees', async ({ page }) => {
     const box = await canvasBox(page);
     const layerRows = page.getByTitle('Drag to reorder');

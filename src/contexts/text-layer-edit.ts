@@ -7,8 +7,9 @@ import {
 } from './affine-transform.ts';
 import { getSortedLayersArray } from './layer-utils.ts';
 import type { Layer, LayerId, LayerOperation, LayersRecord, ToolLayerSource } from './layer-types.ts';
-import type { Point, Pos } from './general-types.ts';
-import type { TextToolArgs } from '../tools/text.ts';
+import type { Point, Pos, RectXY } from './general-types.ts';
+import { rectCenter, sortRect } from '../util/rect.ts';
+import { resolveTextKind, type TextToolArgs } from '../tools/text.ts';
 import type { RasterCommandRefusal } from '../hooks/raster-command-refusal.ts';
 
 export type TextLayerEditTarget = {
@@ -51,6 +52,38 @@ export function isValidTextLayerGeometry(
   pos: Pos
 ): rect is NonNullable<TextToolArgs['rect']> {
   return isValidTextRect(rect) && isValidTextPosition(pos);
+}
+
+/**
+ * Where a layer with a linear transform keeps its raster's corner, in canvas space; null when it may go wherever the text
+ * needs it. The corner stays as far as it is now from what typing leaves in place, the centre of a point box and the
+ * corner of a paragraph box: so typing leaves the origin the transform is measured from, and moving the box moves both.
+ */
+export function pinnedRasterOrigin(layer: Layer | undefined, box: RectXY): Point | null {
+  const source = layer?.source;
+  if (!isTextOriginPinned(layer) || source?.kind !== 'tool' || source.args.toolName !== 'text') return null;
+  const local = (source.args as TextToolArgs).rect;
+  if (!local) return null;
+  const paragraph = resolveTextKind(source.args as TextToolArgs) === 'paragraph';
+  const anchor = (rect: RectXY) => (paragraph ? { x: rect.x1, y: rect.y1 } : rectCenter(rect));
+  const held = anchor(sortRect(local));
+  const drafted = anchor(sortRect(box));
+  return { x: drafted.x - held.x, y: drafted.y - held.y };
+}
+
+/**
+ * Whether a draft's box starts where the layer's text box does. The raster's own corner does not say: turning the text
+ * moves it.
+ */
+export function startsAtTextOrigin(layer: Layer, box: RectXY, frame: DocumentFrame): boolean {
+  const source = layer.source;
+  if (source?.kind !== 'tool' || source.args.toolName !== 'text') return false;
+  const local = (source.args as TextToolArgs).rect;
+  if (!local) return false;
+  const at = documentToCanvasPos(layer.pos, frame);
+  const held = sortRect(local);
+  const drafted = sortRect(box);
+  return Math.abs(at.x + held.x1 - drafted.x1) < 1e-6 && Math.abs(at.y + held.y1 - drafted.y1) < 1e-6;
 }
 
 /**

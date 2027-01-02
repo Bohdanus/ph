@@ -1,6 +1,12 @@
 import React, { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react';
 import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
-import { calculateNewRect, canvasRectToLocal as toLocal, sortRect, sortedRectToPos } from '../../../util/rect.ts';
+import {
+  calculateNewRect,
+  canvasRectToLocal as toLocal,
+  sortedRectToPos,
+  textRasterBox,
+  textRasterFits,
+} from '../../../util/rect.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
@@ -10,13 +16,16 @@ import { canvasToDocumentPos, documentFrameFromSize } from '../../../contexts/do
 import {
   isTextLayerSource,
   isTextOriginPinned,
+  pinnedRasterOrigin,
+  startsAtTextOrigin,
   isValidTextLayerGeometry,
   isValidTextRect,
   textLayerEditRefusal,
   textLayerEditTarget,
 } from '../../../contexts/text-layer-edit.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../../hooks/command-status-store.ts';
-import type { RasterCommandRefusal } from '../../../hooks/raster-command-refusal.ts';
+import { TURNED_TEXT_TOO_LARGE, type RasterCommandRefusal } from '../../../hooks/raster-command-refusal.ts';
+import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
 import { convertTextKind } from '../../../tools/textConvert.ts';
 import { isDocumentGestureOpen } from '../../../hooks/document-gesture.ts';
 import { isTextToolArgs } from '../../../util/typeGuards.ts';
@@ -61,6 +70,7 @@ const Text: React.FC<{}> = () => {
     },
   ] = useStore();
   const { createLayerFromTool, replaceLayerSource, cancelLayerPreview } = useLayers();
+  const dpr = useDevicePixelRatio();
   const { toolArgs, setToolArgs: onChange, toolArgsSourceRevision, getToolArgsForCommit } = useCurrentTool();
   const appliedArgsRef = useRef<typeof toolArgs | null>(null);
   /**
@@ -360,16 +370,15 @@ const Text: React.FC<{}> = () => {
       return;
     }
 
+    const pinned = isTextOriginPinned(activeTextLayer ?? undefined);
     const measuredRect = canCommitEmptyEdit
       ? originalRect
-      : (calculateNewRect(commitArgs, canvasRef, totalSize, isTextOriginPinned(activeTextLayer ?? undefined)) ??
-        commitArgs.rect);
+      : (calculateNewRect(commitArgs, canvasRef, totalSize, pinned) ?? commitArgs.rect);
     if (!isValidTextRect(measuredRect)) return;
-    const localPos = sortedRectToPos(sortRect(measuredRect));
-    const pos =
-      canCommitEmptyEdit && activeTextLayer
-        ? activeTextLayer.pos
-        : canvasToDocumentPos(localPos, currentDocumentFrame ?? documentFrameFromSize(totalSize));
+    const frame = currentDocumentFrame ?? documentFrameFromSize(totalSize);
+    const keptOrigin = pinnedRasterOrigin(activeTextLayer ?? undefined, measuredRect);
+    const localPos = sortedRectToPos(textRasterBox(measuredRect, commitArgs.angle ?? 0, keptOrigin));
+    const pos = canCommitEmptyEdit && activeTextLayer ? activeTextLayer.pos : canvasToDocumentPos(localPos, frame);
     const { editingLayerId: _editingLayerId, ...persistedArgs } = commitArgs;
     void _editingLayerId;
     const committedArgs = { ...persistedArgs, placeholderUntouched: false, rect: measuredRect };
@@ -379,8 +388,11 @@ const Text: React.FC<{}> = () => {
       onChange(clearTextDraftArgs(persistedArgs));
     };
     const editsActiveLayer =
-      activeTextLayer !== null &&
-      (Boolean(editingLayerId) || (pos.x === activeTextLayer.pos.x && pos.y === activeTextLayer.pos.y));
+      activeTextLayer !== null && (Boolean(editingLayerId) || startsAtTextOrigin(activeTextLayer, measuredRect, frame));
+    // Asked here too, so Apply names the reason; History redraws the layer at the screen's scale.
+    if (!canCommitEmptyEdit && !textRasterFits(pos, measuredRect, commitArgs.angle ?? 0, dpr)) {
+      return reportCommandRefusal(TURNED_TEXT_TOO_LARGE, scope);
+    }
     if (editsActiveLayer && activeLayer && activeTextLayer) {
       // Layer-LOCAL rect, as the create arm stores it and as the creator renders it: the raster is
       // built at `pos` size and the type is drawn at the rect's own coordinates. An unreduced

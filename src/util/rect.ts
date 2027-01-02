@@ -9,6 +9,7 @@ import {
   type TextToolArgs,
 } from '../tools/text.ts';
 import { normalizeHex } from './color.ts';
+import { MAX_AFFINE_PIXELS } from './raster-limits.ts';
 import { TEXT_PADDING } from './constants.ts';
 import { documentToCanvasPos, type DocumentFrame } from '../contexts/document-frame.ts';
 import type { Ctx2D, Point, Pos, RectXY, Size, RectXYSorted } from '../contexts/general-types.ts';
@@ -164,6 +165,46 @@ export function keepTurnedBoxStill(before: RectXY, after: RectXY, angle: number)
   const dx = center.x - turned.x;
   const dy = center.y - turned.y;
   return { x1: after.x1 + dx, y1: after.y1 + dy, x2: after.x2 + dx, y2: after.y2 + dy };
+}
+
+/**
+ * Whether a text raster may be allocated. Upright text is the box it is laid out in, and is not held here. A turned
+ * raster covering more than its box is: a long line between the quarters, or one whose kept corner stretches it, asks for
+ * far more pixels than it paints, so it is held to what one materialization may ask for.
+ */
+export function textRasterFits(raster: Size, box: RectXY, angle: number, backingScale: number): boolean {
+  if (angle % 360 === 0) return true;
+  const ownPixels = (Math.abs(box.x2 - box.x1) + 2) * (Math.abs(box.y2 - box.y1) + 2);
+  return (
+    raster.width * raster.height <= ownPixels ||
+    Math.ceil(raster.width * backingScale) * Math.ceil(raster.height * backingScale) <= MAX_AFFINE_PIXELS
+  );
+}
+
+/**
+ * The canvas-space box a text layer's raster has to cover: the box the text is laid out in, or, turned about its centre,
+ * the whole pixels around it as it is drawn. A linear transform is measured from the layer's origin, so `origin` keeps
+ * that corner and only the far edges move.
+ */
+export function textRasterBox(box: RectXY, angle: number, origin: Point | null = null): RectXY {
+  const sorted = sortRect(box);
+  if (angle % 360 === 0) return sorted;
+  const center = rectCenter(sorted);
+  const corners = [
+    { x: sorted.x1, y: sorted.y1 },
+    { x: sorted.x2, y: sorted.y1 },
+    { x: sorted.x2, y: sorted.y2 },
+    { x: sorted.x1, y: sorted.y2 },
+  ].map((corner) => rotatePointAround(corner, center, angle));
+  const xs = corners.map((corner) => corner.x);
+  const ys = corners.map((corner) => corner.y);
+  // Float error must not add a pixel to a quarter turn.
+  const slack = 1e-6;
+  const x1 = origin ? origin.x : Math.floor(Math.min(...xs) + slack);
+  const y1 = origin ? origin.y : Math.floor(Math.min(...ys) + slack);
+  const x2 = Math.max(Math.ceil(Math.max(...xs) - slack), x1 + 1);
+  const y2 = Math.max(Math.ceil(Math.max(...ys) - slack), y1 + 1);
+  return { x1, y1, x2, y2 };
 }
 
 export function angleFromCenter(center: Point, point: Point): number {

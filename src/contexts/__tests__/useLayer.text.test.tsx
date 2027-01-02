@@ -1,4 +1,7 @@
 import { act, renderHook } from '@testing-library/react';
+import * as commandStatus from '../../hooks/command-status-store.ts';
+import { TURNED_TEXT_TOO_LARGE } from '../../hooks/raster-command-refusal.ts';
+import { textRasterBox } from '../../util/rect.ts';
 import type { ReactNode } from 'react';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolArgs } from '../tool-types.ts';
@@ -1148,9 +1151,15 @@ describe('useLayers text commit idempotency boundary', () => {
     expect(vi.mocked(createLayerSource)).toHaveBeenCalledTimes(2);
     expect(Object.keys(result.current.store.layers)).toHaveLength(1);
     expect(Object.values(result.current.store.layers).map((layer) => layer.id)).toEqual(['mock-layer-1']);
+    // Turned, the layer holds the box as it is drawn, and the source keeps it unturned inside.
+    const box = { ...(argsB as TextToolArgs).rect!, y2: 80.4 };
+    const raster = textRasterBox(box, 29);
     expect(Object.values(result.current.store.layers)[0]?.source).toMatchObject({
       kind: 'tool',
-      args: { ...argsB, rect: { ...(argsB as TextToolArgs).rect, y2: 80.4 } },
+      args: {
+        ...argsB,
+        rect: { x1: box.x1 - raster.x1, y1: box.y1 - raster.y1, x2: box.x2 - raster.x1, y2: box.y2 - raster.y1 },
+      },
     });
     expect(result.current.store.currentArgs.current).toMatchObject({
       angle: 0,
@@ -1158,6 +1167,115 @@ describe('useLayers text commit idempotency boundary', () => {
     });
     expect(result.current.store.history.filter((h) => h.actionName === NEW_LAYER_ACTION)).toHaveLength(1);
     expect(result.current.store.history.filter((h) => h.actionName === REPLACE_LAYER_SOURCE_ACTION)).toHaveLength(1);
+  });
+
+  it('refuses a turned line too long to allocate, creating and replacing, and keeps the draft', () => {
+    const result = setupTextTool();
+    const report = vi.spyOn(commandStatus, 'reportCommandRefusal');
+    // 14000 by 80 turned half a right angle covers some 9950 square: more than one materialization may ask for.
+    const long = makeTextArgs({ angle: 45, rect: { x1: 0, y1: 0, x2: 14_000, y2: 80 } });
+    const commit = (args: typeof long) => {
+      let committed: unknown;
+      act(() => {
+        result.current.store.currentArgs.current = args;
+      });
+      act(() => {
+        committed = result.current.layers.commitDirtyTool();
+      });
+      return committed;
+    };
+
+    expect(commit(long)).toBeNull();
+    expect(createLayerSource).not.toHaveBeenCalled();
+    expect(result.current.store.history).toHaveLength(0);
+    expect(result.current.store.currentArgs.current).toBe(long);
+    expect(report).toHaveBeenLastCalledWith(TURNED_TEXT_TOO_LARGE, expect.any(String));
+
+    // The same line upright asks for its own box only.
+    expect(commit(makeTextArgs({ rect: { x1: 0, y1: 0, x2: 14_000, y2: 80 } }))).not.toBeNull();
+    const accepted = result.current.store.history.length;
+
+    const turnedInPlace = { ...long, editingLayerId: 'mock-layer-1' };
+    expect(commit(turnedInPlace)).toBeNull();
+    expect(createLayerSource).toHaveBeenCalledTimes(1);
+    expect(result.current.store.history).toHaveLength(accepted);
+    expect(result.current.store.currentArgs.current).toBe(turnedInPlace);
+
+    // Autosave keeps saving what is committed, without the draft and without a word about it.
+    report.mockClear();
+    for (const draft of [long, turnedInPlace]) {
+      act(() => {
+        result.current.store.currentArgs.current = draft;
+      });
+      expect(Object.keys(result.current.layers.getLayersForAutosave() ?? {})).toEqual(['mock-layer-1']);
+    }
+    expect(createLayerSource).toHaveBeenCalledTimes(1);
+    expect(report).not.toHaveBeenCalled();
+    report.mockRestore();
+  });
+
+  it('holds a replacement to the scale History redraws it at', () => {
+    vi.stubGlobal('devicePixelRatio', 2);
+    const result = setupTextTool();
+    const commit = (args: ReturnType<typeof makeTextArgs>) => {
+      let committed: unknown;
+      act(() => {
+        result.current.store.currentArgs.current = args;
+      });
+      act(() => {
+        committed = result.current.layers.commitDirtyTool();
+      });
+      return committed;
+    };
+    const line = { x1: 0, y1: 0, x2: 7000, y2: 80 };
+
+    expect(commit(makeTextArgs({ rect: line }))).not.toBeNull();
+    // Turned between the quarters it covers 25M pixels, 100M at the screen's scale.
+    expect(commit(makeTextArgs({ rect: line, angle: 45, editingLayerId: 'mock-layer-1' }))).toBeNull();
+    expect(createLayerSource).toHaveBeenCalledTimes(1);
+
+    // A conversion keeps a large raster and shrinks the box in it. 80M pixels at the screen's scale: upright, it is not
+    // held; turned, it is drawn afresh and refused, however large the layer it replaces.
+    const replace = (angle: number) => {
+      let replaced: unknown;
+      act(() => {
+        replaced = result.current.layers.replaceLayerSource('mock-layer-1', {
+          kind: 'tool',
+          args: { ...(makeTextArgs({ angle }) as TextToolArgs), rect: { x1: 0, y1: 0, x2: 100, y2: 50 } },
+          pos: { x: 0, y: 0, width: 5000, height: 4000 },
+        });
+      });
+      return replaced;
+    };
+    expect(replace(0)).not.toBeNull();
+    expect(result.current.store.layers['mock-layer-1']?.pos).toMatchObject({ width: 5000, height: 4000 });
+    const drawn = vi.mocked(createLayerSource).mock.calls.length;
+    expect(replace(45)).toBeNull();
+    expect(createLayerSource).toHaveBeenCalledTimes(drawn);
+    vi.unstubAllGlobals();
+  });
+
+  it('keeps saving the committed layers while an emptied turned draft is too large to redraw', () => {
+    vi.stubGlobal('devicePixelRatio', 1);
+    const result = setupTextTool();
+    act(() => {
+      result.current.store.currentArgs.current = makeTextArgs({ angle: 45, rect: { x1: 0, y1: 0, x2: 7000, y2: 80 } });
+    });
+    act(() => {
+      result.current.layers.commitDirtyTool();
+    });
+    const layer = result.current.store.layers['mock-layer-1']!;
+    // 25M pixels were admitted at scale 1; zoomed to 200% the same raster would take 100M.
+    vi.stubGlobal('devicePixelRatio', 2);
+    act(() => result.current.dispatch({ type: 'BATCH_UPDATES', payload: { activeLayerId: null } }));
+    act(() => result.current.dispatch({ type: 'BATCH_UPDATES', payload: { activeLayerId: layer.id } }));
+    act(() => {
+      result.current.store.currentArgs.current = { ...editArgsForExistingLayer(layer), text: '' };
+    });
+
+    expect(Object.keys(result.current.layers.getLayersForAutosave() ?? {})).toEqual([layer.id]);
+    expect(createLayerSource).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
   });
 
   it('replaces the selected text layer when the same text is applied again', () => {

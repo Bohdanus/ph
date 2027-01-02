@@ -8,6 +8,7 @@ import type { RectXY } from '../general-types.ts';
 import {
   getTextLayerByPoint,
   isTextOriginPinned,
+  pinnedRasterOrigin,
   textLayerEditRefusal,
   textLayerEditTarget,
 } from '../text-layer-edit.ts';
@@ -341,5 +342,53 @@ describe('isTextOriginPinned (PEWORK-2212)', () => {
     expect(isTextOriginPinned(makeAffineLayer('scaled', { ...IDENTITY_AFFINE_TRANSFORM, a: 2, d: 2 }))).toBe(true);
     expect(isTextOriginPinned(makeAffineLayer('flipped', { ...IDENTITY_AFFINE_TRANSFORM, a: -1 }))).toBe(true);
     expect(isTextOriginPinned(makeAffineLayer('skewed', { ...IDENTITY_AFFINE_TRANSFORM, c: 0.5 }))).toBe(true);
+  });
+});
+
+describe('pinnedRasterOrigin (PEWORK-2378)', () => {
+  // A turned line: the box sits well inside the raster's own corner.
+  const local = { x1: -130, y1: 130, x2: 170, y2: 170 };
+  const box = { x1: -30, y1: 230, x2: 270, y2: 270 };
+  const scaled = makeAffineLayer('scaled', { ...IDENTITY_AFFINE_TRANSFORM, a: 2, d: 2 }, local);
+
+  it('leaves the corner where it is for the box the layer holds', () => {
+    expect(pinnedRasterOrigin(scaled, box)).toEqual({ x: 100, y: 100 });
+  });
+
+  it('carries the corner along with a box that is moved', () => {
+    expect(pinnedRasterOrigin(scaled, { x1: 0, y1: 225, x2: 300, y2: 265 })).toEqual({ x: 130, y: 95 });
+  });
+
+  it('stays put while point text shrinks or grows about its centre', () => {
+    // The box narrows to a third and then widens past where it was, on the same centre.
+    for (const typed of [
+      { x1: 70, y1: 230, x2: 170, y2: 270 },
+      { x1: -130, y1: 230, x2: 370, y2: 270 },
+    ]) {
+      expect(pinnedRasterOrigin(scaled, typed)).toEqual({ x: 100, y: 100 });
+    }
+  });
+
+  it('stays put while paragraph text grows down from its corner', () => {
+    const paragraph = makeAffineLayer('paragraph', { ...IDENTITY_AFFINE_TRANSFORM, a: 2, d: 2 }, local);
+    const source = paragraph.source as { args: TextToolArgs };
+    source.args = { ...source.args, kind: 'paragraph' };
+
+    expect(pinnedRasterOrigin(paragraph, { ...box, y2: 400 })).toEqual({ x: 100, y: 100 });
+  });
+
+  it('is the box corner itself for an upright layer', () => {
+    const upright = makeAffineLayer(
+      'upright',
+      { ...IDENTITY_AFFINE_TRANSFORM, a: 2, d: 2 },
+      { x1: 0, y1: 0, x2: 300, y2: 40 }
+    );
+
+    expect(pinnedRasterOrigin(upright, box)).toEqual({ x: -30, y: 230 });
+  });
+
+  it('is nothing for a layer no transform pins', () => {
+    expect(pinnedRasterOrigin(makeTextLayer('plain'), box)).toBeNull();
+    expect(pinnedRasterOrigin(undefined, box)).toBeNull();
   });
 });

@@ -12,6 +12,8 @@ import {
   calculateNewRect,
   angleFromCenter,
   rectCenter,
+  textRasterBox,
+  textRasterFits,
   rotatePointAround,
 } from '../rect.ts';
 import type { RectXY, RectXYSorted, Pos, Size } from '../../contexts/general-types.ts';
@@ -1182,6 +1184,69 @@ describe('calculateNewRect', () => {
     // `resolveTextKind` default of 'paragraph' would have left both edges at 100 and 200.
     expect(result.x1).toBe(0);
     expect(result.x2).toBe(300 + 2 * TEXT_PADDING);
+  });
+
+  describe('textRasterFits', () => {
+    const box = (width: number, height: number) => ({ x1: 0, y1: 0, x2: width, y2: height });
+
+    it('holds a turned raster larger than its box to one materialization, counting the backing scale', () => {
+      // 8192 square is exactly what one materialization may ask for.
+      const long = box(11_000, 80);
+      expect(textRasterFits({ width: 8192, height: 8192 }, long, 45, 1)).toBe(true);
+      expect(textRasterFits({ width: 8192.5, height: 8192 }, long, 45, 1)).toBe(false);
+      expect(textRasterFits({ width: 5040, height: 5040 }, long, -30, 2)).toBe(false);
+      // A kept corner can stretch a quarter turn far past its box.
+      expect(textRasterFits({ width: 10_040, height: 10_040 }, box(20_000, 80), 90, 1)).toBe(false);
+      expect(textRasterFits({ width: Number.NaN, height: 80 }, long, 45, 1)).toBe(false);
+    });
+
+    it('leaves upright text, and a turn that covers its box only, to the limits the box has', () => {
+      expect(textRasterFits({ width: 20_000, height: 1600 }, box(100, 50), 360, 2)).toBe(true);
+      // Turned a quarter, with the pixel that whole-pixel rounding adds to each side.
+      expect(textRasterFits({ width: 1602, height: 20_001 }, box(19_999.6, 1600), 90, 2)).toBe(true);
+    });
+  });
+
+  describe('the raster box of a text layer', () => {
+    const line = { x1: 100, y1: 200, x2: 400, y2: 240 };
+
+    it('is the box itself while it is upright', () => {
+      for (const angle of [0, 360, -360]) {
+        expect(textRasterBox({ x1: 400.5, y1: 240, x2: 100.25, y2: 200 }, angle)).toEqual({
+          x1: 100.25,
+          y1: 200,
+          x2: 400.5,
+          y2: 240,
+        });
+      }
+    });
+
+    it('stands up with a quarter turn, on the same centre and in whole pixels', () => {
+      for (const angle of [90, -90, 270]) {
+        expect(textRasterBox(line, angle)).toEqual({ x1: 230, y1: 70, x2: 270, y2: 370 });
+      }
+    });
+
+    it('holds every corner of a box turned between the quarters', () => {
+      const box = textRasterBox(line, 30);
+
+      for (const corner of [
+        { x: 100, y: 200 },
+        { x: 400, y: 200 },
+        { x: 400, y: 240 },
+        { x: 100, y: 240 },
+      ]) {
+        const turned = rotatePointAround(corner, rectCenter(line), 30);
+        expect(turned.x).toBeGreaterThanOrEqual(box.x1);
+        expect(turned.x).toBeLessThanOrEqual(box.x2);
+        expect(turned.y).toBeGreaterThanOrEqual(box.y1);
+        expect(turned.y).toBeLessThanOrEqual(box.y2);
+      }
+    });
+
+    it('keeps the corner a transform is measured from', () => {
+      expect(textRasterBox(line, 90, { x: 100, y: 200 })).toEqual({ x1: 100, y1: 200, x2: 270, y2: 370 });
+    });
   });
 
   describe('a turned point box (PEWORK-2212)', () => {
