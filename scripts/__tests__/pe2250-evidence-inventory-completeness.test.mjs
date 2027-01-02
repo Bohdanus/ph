@@ -34,6 +34,21 @@ const snapshot = (overrides = {}) => ({
   ...overrides,
 });
 
+const readRangeFor = (pr, overrides = {}) => ({
+  repository: 'Bohdanus/ph',
+  number: pr.number,
+  headSha: pr.headRefOid,
+  baseSha: pr.baseRefOid,
+  complete: true,
+  ...overrides,
+});
+
+const receiptFor = (pr, overrides = {}) => ({
+  id: 'king-evidence-read:' + pr.number,
+  readRange: readRangeFor(pr),
+  ...overrides,
+});
+
 const coverageFor = (pr, overrides = {}) => ({
   repository: 'Bohdanus/ph',
   number: pr.number,
@@ -41,7 +56,7 @@ const coverageFor = (pr, overrides = {}) => ({
   baseSha: pr.baseRefOid,
   acquiredAt: ACQUIRED_AT,
   outcome: 'complete',
-  receipt: 'king-evidence-read:' + pr.number,
+  receipt: receiptFor(pr),
   ...overrides,
 });
 
@@ -99,14 +114,23 @@ describe('PEWORK-2250 evidence inventory completeness', () => {
     ['PR number', { number: 43 }],
     ['head', { headSha: OTHER_HEAD }],
     ['base', { baseSha: 'd'.repeat(40) }],
-    ['receipt', { receipt: '' }],
+    ['stale acquisition', { acquiredAt: '2027-01-02T11:00:00Z' }],
+    ['empty receipt ID', (pr) => ({ receipt: receiptFor(pr, { id: '' }) })],
+    [
+      'wrong receipt range',
+      (pr) => ({ receipt: receiptFor(pr, { readRange: readRangeFor(pr, { headSha: OTHER_HEAD }) }) }),
+    ],
+    [
+      'incomplete receipt range',
+      (pr) => ({ receipt: receiptFor(pr, { readRange: readRangeFor(pr, { complete: false }) }) }),
+    ],
     ['outcome', { outcome: 'incomplete' }],
-  ])('does not accept an evidence read pinned to the wrong or incomplete %s', (_label, mismatch) => {
+  ])('does not accept an evidence read pinned to the wrong or incomplete %s', (_label, mismatchFor) => {
     const pr = pull();
     const report = projectReviewQueue(
       snapshot({
         evidenceInventoryComplete: true,
-        evidence: [evidenceFor(pr, {}, coverageFor(pr, { outcome: 'no-handoff', ...mismatch }))],
+        evidence: [evidenceFor(pr, {}, coverageFor(pr, { outcome: 'no-handoff', ...mismatchFor(pr) }))],
       }),
       { now: NOW }
     );
