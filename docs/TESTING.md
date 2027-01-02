@@ -1,10 +1,11 @@
 # Testing, gates, and CI
 
-**Start here.** Read the row that matches what you are doing, not the whole file.
+**Start here.** To run or change any check, e2e included, read [Where Checks Run](#where-checks-run). Then read the
+row that matches what you are doing, not the whole file.
 
 | You are                                       | Read                                                                                                |
 | --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| Running a focused test                        | [Where Checks Run](#where-checks-run), [Running commands](#running-commands)                        |
+| Running a focused test                        | [Running commands](#running-commands)                                                               |
 | Writing a unit test                           | [Test traps](#test-traps)                                                                           |
 | Running or writing an e2e spec                | [Never open a browser window](#never-open-a-browser-window), then [e2e/README.md](../e2e/README.md) |
 | Reviewing                                     | only the gate or trap in question: [Gates](#gates), [Test traps](#test-traps)                       |
@@ -17,7 +18,7 @@ CI and main publication gates remain unchanged.
 Everything about running this repository's checks: the commands, the local and CI
 gates, the traps, and the browser-window ban. `AGENTS.md` carries the rules that
 apply to every task and a one-line pointer here; when you run or change a
-check, read the sections the table above names for it.
+check, read the sections named above for it.
 
 ## Where Checks Run
 

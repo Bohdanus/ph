@@ -1,6 +1,8 @@
 # Publication guard (PEWORK-268/410, PEDEC-23/30/43)
 
-**Start here.** Read the row that matches what you are doing, not the whole file.
+**Start here.** Every row also needs the paragraphs between this table and [Outcomes](#outcomes): who may publish, and the
+exact pinned workflow that lets a push skip the hosted-CI wait. Then read the row that matches what you are doing, not the
+whole file.
 
 | You are                                        | Read                                                                                                                     |
 | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
