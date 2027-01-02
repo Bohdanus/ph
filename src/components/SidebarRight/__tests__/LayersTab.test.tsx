@@ -2119,6 +2119,79 @@ describe('LayersTab drag and drop guards', () => {
     expect(getListItemFor('Top Layer')).not.toHaveClass('animate-height-increase');
   });
 
+  function dropTopOnBackground() {
+    const dataTransfer = createDataTransfer();
+    act(() => {
+      fireEvent.dragStart(getLayerDivs()[0], { dataTransfer });
+    });
+    act(() => {
+      fireEvent.dragOver(getLayerDivs()[2], { dataTransfer });
+    });
+    act(() => {
+      fireEvent.drop(getLayerDivs()[2], { dataTransfer });
+    });
+  }
+
+  it.each<[string, (layers: LayersRecord) => LayersRecord]>([
+    ['the dragged layer is replaced', (layers) => ({ ...layers, 'layer-3': { ...layers['layer-3'] } })],
+    ['the target layer is replaced', (layers) => ({ ...layers, 'layer-1': { ...layers['layer-1'] } })],
+    [
+      'the target layer is removed',
+      (layers) => ({ 'layer-2': layers['layer-2'], 'layer-3': layers['layer-3'] }) as LayersRecord,
+    ],
+    [
+      'a layer is added above',
+      (layers) => ({ ...layers, 'layer-4': createMockLayer({ id: 'layer-4', name: 'Pasted', order: 3 }) }),
+    ],
+  ])('moves nothing when %s before the move lands', (_, change) => {
+    render(<LayersTab />);
+    dropTopOnBackground();
+
+    act(() => {
+      updateStore((prev) => ({ ...prev, layers: change(prev.layers) }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+
+    expect(layerMocks.moveLayerAfter).not.toHaveBeenCalled();
+    expect(getListItemFor('Top Layer')).toHaveClass('h-10', 'opacity-100');
+  });
+
+  it('control: still moves when a layer the drop did not name changes meanwhile', () => {
+    render(<LayersTab />);
+    dropTopOnBackground();
+
+    act(() => {
+      updateStore((prev) => ({
+        ...prev,
+        layers: { ...prev.layers, 'layer-2': { ...prev.layers['layer-2'], visible: false } },
+      }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    expect(layerMocks.moveLayerAfter).toHaveBeenCalledWith('layer-3', 'layer-1');
+  });
+
+  it('makes only the first of two drops aimed at the same order, then takes the next', () => {
+    const { container } = render(<LayersTab />);
+    dropTopOnBackground();
+    dropTopOnBackground();
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(layerMocks.moveLayerAfter).toHaveBeenCalledTimes(1);
+
+    dropTopOnBackground();
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+    expect(layerMocks.moveLayerAfter).toHaveBeenCalledTimes(2);
+    expect(getRenderedNames(container)).toEqual(['Top Layer', 'Layer 2', 'Background']);
+  });
+
   it('clears the grabbing cursor when the panel unmounts mid-drag', () => {
     const { unmount } = render(<LayersTab />);
     act(() => {
