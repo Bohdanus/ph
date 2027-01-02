@@ -61,13 +61,13 @@ import type { StudioFilterSpec } from './studio-bands.ts';
  * (`rasterMask`, PEWORK-2114). `selection-mask.ts` keeps those bytes cached, so they are held for the whole call.
  * Building that mask happens after the canvas and ImageData exist and before any run, and is its own candidate peak.
  * A request says no more of the outline than that, so the worst phase any selection can reach is planned (PEWORK-1527):
- * a feathered one holds its rasterized coverage N and two Float32 distance planes 8N (PEWORK-2111 fills them straight
- * from the coverage), and the plan adds a result N. `createSelectionAlphaMask` writes that result into the coverage
- * (PEWORK-2093), so the plan stands N above what is held. Rasterizing a polygon (canvas 4N, its ImageData 4N, coverage
- * N) holds no more than those 9N; the browser staging of that `getImageData` falls in the processor's staging term,
- * which is idle then. The regional mask (PEWORK-2070) allocates the same over its rectangle, at most N pixels.
+ * a polygon is rasterized first (canvas 4N, its ImageData 4N, coverage N), and a feathered mask then holds that coverage
+ * N, its result N and one Float32 distance plane 4N (PEWORK-2249). The first is the larger, so 9N are planned; a packed
+ * raster mask, which fills no canvas, stays under it. The browser staging of that `getImageData` falls in the processor's
+ * staging term, which is idle then. The regional mask (PEWORK-2070) allocates the same over its rectangle, at most N
+ * pixels.
  * NOT counted: where the engine has no `Uint8Array.fromBase64`, the decode's `atob` string, as long as the decoded mask.
- * It is gone before the coverage and the planes exist, so it passes the plan only when the decoded mask (at most
+ * It is gone before the coverage and the distance plane exist, so it passes the plan only when the decoded mask (at most
  * `MAX_RASTER_SELECTION_PIXELS` / 8 = 2 MiB) is over ten bytes a layer pixel, a run of a few MiB.
  * The staging term follows ADR 0005 "Peak memory" (analytic ~275 MiB = 12N at 24 MP for "canvas,
  * ImageData and its staging"; +183 MiB measured in the renderer): the readback and the write-back each
@@ -444,7 +444,7 @@ function selectionMaskItems(n: number): Item[] {
     basis: 'analytic',
     scope: 'mask',
   });
-  return [item('selection rasterized coverage', n), item('selection feather distance planes', checkedMul(n, 8))];
+  return [item('selection rasterized coverage', n), item('selection mask construction', checkedMul(n, 8))];
 }
 
 function studioItems(type: RegisteredFilterType, params: FilterParams, n: number): Item[] {

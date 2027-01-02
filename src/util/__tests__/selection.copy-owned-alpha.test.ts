@@ -126,7 +126,7 @@ const CASES: Case[] = [
 ];
 
 describe.each(CASES)('PEWORK-2128 copying %s', (_name, make) => {
-  it.each([true, false])('writes the selection region alpha over the source, one byte plane (aa %s)', (antiAlias) => {
+  it.each([true, false])('writes the selection region alpha over the source (aa %s)', (antiAlias) => {
     const chosen = make(antiAlias);
     const written = stubCanvas();
     let area = -1;
@@ -189,7 +189,8 @@ describe.each(CASES)('PEWORK-2128 copying %s', (_name, make) => {
     expect(differing.slice(0, 3)).toEqual([]);
     expect(selected).toBeGreaterThan(40);
     if (chosen.metadata!.featherRadius! > 0) expect(soft).toBeGreaterThan(0);
-    expect(planes).toBe(1);
+    // The coverage, and for a feather the result beside it (PEWORK-2249).
+    expect(planes).toBe(chosen.metadata!.featherRadius! > 0 ? 2 : 1);
   });
 });
 

@@ -337,7 +337,7 @@ describe('a rectangle that carries a packed mask', () => {
   // is feathered: it never decodes the mask, so the figure is a rectangle's, not a mask's.
   it.each([
     ['not feathered', undefined, 4],
-    ['feathered', { featherRadius: 2 } as Selection['metadata'], 25],
+    ['feathered', { featherRadius: 2 } as Selection['metadata'], 22],
   ] as const)('%s: is charged as a rectangle, byte for byte, with no decode', (_label, metadata, perPixel) => {
     const raster = rasterOf(mulberry32(99), 20, 10, 5, 4, metadata)!;
     const selection = { ...raster, geometry: 'rectangle' } as Selection;
@@ -365,7 +365,7 @@ describe('at the largest mask the app accepts', () => {
 
   it.each([
     ['not feathered', undefined, 9],
-    ['feathered', { featherRadius: 2 } as Selection['metadata'], 17],
+    ['feathered', { featherRadius: 2 } as Selection['metadata'], 14],
   ] as const)(
     '%s: the figure is arithmetic on the mask, with nothing allocated for it',
     (_label, metadata, perPixel) => {

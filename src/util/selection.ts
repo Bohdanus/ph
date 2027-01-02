@@ -1046,16 +1046,17 @@ function rasterizePackedMaskCoverage(
 
 /**
  * Each pixel's chamfer distance to the nearest seed, a pixel whose coverage byte is within `lowest`..`highest`. A pixel
- * past the end of `coverage` has no byte (it compares false both ways) and is never a seed.
+ * past the end of `coverage` has no byte (it compares false both ways) and is never a seed. Every entry of `distance`,
+ * which is width * height long, is overwritten.
  */
 function chamferDistanceFromSeeds(
   coverage: Uint8Array,
   width: number,
   height: number,
   lowest: number,
-  highest: number
-): Float32Array {
-  const distance = new Float32Array(width * height);
+  highest: number,
+  distance: Float32Array
+): void {
   const infinity = 1_000_000;
 
   for (let i = 0; i < distance.length; i++) {
@@ -1090,8 +1091,6 @@ function chamferDistanceFromSeeds(
       distance[index] = best;
     }
   }
-
-  return distance;
 }
 
 function smoothStep(value: number): number {
@@ -1127,8 +1126,8 @@ function featherAlphaMask(
   const useCoverage = preservesCoverage || binaryMask.some((value) => value > 1);
 
   // The distance transforms below are only needed to grow a feather or recover a
-  // subpixel edge. A hard mask is already exact; allocating two Float32 distance
-  // planes for a large raster selection would multiply its memory cost needlessly.
+  // subpixel edge. A hard mask is already exact; allocating a Float32 distance
+  // plane for a large raster selection would multiply its memory cost needlessly.
   if (Math.max(0, featherRadius) === 0) {
     const hardMask = ownsBinaryMask ? binaryMask : new Uint8Array(binaryMask.length);
     if (useCoverage && antiAlias) {
@@ -1141,21 +1140,26 @@ function featherAlphaMask(
     return hardMask;
   }
 
-  // A byte of 0 is outside. Of a coverage mask only a full byte is inside; of the 0/1 fallback, any set one.
-  const distanceToOutside = chamferDistanceFromSeeds(binaryMask, width, height, 0, 0);
-  const distanceToInside = chamferDistanceFromSeeds(binaryMask, width, height, useCoverage ? 255 : 1, 255);
-  // Each pixel below reads only its own coverage and the finished distance planes, so the result may replace it.
-  const alphaMask = ownsBinaryMask ? binaryMask : new Uint8Array(binaryMask.length);
+  // One plane serves both sides of the edge in turn: a pixel needs only the distance to the side it is not on. The
+  // result is a new array even when the coverage is the caller's to spend, as the second pass is seeded from it.
+  const distance = new Float32Array(width * height);
+  const alphaMask = new Uint8Array(binaryMask.length);
 
+  // A byte of 0 is outside.
+  chamferDistanceFromSeeds(binaryMask, width, height, 0, 0, distance);
   for (let i = 0; i < binaryMask.length; i++) {
-    const coverage = binaryMask[i] / 255;
-    const signedDistance =
-      useCoverage && binaryMask[i] > 0 && binaryMask[i] < 255
-        ? coverage - 0.5
-        : binaryMask[i]
-          ? distanceToOutside[i]
-          : -distanceToInside[i];
+    if (!binaryMask[i]) continue;
+
+    const signedDistance = useCoverage && binaryMask[i] < 255 ? binaryMask[i] / 255 - 0.5 : distance[i];
     alphaMask[i] = alphaFromSignedDistance(signedDistance, featherRadius, antiAlias);
+  }
+
+  // Of a coverage mask only a full byte is inside; of the 0/1 fallback, any set one.
+  chamferDistanceFromSeeds(binaryMask, width, height, useCoverage ? 255 : 1, 255, distance);
+  for (let i = 0; i < binaryMask.length; i++) {
+    if (binaryMask[i]) continue;
+
+    alphaMask[i] = alphaFromSignedDistance(-distance[i], featherRadius, antiAlias);
   }
 
   return alphaMask;
@@ -1375,7 +1379,7 @@ function copyMaskedRegionToCanvas(
   rasterize: () => RasterizedPolygonMask
 ): SelectionCanvasSnapshot | null {
   const { width, height } = bounds;
-  // Feathering holds two float distance planes besides the pixels, so refuse before allocating.
+  // Feathering holds a float distance plane and a second byte plane besides the pixels, so refuse before allocating.
   if (featherRadius > 0 && width * height > MAX_CREATABLE_DOCUMENT_PIXELS) {
     console.error(
       new RangeError(
@@ -1398,7 +1402,8 @@ function copyMaskedRegionToCanvas(
 
       const imageData = ctx.getImageData(0, 0, width, height);
       const mask = rasterize();
-      // Every caller rasterizes a mask of its own for this copy and keeps none, so the alpha is written into it.
+      // Every caller rasterizes a mask of its own for this copy and keeps none, so a hard alpha is written into it; a
+      // feathered one is a second array (PEWORK-2249).
       const alphaMask = featherAlphaMask(
         mask.values,
         width,

@@ -284,7 +284,7 @@ const rasterMask = (metadata?: Selection['metadata']) => {
 const KINDS: ReadonlyArray<readonly [string, () => Selection, number]> = [
   ['rectangle', () => rect(0, 0, 2, 2), 4],
   ['rectangle clipped by the document', () => rect(5, 5, 20, 20), 4],
-  ['rectangle, feathered', () => rect(1, 1, 4, 4, { featherRadius: 1.5 } as never), 25],
+  ['rectangle, feathered', () => rect(1, 1, 4, 4, { featherRadius: 1.5 } as never), 22],
   ['wand polygon', () => polygon([triangle], 'magic-wand'), 4],
   [
     'wand polygon larger than the document',
@@ -304,10 +304,10 @@ const KINDS: ReadonlyArray<readonly [string, () => Selection, number]> = [
   ['two contours', () => polygon([square(0, 0, 3), square(4, 4, 3)], 'magic-wand'), 4],
   ['polygonal lasso', () => polygon([triangle], 'polygonal-lasso'), 17],
   ['freehand lasso, no antialiasing', () => polygon([triangle], 'freehand-lasso', { antiAlias: false } as never), 17],
-  ['lasso, feathered', () => polygon([triangle], 'polygonal-lasso', { featherRadius: 2 } as never), 25],
-  ['wand polygon, feathered', () => polygon([triangle], 'magic-wand', { featherRadius: 2 } as never), 25],
+  ['lasso, feathered', () => polygon([triangle], 'polygonal-lasso', { featherRadius: 2 } as never), 22],
+  ['wand polygon, feathered', () => polygon([triangle], 'magic-wand', { featherRadius: 2 } as never), 22],
   ['raster mask', () => rasterMask(), 9],
-  ['raster mask, feathered', () => rasterMask({ featherRadius: 1 } as never), 17],
+  ['raster mask, feathered', () => rasterMask({ featherRadius: 1 } as never), 14],
 ];
 
 function commit(harness: Harness, selection: Selection) {
