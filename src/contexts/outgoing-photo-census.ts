@@ -15,7 +15,7 @@
  * AVIF encoder instance, which the file provider loads when it mounts. An autosave that is encoding or writing is a
  * refusal; one that starts after the census is not counted.
  *
- * Known refusals, left as they are: a photo after Levels, after a rotated crop, or after New Layer.
+ * Known refusals, left as they are: a photo after Levels or after a rotated crop, and one with a committed selection.
  */
 import type { RuntimeAssetRegistry } from './asset-registry.ts';
 import { DISPLAY_CANVAS_REFS } from './display-canvases.ts';
