@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createBoundedColorReplacementPlan,
   applyColorReplacementPlan,
   createColorReplacementPlan,
   COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
@@ -217,6 +218,32 @@ describe('a stroke that cannot reach the raster', () => {
       expect(plan!.changedPixelCount).toBeGreaterThan(0);
     }
   );
+
+  // The planner the tool area asks on release.
+  it.each(['contiguous', 'discontinuous'] as const)('plans nothing on release either, for a %s stroke', (limits) => {
+    for (const [side, points] of OFF) {
+      let plan: unknown = 'unasked';
+      const log = recordAllocations(() => {
+        plan = createBoundedColorReplacementPlan(buildImage(), {
+          ...argsFor(limits, 25),
+          sampleColor: STRIPE,
+          points,
+        });
+      });
+      expect(plan, side).toBeNull();
+      // The image itself is the only thing the size of the raster.
+      expect(log.filter((a) => a.bytes >= PIXELS).length, side).toBe(1);
+    }
+  });
+
+  // A point with no bounds says nothing about where the brush was, so the whole raster is looked at, as before.
+  it('does not rule out a stroke with a point that is not a number', () => {
+    const { planes } = planFor('contiguous', [
+      { x: Number.NaN, y: 30 },
+      { x: -100, y: 30 },
+    ]);
+    expect(planes.length).toBeGreaterThan(0);
+  });
 
   it('still plans a stroke that only just reaches in from outside', () => {
     const { plan } = planFor('contiguous', [{ x: 44, y: -9 }]);
