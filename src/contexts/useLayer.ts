@@ -1122,7 +1122,8 @@ export const useLayers = () => {
    */
   const refusesTurnedText = (source: ToolLayerSource): boolean => {
     if (source.kind !== 'tool' || source.args.toolName !== 'text' || !('pos' in source)) return false;
-    return !textRasterFits(source.pos, (source.args as TextToolArgs).angle ?? 0, source.backingScale ?? dpr);
+    const { rect, angle = 0 } = source.args as TextToolArgs;
+    return Boolean(rect) && !textRasterFits(source.pos, rect!, angle, source.backingScale ?? dpr);
   };
 
   const reportTurnedTextRefusal = () =>
@@ -2238,11 +2239,9 @@ export const useLayers = () => {
 
       const replacementArgs = { ...args, text: '', rect: originalRect, placeholderUntouched: false };
       delete replacementArgs.editingLayerId;
-      const replaced = buildReplacementLayerSource(activeLayer.id, {
-        kind: 'tool',
-        args: replacementArgs,
-        pos: { ...originalPos },
-      });
+      const source: EditableToolLayerSource = { kind: 'tool', args: replacementArgs, pos: { ...originalPos } };
+      if (refusesTurnedText(source)) return layers;
+      const replaced = buildReplacementLayerSource(activeLayer.id, source);
       return replaced ? { ...layers, [activeLayer.id]: replaced } : null;
     }
 
@@ -3082,7 +3081,7 @@ export const useLayers = () => {
 
       const width = Math.ceil(position.width);
       const height = Math.ceil(position.height);
-      if (width <= 0 || height <= 0 || !textRasterFits(position, args.angle ?? 0, 1)) {
+      if (width <= 0 || height <= 0 || !textRasterFits(position, localRect, args.angle ?? 0, 1)) {
         return clearAndReportUnavailable();
       }
 

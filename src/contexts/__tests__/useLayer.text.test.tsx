@@ -1252,6 +1252,29 @@ describe('useLayers text commit idempotency boundary', () => {
     vi.unstubAllGlobals();
   });
 
+  it('keeps saving the committed layers while an emptied turned draft is too large to redraw', () => {
+    vi.stubGlobal('devicePixelRatio', 1);
+    const result = setupTextTool();
+    act(() => {
+      result.current.store.currentArgs.current = makeTextArgs({ angle: 45, rect: { x1: 0, y1: 0, x2: 7000, y2: 80 } });
+    });
+    act(() => {
+      result.current.layers.commitDirtyTool();
+    });
+    const layer = result.current.store.layers['mock-layer-1']!;
+    // 25M pixels were admitted at scale 1; zoomed to 200% the same raster would take 100M.
+    vi.stubGlobal('devicePixelRatio', 2);
+    act(() => result.current.dispatch({ type: 'BATCH_UPDATES', payload: { activeLayerId: null } }));
+    act(() => result.current.dispatch({ type: 'BATCH_UPDATES', payload: { activeLayerId: layer.id } }));
+    act(() => {
+      result.current.store.currentArgs.current = { ...editArgsForExistingLayer(layer), text: '' };
+    });
+
+    expect(Object.keys(result.current.layers.getLayersForAutosave() ?? {})).toEqual([layer.id]);
+    expect(createLayerSource).toHaveBeenCalledTimes(1);
+    vi.unstubAllGlobals();
+  });
+
   it('replaces the selected text layer when the same text is applied again', () => {
     const result = setupTextTool();
     const args = makeTextArgs();
