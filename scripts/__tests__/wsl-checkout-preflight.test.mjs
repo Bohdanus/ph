@@ -6,6 +6,9 @@ import { join, posix } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { assertNativeWslCheckout, assertNativeWslDesignation } from '../lib/wsl-task-fleet.mjs';
+import { dispose, readGitState } from '../dispose-worktree.mjs';
+import { collectWorktrees, listWorktrees, WorktreeRosterRefusal } from '../lib/worktree-inventory/git.mjs';
+import { resolveRepositoryRoot } from '../lib/worktree-inventory/location.mjs';
 
 // The installer cases start a Node process; under a loaded machine that is spawn cost, not computation.
 vi.setConfig({ testTimeout: 30_000 });
@@ -18,7 +21,10 @@ const fail = (code, path) => Object.assign(new Error(`${code}: ${path}`), { code
 function disk(entries) {
   const reads = [];
   const foreign = [];
+  const accesses = [];
+  let readOffset = 0;
   const find = (path) => {
+    accesses.push(path);
     if (path === '/mnt/c' || path.startsWith('/mnt/c/')) {
       foreign.push(path);
       throw new Error('foreign filesystem accessed');
@@ -40,6 +46,21 @@ function disk(entries) {
   return {
     reads,
     foreign,
+    accesses,
+    openSync(path) {
+      reads.push(path);
+      find(path);
+      readOffset = 0;
+      return path;
+    },
+    fstatSync: (path) => stat(find(path)),
+    readSync(path, buffer, offset, length) {
+      const bytes = Buffer.from(find(path));
+      const count = bytes.copy(buffer, offset, readOffset, readOffset + length);
+      readOffset += count;
+      return count;
+    },
+    closeSync() {},
     lstatSync: (path) => stat(find(path)),
     statSync: (path) => {
       const node = find(path);
@@ -390,5 +411,180 @@ describe('the hook installer', () => {
 
     expect(passed.status).toBe(0);
     expect(passed.stderr).toContain('not a git checkout, skipping hook install');
+  });
+});
+
+describe('strict WSL inventory and disposal preflight', () => {
+  const valid = () => ({
+    ...clone(),
+    '/repo/.git/HEAD': 'ref: refs/heads/main\n',
+    [`${roster}/good/HEAD`]: 'ref: refs/heads/task\n',
+  });
+  const primary = 'worktree /repo\0HEAD aaaaaaaa\0branch refs/heads/main\0\0';
+  const gitEntry = (path) => `worktree ${path}\0HEAD bbbbbbbb\0branch refs/heads/task\0\0`;
+  const options = (io) => ({ io, wsl: true, mountInfo, env: {} });
+
+  it.each([
+    ['foreign caller', '/mnt/c/editor', {}],
+    ['foreign primary HEAD', '/repo', { '/repo/.git/HEAD': { link: '/mnt/c/HEAD' } }],
+    ['foreign sibling record', '/repo', { [`${roster}/good/locked`]: { link: '/mnt/c/lock' } }],
+    ['foreign backlink', '/repo', { [`${roster}/good/gitdir`]: '/mnt/c/project/.git\n' }],
+    ['FIFO record', '/repo', { [`${roster}/good/HEAD`]: { fifo: true } }],
+    ['oversized primary HEAD', '/repo', { '/repo/.git/HEAD': { size: 8193 } }],
+    ['oversized sibling HEAD', '/repo', { [`${roster}/good/HEAD`]: { size: 8193 } }],
+    ['oversized sibling lock', '/repo', { [`${roster}/good/locked`]: { size: 8193 } }],
+    ['oversized backlink', '/repo', { [`${roster}/good/gitdir`]: { size: 8193 } }],
+    ['unreadable roster', '/repo', { [roster]: { denied: true } }],
+    ['malformed pointer', '/repo', { [`${roster}/good/gitdir`]: '/safe/.git\nfoo\n' }],
+    ['unreadable sibling HEAD', '/repo', { [`${roster}/good/HEAD`]: { denied: true } }],
+  ])('refuses %s before the inventory or location command launches Git', (_, cwd, extra) => {
+    const io = disk({ ...valid(), ...extra });
+    const run = vi.fn();
+    const realpath = vi.fn();
+    const wslOptions = options(io);
+    expect(() => listWorktrees(cwd, { run, wslOptions })).toThrow(WorktreeRosterRefusal);
+    expect(() => resolveRepositoryRoot(cwd, { run, realpath, wslOptions })).toThrow(WorktreeRosterRefusal);
+    expect(run).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+    expect(io.foreign).toEqual([]);
+  });
+
+  it('preserves leading native backlink bytes while trimming Git trailing whitespace', () => {
+    const io = disk({ ...valid(), [`${roster}/good/gitdir`]: ' /mnt/c/is-relative/.git \t\n' });
+    expect(listWorktrees('/repo', { run: () => primary, wslOptions: options(io) })).toHaveLength(1);
+    expect(io.foreign).toEqual([]);
+  });
+
+  it('accepts a native bare primary without a .git child', () => {
+    const io = disk({
+      '/': 'dir',
+      '/bare': 'dir',
+      '/bare/HEAD': 'ref: refs/heads/main\n',
+      '/bare/objects': 'dir',
+      '/bare/refs': 'dir',
+    });
+    const output = 'worktree /bare\0bare\0\0';
+    const wslOptions = options(io);
+    expect(listWorktrees('/bare', { run: () => output, wslOptions })).toMatchObject([{ path: '/bare', bare: true }]);
+    expect(
+      resolveRepositoryRoot('/bare', { run: () => ({ stdout: output }), realpath: (path) => path, wslOptions })
+    ).toBe('/bare');
+    expect(io.foreign).toEqual([]);
+  });
+
+  it('parses literal NUL-delimited output without splitting an entry at newlines', () => {
+    const io = disk(valid());
+    const run = vi.fn(() => primary + gitEntry('/repo/task\nwith a newline'));
+    const wslOptions = options(io);
+    expect(listWorktrees('/repo', { run, wslOptions }).map((entry) => entry.path)).toEqual([
+      '/repo',
+      '/repo/task\nwith a newline',
+    ]);
+    expect(run).toHaveBeenCalledWith('/repo', ['worktree', 'list', '--porcelain', '-z']);
+    expect(io.foreign).toEqual([]);
+  });
+
+  it.each(['', 'worktree /repo\0', primary + gitEntry('/mnt/c/new')])(
+    'reports incomplete rather than exposing a missing or newly foreign roster',
+    (output) => {
+      const io = disk(valid());
+      expect(() => listWorktrees('/repo', { run: () => output, wslOptions: options(io) })).toThrow(
+        WorktreeRosterRefusal
+      );
+      expect(io.foreign).toEqual([]);
+    }
+  );
+
+  it.each(['/mnt/c/not-in-roster', '/repo/alias', '../mnt/c/not-in-roster', 'C:\\editor'])(
+    'refuses explicit disposal path %s before listing, realpath or status',
+    (target) => {
+      const io = disk({ ...valid(), '/repo/alias': { link: '/mnt/c/editor' } });
+      const run = vi.fn();
+      const list = vi.fn();
+      const realpath = vi.fn();
+      expect(readGitState('/repo', target, { run, list, realpath, wslOptions: options(io) })).toMatchObject({
+        found: false,
+        listErrorCode: 'WSL_WORKTREE_TARGET_UNSAFE',
+      });
+      expect(list).not.toHaveBeenCalled();
+      expect(realpath).not.toHaveBeenCalled();
+      expect(run).not.toHaveBeenCalled();
+      expect(io.foreign).toEqual([]);
+    }
+  );
+
+  it('refuses an explicit target that changes during enumeration before using realpath', () => {
+    const entries = { ...valid(), '/repo/alias': { link: '/repo/native' } };
+    const io = disk(entries);
+    const run = vi.fn();
+    const realpath = vi.fn();
+    const list = () => {
+      entries['/repo/alias'] = { link: '/mnt/c/editor' };
+      return [{ path: '/repo/native' }];
+    };
+    expect(readGitState('/repo', './alias', { run, list, realpath, wslOptions: options(io) })).toMatchObject({
+      found: false,
+      listErrorCode: 'WSL_WORKTREE_TARGET_UNSAFE',
+    });
+    expect(run).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+    expect(io.foreign).toEqual([]);
+  });
+
+  it('does not probe cwd/name for basename lookup and preserves duplicate-name refusal', () => {
+    const io = disk({ ...valid(), '/repo/task': { link: '/mnt/c/editor' } });
+    const run = vi.fn();
+    const realpath = vi.fn();
+    const list = () => [{ path: '/repo/first/task' }, { path: '/repo/second/task' }];
+    expect(readGitState('/repo', 'task', { run, list, realpath, wslOptions: options(io) })).toMatchObject({
+      found: false,
+      ambiguous: true,
+      candidates: ['/repo/first/task', '/repo/second/task'],
+    });
+    expect(io.accesses).not.toContain('/repo/task');
+    expect(io.foreign).toEqual([]);
+    expect(run).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+  });
+
+  it('refuses per-checkout Git after a captured native checkout changes its forward pointer', async () => {
+    const io = disk({
+      ...valid(),
+      '/repo/task': 'dir',
+      '/repo/task/.git': 'gitdir: /mnt/c/editor/.git\n',
+    });
+    const worktreeRoster = [{ path: '/repo/task' }];
+    await expect(collectWorktrees('/repo', { worktreeRoster, wslOptions: options(io) })).rejects.toThrow(
+      WorktreeRosterRefusal
+    );
+    expect(io.foreign).toEqual([]);
+  });
+
+  it('rejects a foreign path returned by the roster before disposal probes it', () => {
+    const io = disk(valid());
+    const run = vi.fn();
+    const realpath = vi.fn();
+    const list = () => [{ path: '/mnt/c/task' }];
+    expect(readGitState('/repo', 'task', { run, list, realpath, wslOptions: options(io) })).toMatchObject({
+      found: false,
+      listErrorCode: 'WSL_WORKTREE_ROSTER_UNSAFE',
+    });
+    expect(io.foreign).toEqual([]);
+    expect(run).not.toHaveBeenCalled();
+    expect(realpath).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the roster before any anchor, salvage or removal from a previously accepted snapshot', () => {
+    const io = disk({ ...valid(), [`${roster}/good/gitdir`]: '/mnt/c/editor/.git\n' });
+    const run = vi.fn();
+    expect(() =>
+      dispose(
+        '/repo',
+        { absolutePath: '/repo/task', commonDir: '/repo/.git', mainWorktreePath: '/repo' },
+        { run, wslOptions: options(io) }
+      )
+    ).toThrow(WorktreeRosterRefusal);
+    expect(run).not.toHaveBeenCalled();
+    expect(io.foreign).toEqual([]);
   });
 });

@@ -37,6 +37,8 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { samePath } from '../path-identity.mjs';
+import { assertWorktreePathsSafe, listWorktrees, WorktreeRosterRefusal } from './git.mjs';
+import { assertNativeWslCheckout, assertNativeWslDesignation, isWslRuntime } from '../wsl-task-fleet.mjs';
 
 const MAIN_WORKTREE_GIT_DIR_KEY = 'ph.mainWorktreeGitDir';
 const MAIN_WORKTREE_PATH_KEY = 'ph.mainWorktreePath';
@@ -109,7 +111,26 @@ export function parseWorktreeListing(porcelain) {
  * `null` is a fail-closed refusal, not a guess: a caller that cannot name the
  * main checkout must not pick an arbitrary worktree and pretend it is canonical.
  */
-function readWorktreeRoster(cwd, { run = defaultRun, parse = parseWorktreeListing } = {}) {
+function readWorktreeRoster(
+  cwd,
+  { run = defaultRun, parse = parseWorktreeListing, worktrees = null, wslOptions = {} } = {}
+) {
+  if (worktrees) {
+    assertWorktreePathsSafe(cwd, worktrees, wslOptions);
+    return { listingAvailable: true, worktrees };
+  }
+  if (wslOptions.wsl ?? isWslRuntime()) {
+    // Use the literal, preflighted WSL roster before a consumer follows any returned path.
+    try {
+      return {
+        listingAvailable: true,
+        worktrees: listWorktrees(cwd, { run: (dir, args) => run(dir, args).stdout, wslOptions }),
+      };
+    } catch (error) {
+      if (error instanceof WorktreeRosterRefusal) throw error;
+      return { listingAvailable: false, worktrees: [] };
+    }
+  }
   let porcelain;
   try {
     porcelain = run(cwd, ['worktree', 'list', '--porcelain']).stdout;
@@ -122,7 +143,7 @@ function readWorktreeRoster(cwd, { run = defaultRun, parse = parseWorktreeListin
 function resolveRegisteredMain(
   cwd,
   worktrees,
-  { run = defaultRun, realpath = realpathSync, readFile = readFileSync } = {}
+  { run = defaultRun, realpath = realpathSync, readFile = readFileSync, wslOptions = {} } = {}
 ) {
   const configValue = (key) => {
     try {
@@ -160,6 +181,7 @@ function resolveRegisteredMain(
     if (!isAbsolute(registeredGitDirValue) || !isAbsolute(registeredPathValue)) {
       return { registered: true, root: null };
     }
+    assertNativeWslDesignation(registeredPathValue, registeredGitDirValue, wslOptions);
     const registeredGitDir = realpath(resolve(cwd, registeredGitDirValue));
     const registeredPath = realpath(resolve(cwd, registeredPathValue));
     const matching = worktrees.filter((worktree) => {
@@ -206,7 +228,7 @@ function resolveMainFromWorktrees(cwd, worktrees, options = {}) {
   const designated = resolveRegisteredMain(cwd, worktrees, options);
   if (designated.registered) return designated;
 
-  const { run = defaultRun, realpath = realpathSync } = options;
+  const { run = defaultRun, realpath = realpathSync, wslOptions = {} } = options;
   const registeredMains = worktrees.filter((w) => !w.bare && w.branch === 'main');
   const mains = registeredMains.filter((w) => !w.prunableReason);
 
@@ -215,6 +237,7 @@ function resolveMainFromWorktrees(cwd, worktrees, options = {}) {
   }
 
   try {
+    assertNativeWslCheckout(mains[0].path, { ...wslOptions, roster: false });
     const root = realpath(mains[0].path);
     const repositoryCommonDir = realpath(
       run(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']).stdout.trim()

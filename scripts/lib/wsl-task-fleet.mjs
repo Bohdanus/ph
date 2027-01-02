@@ -111,9 +111,35 @@ function commonDirOf(gitDir, mounts, io) {
   return commonDir;
 }
 
+function statNativePath(path, mounts, io) {
+  assertNativePath(path, mounts, io);
+  try {
+    return io.statSync(path);
+  } catch (error) {
+    if (error?.code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+function assertBoundedRosterHead(gitDir, mounts, io) {
+  const head = posix.join(gitDir, 'HEAD');
+  const stat = statNativePath(head, mounts, io);
+  if (!stat?.isFile() || stat.size > 8192) {
+    throw new Error(`missing, nonregular or oversized HEAD ${JSON.stringify(head)}`);
+  }
+}
+
+function isNativeBareDirectory(dir, mounts, io) {
+  // Git can discover a bare repository without a .git child, including from
+  // a subdirectory. Verify its native metadata before allowing Git discovery.
+  const head = statNativePath(posix.join(dir, 'HEAD'), mounts, io);
+  if (!head?.isFile()) return false;
+  return ['objects', 'refs'].every((name) => statNativePath(posix.join(dir, name), mounts, io)?.isDirectory());
+}
+
 export function assertNativeWslCaller(
   cwd,
-  { wsl = isWslRuntime(), io = fs, mountInfo = null, env = process.env, requireCheckout = true } = {}
+  { wsl = isWslRuntime(), io = fs, mountInfo = null, env = process.env, requireCheckout = true, allowBare = false } = {}
 ) {
   if (!wsl) return null;
   const mounts = windowsMounts(mountInfo ?? io.readFileSync('/proc/self/mountinfo', 'utf8'));
@@ -141,7 +167,11 @@ export function assertNativeWslCaller(
       } else if (!stat.isDirectory()) {
         throw new Error('invalid native Git directory');
       }
+      if (allowBare) assertBoundedRosterHead(gitDir, mounts, io);
       return { commonDir: commonDirOf(gitDir, mounts, io) };
+    }
+    if (allowBare && isNativeBareDirectory(directory, mounts, io)) {
+      return { commonDir: commonDirOf(directory, mounts, io) };
     }
     const parent = posix.dirname(directory);
     if (parent === directory && !requireCheckout) return null;
@@ -165,35 +195,59 @@ function ifReadable(read) {
 // For each sibling `git worktree list` opens `gitdir`, `HEAD` and `locked`, and looks where the backlink points. Only
 // what would take it to a Windows mount, or hold it there (a FIFO or device), stops the caller. An oversized backlink
 // is refused too. Anything else wrong with a sibling is reported and left alone.
-function checkRoster(commonDir, mounts, io, warn) {
+function checkRoster(commonDir, mounts, io, warn, readBacklink = null) {
+  // Inventory and disposal cannot infer absence from an unreadable roster.
+  const optional = readBacklink
+    ? (read) => {
+        try {
+          return read();
+        } catch (error) {
+          if (error?.code === 'ENOENT') return null;
+          throw error;
+        }
+      }
+    : ifReadable;
   const roster = posix.join(commonDir, 'worktrees');
-  const entries = ifReadable(() => {
+  const entries = optional(() => {
     assertNativePath(roster, mounts, io);
     return io.readdirSync(roster, { withFileTypes: true });
   });
   let incomplete = 0;
   for (const entry of entries ?? []) {
     const gitDir = posix.join(roster, entry.name);
-    const [backlink] = ['gitdir', 'HEAD', 'locked'].map((name) => {
+    const [backlink, head] = ['gitdir', 'HEAD', 'locked'].map((name) => {
       const path = posix.join(gitDir, name);
-      const stat = ifReadable(() => {
+      const stat = optional(() => {
         assertNativePath(path, mounts, io);
         return io.statSync(path);
       });
-      if (stat && !stat.isFile() && !stat.isDirectory()) throw new Error('a worktree record is a FIFO or device');
+      if (readBacklink && stat?.size > 8192) {
+        throw new Error(`oversized worktree record ${JSON.stringify(path)}`);
+      }
+      if (stat && !stat.isFile() && (readBacklink || !stat.isDirectory())) {
+        throw new Error(`worktree record is a FIFO, device or directory: ${JSON.stringify(path)}`);
+      }
       return stat;
     });
+    if (readBacklink && !head?.isFile()) throw new Error(`missing worktree HEAD ${JSON.stringify(gitDir)}`);
     let target = '';
     if (backlink?.isFile()) {
       if (backlink.size > 8192) throw new Error('invalid native Git path pointer');
-      target = ifReadable(() => io.readFileSync(posix.join(gitDir, 'gitdir'), 'utf8'))?.trim() ?? '';
+      const path = posix.join(gitDir, 'gitdir');
+      // Git rtrims ASCII whitespace on its gitdir record. Leading bytes are path data.
+      target = readBacklink
+        ? (readBacklink(path, io) ?? '').replace(/[ \t\n\r]+$/u, '')
+        : (optional(() => io.readFileSync(path, 'utf8'))?.trim() ?? '');
     }
     // Git takes the whole content as the path, newlines included; only a NUL ends it.
     const visited = target.split('\0')[0];
-    if (!visited || visited !== target || visited.includes('\n')) incomplete++;
+    if (!visited || visited !== target || visited.includes('\n')) {
+      if (readBacklink) throw new Error(`unknown worktree backlink ${JSON.stringify(gitDir)}`);
+      incomplete++;
+    }
     if (!visited) continue;
     if (windowsSpelling(visited)) refuse();
-    ifReadable(() => assertNativePath(posix.isAbsolute(visited) ? visited : gitDir + '/' + visited, mounts, io));
+    optional(() => assertNativePath(posix.isAbsolute(visited) ? visited : gitDir + '/' + visited, mounts, io));
   }
   if (incomplete) warn(`gate: ${incomplete} linked worktree record(s) are incomplete; they were left alone.`);
 }
@@ -232,7 +286,15 @@ export function assertNativeWslRoster(
 // that is not in a checkout passes, so a source archive still installs.
 export function assertNativeWslCheckout(
   cwd,
-  { wsl = isWslRuntime(), io = fs, mountInfo = null, env = process.env, warn = console.warn, roster = true } = {}
+  {
+    wsl = isWslRuntime(),
+    io = fs,
+    mountInfo = null,
+    env = process.env,
+    warn = console.warn,
+    roster = true,
+    readRosterBacklink = null,
+  } = {}
 ) {
   if (!wsl) return;
   preflight(() => {
@@ -257,9 +319,22 @@ export function assertNativeWslCheckout(
     }
     const found = gitDir
       ? commonDirOf(gitDir, mounts, io)
-      : assertNativeWslCaller(base, { wsl, io, mountInfo: info, env: {}, requireCheckout: false })?.commonDir;
+      : assertNativeWslCaller(base, {
+          wsl,
+          io,
+          mountInfo: info,
+          env: {},
+          requireCheckout: false,
+          allowBare: Boolean(readRosterBacklink),
+        })?.commonDir;
     const commonDir = override('GIT_COMMON_DIR') ?? found;
-    if (commonDir && roster) checkRoster(commonDir, mounts, io, warn);
+    if (readRosterBacklink) {
+      if (!commonDir) throw new Error('cannot identify a native Git roster');
+      // Git also reads the primary HEAD, outside the sibling roster.
+      assertBoundedRosterHead(commonDir, mounts, io);
+      if (gitDir && gitDir !== commonDir) assertBoundedRosterHead(gitDir, mounts, io);
+    }
+    if (commonDir && roster) checkRoster(commonDir, mounts, io, warn, readRosterBacklink);
   });
 }
 

@@ -87,7 +87,7 @@ function metadataError(message, code = 'EINVAL') {
  * parent-directory replacement, remote mount I/O and platforms without these
  * flags are not a race-proof security boundary. Null means initial ENOENT only.
  */
-export function readBoundedGitMetadata(path, io = fs) {
+export function readBoundedGitMetadata(path, io = fs, { raw = false } = {}) {
   let before;
   try {
     before = io.lstatSync(path);
@@ -126,7 +126,7 @@ export function readBoundedGitMetadata(path, io = fs) {
       throw metadataError('invalid UTF-8 in Git metadata');
     }
     if (text.includes('\0')) throw metadataError('NUL in Git metadata');
-    return text.trim();
+    return raw ? text : text.trim();
   } finally {
     io.closeSync(fd);
   }
