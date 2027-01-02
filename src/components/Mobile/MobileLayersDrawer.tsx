@@ -233,9 +233,18 @@ export const MobileLayersDrawer: React.FC<MobileLayersDrawerProps> = ({ isOpen, 
       event.preventDefault();
       return;
     }
+    // A repeated down from the existing owner must not recapture or discard its draft.
+    if (owner) return;
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+      // No owner was installed: the browser must not start a range edit for this press.
+      // In particular, retain any keyboard draft so its own keyup/blur can finish it.
+      event.preventDefault();
+      return;
+    }
     opacityPointerOwnerRef.current = { pointerId: event.pointerId, layerId: layer.id, layer };
     opacityInputPointerIdRef.current = event.pointerId;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
   };
 
   const trackOpacityPointerInput = (event: ReactPointerEvent<HTMLInputElement>, layer: Layer) => {
