@@ -41,7 +41,6 @@ type DragState = {
   origin: Point & Size;
   args: PatchToolArgs;
   pointerTarget: HTMLElement;
-  hasPreview: boolean;
   receipt: DocumentGestureReceipt | null;
 };
 
@@ -63,10 +62,6 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     },
   ] = useStore();
   const { cancelLayerPreview, tempUpdateLayer, updateLayerByTool } = useLayers();
-  const cancelLayerPreviewRef = useRef(cancelLayerPreview);
-  useLayoutEffect(() => {
-    cancelLayerPreviewRef.current = cancelLayerPreview;
-  }, [cancelLayerPreview]);
   const { toolArgs } = useCurrentTool();
   const args = toolArgs as PatchToolArgs;
   const dragRef = useRef<DragState | null>(null);
@@ -75,7 +70,12 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
   const activeLayer = activeLayerId ? layers[activeLayerId] : undefined;
   const selection = selections.find((candidate) => candidate.id === activeSelectionId && candidate.isActive);
   const origin = activeLayer ? processorPresentationBounds(activeLayer) : null;
-  const enabled = Boolean(activeLayerId && activeLayer && !activeLayer.isBedrock && selection);
+  const enabled = Boolean(activeLayerId && activeLayer && !activeLayer.isBedrock && !activeLayer.locked && selection);
+
+  /** Drops only what this gesture put on the layer: a newer preview there belongs to someone else (PEWORK-2405). */
+  const dropOwnPreview = (layerId: string) => {
+    if (gesturePreview.own()()) cancelLayerPreview(layerId);
+  };
 
   const buildArgs = (
     toolSettings: PatchToolArgs,
@@ -144,6 +144,8 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     }
   };
 
+  const mayStillWrite = (state: DragState) => holdsDocumentGesture(state.receipt) && isDragContextCurrent(state);
+
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!enabled || event.button !== 0 || !activeLayerId || !activeLayer || !selection || !origin || dragRef.current)
       return;
@@ -187,7 +189,6 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
         origin: { ...origin },
         args: { ...args },
         pointerTarget: event.currentTarget,
-        hasPreview: false,
         receipt: claim.current,
       };
     } catch {
@@ -200,50 +201,47 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    if (!holdsDocumentGesture(state.receipt) || !isDragContextCurrent(state)) {
+    // Reading geometry can re-enter, so the claim and the document are asked after it.
+    const point = getLocalCoords(event);
+    if (!mayStillWrite(state)) {
       cancel(event);
       return;
     }
-    const patch = patchAt(getLocalCoords(event), state);
+    const patch = patchAt(point, state);
     if (!patch) {
-      if (state.hasPreview) cancelLayerPreview(state.layerId);
-      state.hasPreview = false;
+      dropOwnPreview(state.layerId);
       return;
     }
-    state.hasPreview = true;
     gesturePreview.write(() => tempUpdateLayer({ id: state.layerId, toolArgs: patch }));
   };
 
   const finish = async (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    if (!holdsDocumentGesture(state.receipt) || !isDragContextCurrent(state)) {
+    const point = getLocalCoords(event);
+    if (!mayStillWrite(state)) {
       cancel(event);
       return;
     }
-    const patch = patchAt(getLocalCoords(event), state);
+    const patch = patchAt(point, state);
     if (!patch) {
-      if (state.hasPreview) cancel(event);
-      else {
-        dragRef.current = null;
-        releaseCapturedPointer(state.pointerTarget, state.pointerId);
-        releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
-      }
+      cancel(event);
       return;
     }
     dragRef.current = null;
-    const mayDropPreview = gesturePreview.dropper(state.receipt);
+    let ownsPreview = gesturePreview.own();
     let committed = false;
     try {
       releaseCapturedPointer(state.pointerTarget, state.pointerId);
-      committed =
-        (await updateLayerByTool({
-          id: state.layerId,
-          toolArgs: patch,
-        })) !== false;
+      // Releasing capture can run listeners too: ask again right before the write.
+      if (!mayStillWrite(state)) return;
+      // The writer stages a preview of its own before it can refuse or throw, all before it first yields.
+      const pending = gesturePreview.write(() => updateLayerByTool({ id: state.layerId, toolArgs: patch }));
+      ownsPreview = gesturePreview.own();
+      committed = (await pending) !== false;
     } finally {
       try {
-        if (!committed && mayDropPreview()) cancelLayerPreview(state.layerId);
+        if (!committed && ownsPreview()) cancelLayerPreview(state.layerId);
       } catch (error) {
         console.error(error);
       } finally {
@@ -252,31 +250,37 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     }
   };
 
-  const cancel = (event: PointerEvent<HTMLDivElement>) => {
+  /** Ends the gesture writing nothing: Escape, a lost pointer, a replaced document or unmount. */
+  const abandon = () => {
     const state = dragRef.current;
-    if (!state || state.pointerId !== event.pointerId) return;
+    if (!state) return;
     dragRef.current = null;
     try {
       releaseCapturedPointer(state.pointerTarget, state.pointerId);
-      if (gesturePreview.mayDrop(state.receipt)) cancelLayerPreview(state.layerId);
+      dropOwnPreview(state.layerId);
     } finally {
       releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
     }
   };
+  const abandonRef = useRef(abandon);
+  useLayoutEffect(() => {
+    abandonRef.current = abandon;
+  });
 
-  useEffect(
-    () => () => {
-      const state = dragRef.current;
-      if (!state) return;
-      dragRef.current = null;
-      try {
-        if (gesturePreview.mayDrop(state.receipt)) cancelLayerPreviewRef.current(state.layerId);
-      } finally {
-        releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
-      }
-    },
-    [gesturePreview]
-  );
+  const cancel = (event: PointerEvent<HTMLDivElement>) => {
+    if (dragRef.current?.pointerId === event.pointerId) abandon();
+  };
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') abandonRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      abandonRef.current();
+    };
+  }, []);
 
   const documentScopeRef = useRef({ documentId, documentRevision });
   useLayoutEffect(() => {
@@ -286,14 +290,8 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
 
     const state = dragRef.current;
     if (!state || (state.documentId === documentId && state.documentRevision === documentRevision)) return;
-    dragRef.current = null;
-    try {
-      releaseCapturedPointer(state.pointerTarget, state.pointerId);
-      if (gesturePreview.mayDrop(state.receipt)) cancelLayerPreviewRef.current(state.layerId);
-    } finally {
-      releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
-    }
-  }, [documentId, documentRevision, gesturePreview]);
+    abandonRef.current();
+  }, [documentId, documentRevision]);
 
   return (
     <div

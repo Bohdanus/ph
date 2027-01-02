@@ -17,12 +17,15 @@ export function useGesturePreview() {
 
   return useMemo(() => {
     const slots = (): Record<string, unknown> => previewLayersRef.current?.current ?? {};
+    /** Whether the slot still holds the very record this gesture put there, whoever holds the claim. Bound now. */
+    const own = () => {
+      const installed = installedRef.current;
+      return () => installed !== null && slots()[installed.layerId] === installed.record;
+    };
     /** Binds what is installed now, for a cleanup that runs after a later gesture may have written. */
     const dropper = (receipt: DocumentGestureReceipt | null) => {
-      const installed = installedRef.current;
-      return () =>
-        !isDocumentGestureHeldByAnother(receipt) ||
-        (installed !== null && slots()[installed.layerId] === installed.record);
+      const isOwn = own();
+      return () => !isDocumentGestureHeldByAnother(receipt) || isOwn();
     };
 
     return {
@@ -38,6 +41,7 @@ export function useGesturePreview() {
         }
         return result;
       },
+      own,
       dropper,
       mayDrop: (receipt: DocumentGestureReceipt | null) => dropper(receipt)(),
     };

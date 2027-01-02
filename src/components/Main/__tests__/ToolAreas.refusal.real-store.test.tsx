@@ -15,6 +15,7 @@ import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/doc
 import { toolProcessors, type ToolResult } from '../../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import { DrawToolArea } from '../DrawToolArea.tsx';
+import { PatchToolArea } from '../PatchToolArea.tsx';
 import { ShapeToolArea } from '../ShapeToolArea.tsx';
 
 const currentToolArgs = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
@@ -86,12 +87,14 @@ function makeContainer(): HTMLDivElement {
 
 // A STABLE ref object: both areas clear the shared overlay in an effect keyed on it, so a fresh object per render would
 // wipe the preview on every store write and hide the very thing under test.
-function Harness({ tool, overlayRef }: { tool: 'draw' | 'shape'; overlayRef: { current: CanvasRenderingContext2D } }) {
+type Tool = 'draw' | 'shape' | 'patch';
+function Harness({ tool, overlayRef }: { tool: Tool; overlayRef: { current: CanvasRenderingContext2D } }) {
   const [store, dispatch] = useStore();
   useLayoutEffect(() => {
     probe.current = { store, dispatch };
   });
   const key = `${store.documentId}:${store.documentRevision}`;
+  if (tool === 'patch') return <PatchToolArea key={key} className="area" overlayCtxRef={overlayRef} />;
   return tool === 'draw' ? (
     <DrawToolArea key={key} className="area" overlayCtxRef={overlayRef} />
   ) : (
@@ -99,7 +102,7 @@ function Harness({ tool, overlayRef }: { tool: 'draw' | 'shape'; overlayRef: { c
   );
 }
 
-function mount(tool: 'draw' | 'shape', layers: Record<string, Layer> = {}, activeLayerId: string | null = null) {
+function mount(tool: Tool, layers: Record<string, Layer> = {}, activeLayerId: string | null = null) {
   const overlay = makeOverlay();
   const overlayRef = { current: overlay };
   const view = render(
@@ -377,5 +380,136 @@ describe('ShapeToolArea against the real store (PEWORK-617 scope C)', () => {
       expect(live().store.history).toHaveLength(2);
       expect(previewSurvived(overlay)).toBe(false);
     });
+  });
+});
+
+describe('PatchToolArea against the real store (PEWORK-2405)', () => {
+  const photo = (locked = false): Layer => ({
+    id: 'photo',
+    name: 'Photo',
+    isBedrock: false,
+    tmpCanvas: new OffscreenCanvas(size.width, size.height),
+    bitmap: null,
+    visible: true,
+    opacity: 1,
+    locked,
+    blendMode: 'source-over',
+    order: 0,
+    pos: { x: 0, y: 0, ...size },
+    presentationBounds: null,
+    operations: [],
+  });
+  const selection = {
+    id: 'selection',
+    isActive: true,
+    points: [
+      [
+        { x: 50, y: 50 },
+        { x: 150, y: 50 },
+        { x: 150, y: 150 },
+        { x: 50, y: 150 },
+      ],
+    ],
+    pos: { x: 50, y: 50, width: 100, height: 100 },
+  };
+  let refuse = false;
+
+  beforeEach(() => {
+    refuse = false;
+    currentToolArgs.value = { toolName: 'patch', diffusion: 4 };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(toolProcessors.patch, 'imageProcessor').mockImplementation(() => () => {
+      if (refuse) throw new Error('refused patch');
+      return [new OffscreenCanvas(size.width, size.height)] as unknown as ToolResult;
+    });
+  });
+
+  const mountPatch = (locked = false) => {
+    mount('patch', { photo: photo(locked) }, 'photo');
+    act(() =>
+      live().dispatch({ type: 'BATCH_UPDATES', payload: { selections: [selection], activeSelectionId: 'selection' } })
+    );
+  };
+  const preview = () => live().store.previewLayers.current.photo;
+  /** A preview somebody else staged on the same layer after this gesture's. */
+  const stageAnother = () => {
+    const other = { layer: live().store.layers.photo!, baseLayer: live().store.layers.photo! };
+    live().store.previewLayers.current.photo = other;
+    return other;
+  };
+  const escape = () => act(() => void fireEvent.keyDown(window, { key: 'Escape' }));
+
+  it('returning to the start drops only the preview this drag staged', () => {
+    mountPatch();
+    press(60, 60);
+    drag(90, 60);
+    expect(preview()).toBeDefined();
+    const other = stageAnother();
+
+    drag(60, 60);
+    release(60, 60);
+
+    expect(preview()).toBe(other);
+    expect(live().store.history).toEqual([]);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('a refused draft gives the drag nothing to cancel', () => {
+    mountPatch();
+    press(60, 60);
+    const other = stageAnother();
+    refuse = true;
+    drag(90, 60);
+
+    drag(60, 60);
+    release(60, 60);
+
+    expect(preview()).toBe(other);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('a refusal after an accepted draft still retires that draft, and the next drag commits once', async () => {
+    mountPatch();
+    press(60, 60);
+    drag(90, 60);
+    refuse = true;
+    drag(100, 60);
+    escape();
+
+    expect(preview()).toBeUndefined();
+    expect(live().store.history).toEqual([]);
+
+    refuse = false;
+    press(60, 60, 2);
+    drag(90, 60, 2);
+    // The commit releases the claim a microtask after the pointer.
+    await act(async () => release(90, 60, 2));
+
+    expect(live().store.history).toHaveLength(1);
+    expect(preview()).toBeUndefined();
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('Escape abandons the drag, and its release then writes nothing', () => {
+    mountPatch();
+    press(60, 60);
+    drag(90, 60);
+
+    escape();
+
+    expect(preview()).toBeUndefined();
+    expect(isDocumentGestureOpen()).toBe(false);
+    release(90, 60);
+    expect(live().store.history).toEqual([]);
+  });
+
+  it('a locked layer starts no gesture and stages nothing', () => {
+    mountPatch(true);
+
+    press(60, 60);
+
+    expect(isDocumentGestureOpen()).toBe(false);
+    drag(90, 60);
+    expect(preview()).toBeUndefined();
   });
 });

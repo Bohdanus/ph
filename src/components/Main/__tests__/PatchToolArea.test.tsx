@@ -46,6 +46,7 @@ const state = vi.hoisted(() => ({
   tempUpdateLayer: vi.fn(),
   updateLayerByTool: vi.fn(),
   cancelLayerPreview: vi.fn(),
+  previewLayers: { current: {} as Record<string, object> },
   toolArgs: {
     toolName: 'patch',
     diffusion: 4,
@@ -82,6 +83,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       layers: state.layers,
       selections: state.selections,
       totalSize: state.totalSize,
+      previewLayers: state.previewLayers,
     },
     vi.fn(),
   ],
@@ -162,7 +164,17 @@ describe('PatchToolArea', () => {
     state.getLocalCoords.mockImplementation((event: PointerEvent) => ({ x: event.clientX, y: event.clientY }));
     state.setPointerCapture.mockClear();
     state.releasePointerCapture.mockClear();
-    state.tempUpdateLayer.mockClear();
+    state.previewLayers.current = {};
+    state.cancelLayerPreview.mockReset();
+    // As the real one: the layer's slot is emptied.
+    state.cancelLayerPreview.mockImplementation((id: string) => {
+      delete state.previewLayers.current[id];
+    });
+    state.tempUpdateLayer.mockReset();
+    state.tempUpdateLayer.mockImplementation(({ id }: { id: string }) => {
+      state.previewLayers.current[id] = {};
+      return true;
+    });
     state.updateLayerByTool.mockClear();
     state.cancelLayerPreview.mockClear();
   });
@@ -421,6 +433,7 @@ describe('PatchToolArea', () => {
       const { area, rerender } = renderArea();
 
       fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 65, clientY: 70 });
       const originalLayer = state.layers['layer-1']!;
       state.layers = {
         ...state.layers,
@@ -430,7 +443,7 @@ describe('PatchToolArea', () => {
       fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 80 });
       fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 80 });
 
-      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.tempUpdateLayer).toHaveBeenCalledTimes(1);
       expect(state.updateLayerByTool).not.toHaveBeenCalled();
       expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
       expect(isDocumentGestureOpen()).toBe(false);
@@ -532,6 +545,42 @@ describe('PatchToolArea', () => {
       expect(isDocumentGestureOpen()).toBe(false);
     });
 
+    it.each([
+      ['measuring the release point', () => state.getLocalCoords],
+      ['releasing the pointer capture', () => state.releasePointerCapture],
+    ])('writes nothing when the claim is taken while %s, and drops its preview', async (_, during) => {
+      const { area } = renderArea();
+      const down = { button: 0, pointerId: 1, clientX: 60, clientY: 60 };
+      const moved = { button: 0, pointerId: 1, clientX: 90, clientY: 90 };
+      fireEvent.pointerDown(area, down);
+      fireEvent.pointerMove(area, moved);
+      during().mockImplementationOnce((event: PointerEvent) => {
+        resetDocumentGestures();
+        return { x: event?.clientX, y: event?.clientY };
+      });
+
+      fireEvent.pointerUp(area, moved);
+
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+      expect(state.cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('layer-1');
+    });
+
+    it('drops the preview a commit staged for itself and then did not publish', async () => {
+      state.updateLayerByTool.mockImplementationOnce(() => {
+        state.previewLayers.current['layer-1'] = {};
+        return Promise.resolve(false);
+      });
+      const { area } = renderArea();
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
+      fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 70 });
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
+    });
+
     it('releases the claim even when refused-preview cleanup throws', async () => {
       const error = new Error('injected preview cleanup failure');
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -542,6 +591,7 @@ describe('PatchToolArea', () => {
       const { area } = renderArea();
       try {
         fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+        fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
         fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 70, clientY: 70 });
         await act(async () => {
           await Promise.resolve();
@@ -790,6 +840,7 @@ describe('PatchToolArea', () => {
       const { area } = renderArea();
 
       fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 70, clientY: 70 });
       fireEvent.pointerCancel(area, { pointerId: 1 });
 
       expect(state.cancelLayerPreview).toHaveBeenCalledWith('layer-1');
