@@ -13,11 +13,14 @@ import {
 } from '../delivery-receipt.mjs';
 import {
   buildDeliveryReceipt,
+  buildPrimaryDeliveryReport,
   DELIVERY_RECEIPT_SCHEMA,
   isFullSha,
   oneLineReason,
+  PRIMARY_DELIVERY_REPORT_SCHEMA,
   renderDeliveryReceipt,
 } from '../lib/delivery-receipt.mjs';
+import { ROLE_POLICY } from '../lib/repository-roles.mjs';
 
 const sha = (n) => n.toString(16).padStart(40, '0');
 const A = sha(1); // the history: A <- B <- C <- D (the candidate is C), and E branches off B
@@ -65,6 +68,101 @@ const run = (id, headSha, jobs, extra = {}) => ({
 });
 const ci = (runs, required = ['CI checks'], extra = {}) => ({ access: 'direct', required, runs, ...extra });
 const missingFor = (r, obligation) => r.missing.find((item) => item.obligation === obligation);
+
+describe('PEWORK-2243 dormant primary delivery report', () => {
+  const policy = { ...ROLE_POLICY, mode: 'single-primary' };
+  // Deliberately swap the conventional names. Only the repository identity assigns the role.
+  const remote = (name, identity) => {
+    const url = `https://${identity}.git`;
+    return { name, fetchUrls: [url], pushUrls: [url] };
+  };
+  const primary = remote('mirror', policy.primary);
+  const release = remote('origin', policy.release);
+  const observation = (identity, { name }, revision, extra = {}) =>
+    seen(revision, { repositoryIdentity: identity, remote: name, ...extra });
+  const dev = (revision, extra) => observation(policy.primary, primary, revision, extra);
+  const released = (revision, extra) => observation(policy.release, release, revision, extra);
+  const report = (observed, overrides) =>
+    buildPrimaryDeliveryReport({
+      policy,
+      remotes: [release, primary],
+      ticket: 'PEWORK-2243',
+      attempt: 1,
+      candidate: C,
+      isAncestor,
+      now: at,
+      observed,
+      ...overrides,
+    });
+
+  it('keeps the existing report schema and both legacy publisher obligations', () => {
+    const value = receipt({ observed: { local: seen(C), origin: seen(C), mirror: seen(B) } });
+    expect(value).toMatchObject({
+      schema: 'delivery-receipt/1',
+      delivery: { status: 'origin-only' },
+      reportOnly: true,
+    });
+    expect(value.missing.map(({ obligation }) => obligation)).toEqual(['mirror']);
+    expect(() => report({ primary: dev(C) }, { policy: ROLE_POLICY })).toThrow(/legacy mode/);
+  });
+
+  it.each([
+    ['lagging', released(B)],
+    ['absent', null],
+    ['unavailable', released(C, { visibility: 'unavailable' })],
+  ])('reports primary containment independently of a %s release endpoint', (_, releaseObservation) => {
+    const value = report({ primary: dev(D), release: releaseObservation });
+    expect(value).toMatchObject({
+      schema: PRIMARY_DELIVERY_REPORT_SCHEMA,
+      reportOnly: true,
+      roles: { version: 1, mode: 'single-primary', primary: policy.primary, release: policy.release },
+      delivery: { status: 'primary-contained', unknown: [] },
+      proof: 'no-required-result-named',
+      missing: [],
+    });
+    expect(value.endpoints.primary.state).toBe('contains-candidate');
+    expect(renderDeliveryReceipt(value)).toMatch(/release\s+\S+/);
+    expect(renderDeliveryReceipt(value)).not.toMatch(/missing release|publish to the mirror/);
+  });
+
+  it('can report a primary-only configured repository', () => {
+    const value = report({ primary: dev(C), release: released(C) }, { remotes: [primary] });
+    expect(value.delivery.status).toBe('primary-contained');
+    expect(value.endpoints.release.state).toBe('unverified');
+    expect(value.missing).toEqual([]);
+  });
+
+  it.each([
+    ['lagging', dev(B), 'primary-not-contained'],
+    ['diverged', dev(E), 'primary-not-contained'],
+    ['absent', null, 'primary-unverified'],
+    ['different repository', released(C), 'primary-unverified'],
+    ['different remote', dev(C, { remote: release.name }), 'primary-unverified'],
+    ['held', dev(C, { status: 'held' }), 'primary-unverified'],
+    ['unknown ancestry', dev(sha(999)), 'primary-unverified'],
+  ])('cannot promote a release or local hit while the primary is %s', (_, primaryObservation, status) => {
+    const value = report({ local: seen(C), primary: primaryObservation, release: released(C) });
+    expect(value.delivery.status).toBe(status);
+    expect(value.proof).toBe('incomplete');
+    expect(value.missing.map(({ obligation }) => obligation)).toEqual(['primary']);
+  });
+
+  it('refuses ambiguous role resolution instead of trusting a matching SHA', () => {
+    expect(() => report({ primary: dev(C) }, { remotes: [primary, { ...primary, name: 'another' }] })).toThrow(
+      /more than one remote/
+    );
+  });
+
+  it('reports named CI separately from primary containment', () => {
+    const observed = { primary: dev(C) };
+    const stale = report(observed, { ci: ci([run(1, B, [['CI checks', 'success']])]) });
+    expect(stale.delivery.status).toBe('primary-contained');
+    expect(stale.proof).toBe('incomplete');
+    expect(stale.missing.map(({ obligation }) => obligation)).toEqual(['CI checks']);
+    const current = report(observed, { ci: ci([run(2, C, [['CI checks', 'success']])]) });
+    expect(current).toMatchObject({ proof: 'observed-and-ci-passed', reportOnly: true, missing: [] });
+  });
+});
 
 describe('endpoints: where the candidate actually is', () => {
   it('each endpoint exactly at the candidate is delivered', () => {

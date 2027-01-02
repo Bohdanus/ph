@@ -12,8 +12,12 @@
  * fixtures. `scripts/delivery-receipt.mjs` gathers the observations for real.
  */
 
+import { resolvePrimaryRemote, ROLE_POLICY } from './repository-roles.mjs';
+
 export const DELIVERY_RECEIPT_SCHEMA = 'delivery-receipt/1';
+export const PRIMARY_DELIVERY_REPORT_SCHEMA = 'primary-delivery-report/1';
 export const ENDPOINTS = Object.freeze(['local', 'origin', 'mirror']);
+const PRIMARY_ENDPOINTS = Object.freeze(['local', 'primary', 'release']);
 const FULL_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const TICKET = /^[A-Z][A-Z0-9]*-[0-9]+$/;
 
@@ -86,6 +90,13 @@ function summarizeDelivery(endpoints) {
   else if (mirror === 'yes') status = 'mirror-only';
   else status = local === 'yes' ? 'local-only' : 'not-delivered';
   return { status, unknown };
+}
+
+function summarizePrimary(endpoints) {
+  const primary = reach(endpoints.primary);
+  if (primary === 'yes') return { status: 'primary-contained', unknown: [] };
+  if (primary === 'no') return { status: 'primary-not-contained', unknown: [] };
+  return { status: 'primary-unverified', unknown: ['primary'] };
 }
 
 /**
@@ -303,6 +314,7 @@ const NEXT_STEP = {
   local: 'author: land the candidate on local main',
   origin: 'sole publisher: publish the candidate to origin',
   mirror: 'sole publisher: publish to the mirror (or report the mirror hold)',
+  primary: 'sole publisher: verify the candidate on the primary repository',
 };
 
 /**
@@ -310,15 +322,52 @@ const NEXT_STEP = {
  * receipt? }`), `isAncestor(ancestor, descendant)` answers `true | false | null`, and `ci` is
  * `{ access: 'direct' | 'restricted-receipt' | 'unavailable', required: [name], runs: [run], truncated?: boolean }`.
  */
-export function buildDeliveryReceipt({
-  ticket,
-  attempt = null,
-  candidate,
-  observed = {},
-  isAncestor,
-  ci = {},
-  now = null,
-}) {
+export function buildDeliveryReceipt(input) {
+  return buildReport(input, {
+    schema: DELIVERY_RECEIPT_SCHEMA,
+    names: ENDPOINTS,
+    requiredEndpoints: ['origin', 'mirror'],
+    summarize: summarizeDelivery,
+    proven: 'delivered-and-proven',
+  });
+}
+
+/**
+ * Dormant report for the single-primary role policy. Role resolution uses the publisher's shared
+ * resolver. Each remote observation names its resolved repository and remote. The report records
+ * containment only. Its inputs and output cannot authorize a merge, publish, or dependency pickup.
+ */
+export function buildPrimaryDeliveryReport({ policy = ROLE_POLICY, remotes, observed = {}, ...input }) {
+  const roles = resolvePrimaryRemote(remotes, policy);
+  const report = buildReport(
+    { ...input, observed },
+    {
+      schema: PRIMARY_DELIVERY_REPORT_SCHEMA,
+      names: PRIMARY_ENDPOINTS,
+      requiredEndpoints: ['primary'],
+      summarize: summarizePrimary,
+      proven: 'observed-and-ci-passed',
+      bindings: {
+        primary: { identity: roles.primary.identity, names: [roles.primary.name] },
+        release: { identity: roles.release.identity, names: roles.release.remotes },
+      },
+    }
+  );
+  return {
+    ...report,
+    roles: {
+      version: roles.version,
+      mode: roles.mode,
+      primary: roles.primary.identity,
+      release: roles.release.identity,
+    },
+  };
+}
+
+function buildReport(
+  { ticket, attempt = null, candidate, observed = {}, isAncestor, ci = {}, now = null },
+  { schema, names, requiredEndpoints, summarize, proven, bindings = {} }
+) {
   if (!TICKET.test(String(ticket))) throw new Error('ticket must look like PEWORK-123');
   if (!isFullSha(candidate)) throw new Error('candidate must be an exact full SHA');
   if (attempt !== null && !(Number.isSafeInteger(attempt) && attempt >= 1))
@@ -326,8 +375,18 @@ export function buildDeliveryReceipt({
   if (typeof isAncestor !== 'function') throw new Error('isAncestor must be a function');
 
   const endpoints = {};
-  for (const name of ENDPOINTS) endpoints[name] = classifyEndpoint(observed[name], candidate, isAncestor);
-  const delivery = summarizeDelivery(endpoints);
+  for (const name of names) {
+    const observation = observed[name];
+    const binding = bindings[name];
+    const wrongRepository =
+      observation != null &&
+      binding &&
+      (observation.repositoryIdentity !== binding.identity || !binding.names.includes(observation.remote));
+    endpoints[name] = wrongRepository
+      ? { state: 'unverified', reason: 'observation does not match the repository and remote resolved for this role' }
+      : classifyEndpoint(observation, candidate, isAncestor);
+  }
+  const delivery = summarize(endpoints);
 
   const access = ci.access ?? 'direct';
   if (!['direct', 'restricted-receipt', 'unavailable'].includes(access))
@@ -345,7 +404,7 @@ export function buildDeliveryReceipt({
   );
 
   const missing = [];
-  for (const name of ['origin', 'mirror']) {
+  for (const name of requiredEndpoints) {
     const state = endpoints[name].state;
     if (!REACHED.has(state)) missing.push({ obligation: name, state, next: NEXT_STEP[name] });
   }
@@ -377,10 +436,10 @@ export function buildDeliveryReceipt({
   let proof;
   if (missing.length > 0) proof = 'incomplete';
   else if (required.length === 0) proof = 'no-required-result-named';
-  else proof = 'delivered-and-proven';
+  else proof = proven;
 
   return {
-    schema: DELIVERY_RECEIPT_SCHEMA,
+    schema,
     reportOnly: true,
     ticket,
     attempt,
@@ -410,7 +469,8 @@ export function renderDeliveryReceipt(receipt) {
     `Delivery receipt: ${receipt.ticket}${receipt.attempt ? ` attempt ${receipt.attempt}` : ''} candidate ${receipt.candidate}`,
     `proof: ${receipt.proof}; delivery: ${receipt.delivery.status}${receipt.delivery.unknown.length ? ` (unknown: ${receipt.delivery.unknown.join(', ')})` : ''}`,
   ];
-  for (const name of ENDPOINTS) {
+  const names = receipt.schema === PRIMARY_DELIVERY_REPORT_SCHEMA ? PRIMARY_ENDPOINTS : ENDPOINTS;
+  for (const name of names) {
     const endpoint = receipt.endpoints[name];
     lines.push(
       `  ${name.padEnd(6)} ${endpoint.state}${endpoint.sha ? ` ${short(endpoint.sha)}` : ''}${endpoint.at ? ` at ${endpoint.at}` : ''}${endpoint.source && endpoint.source !== 'direct' ? ` [${endpoint.source}]` : ''}${endpoint.reason ? ` - ${endpoint.reason}` : ''}`
