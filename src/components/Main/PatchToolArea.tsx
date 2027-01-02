@@ -144,6 +144,8 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     }
   };
 
+  const mayStillWrite = (state: DragState) => holdsDocumentGesture(state.receipt) && isDragContextCurrent(state);
+
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!enabled || event.button !== 0 || !activeLayerId || !activeLayer || !selection || !origin || dragRef.current)
       return;
@@ -199,11 +201,13 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
   const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    if (!holdsDocumentGesture(state.receipt) || !isDragContextCurrent(state)) {
+    // Reading geometry can re-enter, so the claim and the document are asked after it.
+    const point = getLocalCoords(event);
+    if (!mayStillWrite(state)) {
       cancel(event);
       return;
     }
-    const patch = patchAt(getLocalCoords(event), state);
+    const patch = patchAt(point, state);
     if (!patch) {
       dropOwnPreview(state.layerId);
       return;
@@ -214,11 +218,12 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
   const finish = async (event: PointerEvent<HTMLDivElement>) => {
     const state = dragRef.current;
     if (!state || state.pointerId !== event.pointerId) return;
-    if (!holdsDocumentGesture(state.receipt) || !isDragContextCurrent(state)) {
+    const point = getLocalCoords(event);
+    if (!mayStillWrite(state)) {
       cancel(event);
       return;
     }
-    const patch = patchAt(getLocalCoords(event), state);
+    const patch = patchAt(point, state);
     if (!patch) {
       cancel(event);
       return;
@@ -228,6 +233,8 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     let committed = false;
     try {
       releaseCapturedPointer(state.pointerTarget, state.pointerId);
+      // Releasing capture can run listeners too: ask again right before the write.
+      if (!mayStillWrite(state)) return;
       // The writer stages a preview of its own before it can refuse or throw, all before it first yields.
       const pending = gesturePreview.write(() => updateLayerByTool({ id: state.layerId, toolArgs: patch }));
       ownsPreview = gesturePreview.own();
