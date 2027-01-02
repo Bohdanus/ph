@@ -13,7 +13,8 @@
  *
  * WHO FREES THE COPY. This module makes each copy, so it frees it: once the copy is replaced, its photo is closed or the
  * carousel goes, and the last encode reading it has given it back (`ThumbnailRequest.borrow`). The document canvas and
- * any other source are never touched.
+ * any other source are never touched. A reset that does not take, here or on a copy that failed, stays owed to the page
+ * (PEWORK-2380): no further copy is taken until a retry confirms it.
  *
  * A COPY THAT FAILS IS NOT AN ERROR OF THE EDITOR. It is taken in an effect of a component that no ErrorBoundary covers,
  * so nothing may escape: the tile keeps its last thumbnail, and that paint is not tried again, only the next one.
@@ -23,13 +24,8 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { paintedDocument } from '../../contexts/painted-document.ts';
 import { isSecondPhotoOpenFeatureEnabled } from '../../contexts/second-photo-open-admission.ts';
-import {
-  pageStart,
-  releaseCanvas,
-  thumbnailSize,
-  usePhotoThumbnails,
-  type ThumbnailRequest,
-} from './photoThumbnail.ts';
+import { retireScratch } from '../../contexts/retire-scratch.ts';
+import { pageStart, thumbnailSize, usePhotoThumbnails, type ThumbnailRequest } from './photoThumbnail.ts';
 
 type Session = Readonly<{ id: string; data: Readonly<{ documentId: string }> }>;
 
@@ -51,13 +47,13 @@ function lend(canvas: HTMLCanvasElement): Pick<Copy, 'borrow' | 'retire'> {
         if (!held) return;
         held = false;
         readers -= 1;
-        if (retired && readers === 0) releaseCanvas(canvas);
+        if (retired && readers === 0) retireScratch(canvas);
       };
     },
     retire: () => {
       if (retired) return;
       retired = true;
-      if (readers === 0) releaseCanvas(canvas);
+      if (readers === 0) retireScratch(canvas);
     },
   };
 }
@@ -173,7 +169,7 @@ function shrink(canvas: HTMLCanvasElement): HTMLCanvasElement | null {
     console.error('Unable to copy the photo for its thumbnail', error);
     return null;
   } finally {
-    if (copy && !drawn) releaseCanvas(copy);
+    if (copy && !drawn) retireScratch(copy);
   }
 }
 
