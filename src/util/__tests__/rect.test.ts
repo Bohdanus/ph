@@ -592,7 +592,18 @@ describe('calculateNewRect', () => {
     const below = imageSize.height;
     expect(emptied('point', 0, below - 200, below + 100)).toMatchObject({ y1: below - 65, y2: below - 35 });
     // Nor is it cut at the right edge.
-    expect(emptied('point', 0, 100, 220, 20, imageSize.width + 40)).toMatchObject({ x1: 39, x2: imageSize.width + 41 });
+    expect(emptied('point', 0, 100, 220, 20, imageSize.width + 40)).toMatchObject({ x1: 40, x2: imageSize.width + 40 });
+    // Sizes changed one after another over an empty box never widen it, even against the left edge.
+    let held = { x1: 0, y1: 100, x2: 100, y2: 220 };
+    for (const size of [20, 60, 20, 60]) {
+      const next = calculateNewRect(
+        { ...baseArgs, text: '', fontSize: size, lineHeight: 1, rect: held, align: 'left' } as TextToolArgs,
+        makeCanvasRef(0),
+        imageSize
+      )!;
+      expect(next).toMatchObject({ x1: 0, x2: 100 });
+      held = next;
+    }
     // A box wholly left of the canvas is held at its edge, never turned inside out.
     const outside = calculateNewRect(
       { ...baseArgs, text: '', rect: { x1: -300, y1: 100, x2: -200, y2: 220 } } as TextToolArgs,

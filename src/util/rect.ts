@@ -309,14 +309,19 @@ export const calculateNewRect = (
     // Typing keeps a point box centred (below), so an emptied one that already has a height keeps that centre, whether the
     // line left is shorter or taller than it (PEWORK-2393). A click has no height, and its line starts where it was pressed.
     // The centre is the draft's own: the trimmed box has lost the part of it past the canvas, which typed point text keeps.
-    let top = draft.y1;
-    let right = draft.x2;
+    let { x1: left, x2: right, y1: top } = draft;
     if (!isParagraph && rect.y1 !== rect.y2) {
       const centred = (rect.y1 + rect.y2 - lineBox) / 2;
       top = isTurned ? centred : clampEdge(centred, imageSize.height);
-      right = Math.max(draft.x2, Math.max(rect.x1, rect.x2) + inset);
     }
-    const oneLine = { ...draft, x2: right, y1: top, y2: top + lineBox };
+    // A box that has a width keeps its sides: the inset is for a click, and added again on every call it would widen the
+    // box. Upright, it is held at the left edge as typed point text is.
+    if (!isParagraph && rect.x1 !== rect.x2) {
+      const start = Math.min(rect.x1, rect.x2);
+      left = isTurned ? start : clampEdge(start, imageSize.width);
+      right = Math.max(left, rect.x1, rect.x2);
+    }
+    const oneLine = { ...draft, x1: left, x2: right, y1: top, y2: top + lineBox };
     // Measured from the dragged box, so widening to the minimum is held still along with the new height.
     return holdsFirstLine ? keepTurnedBoxStill(dragged, oneLine, angle) : oneLine;
   }
