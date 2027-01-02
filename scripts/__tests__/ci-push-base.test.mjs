@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
 
-import { CANDIDATE_LIMIT, selectPushBase } from '../ci-push-base.mjs';
+import { CANDIDATE_LIMIT, selectPushBase, selectPushBoundary } from '../ci-push-base.mjs';
 
 const sha = (n) => n.toString(16).padStart(40, '0');
 const run = (n, conclusion = 'success') => ({ id: n, head_sha: sha(n), conclusion });
@@ -46,6 +46,23 @@ describe('selectPushBase', () => {
   });
 });
 
+describe('selectPushBoundary', () => {
+  const boundary = (before, runs) => selectPushBoundary({ before: sha(before), runs, isAncestor });
+
+  it('adds only the replaced pushes, even when no run passed its checks', () => {
+    const runs = [run(8, 'cancelled'), { ...run(7, null), status: 'in_progress' }, run(3, 'failure')];
+    expect(boundary(8, runs)).toBe(sha(7));
+    expect(boundary(8, [run(8, 'cancelled'), run(3, 'failure')])).toBe(sha(3));
+  });
+
+  it('counts a run still waiting for a runner, and keeps the push range otherwise', () => {
+    expect(boundary(8, [{ ...run(8, null), status: 'queued' }])).toBe(sha(8));
+    expect(boundary(8, [{ ...run(8, null), status: 'pending' }, run(6)])).toBe(sha(6));
+    expect(boundary(8, [])).toBe(sha(8));
+    expect(boundary(0, [run(5)])).toBe(sha(0));
+  });
+});
+
 describe('ci.yml', () => {
   const workflow = parseYaml(readFileSync(join(import.meta.dirname, '../../.github/workflows/ci.yml'), 'utf8'));
   const steps = workflow.jobs['ci-checks'].steps;
@@ -58,6 +75,9 @@ describe('ci.yml', () => {
     expect(env).toContain('${{ steps.push-base.outputs.base }}');
     expect(env).toContain('${{ steps.push-base.outputs.base || github.event.before }}');
     expect(workflow.jobs['ci-checks'].permissions).toEqual({ contents: 'read', actions: 'read' });
+    // Resolved before the install, so a broken dependency tree still leaves the failure boundary.
+    expect(steps.indexOf(base)).toBeLessThan(steps.findIndex((step) => step.run === 'npm ci'));
+    expect(workflow.jobs['capture-push-boundary'].if).toContain("needs.ci-checks.outputs.boundary != ''");
   });
 
   it('shares one group between main pushes and cancels a running run only for a pull request', () => {

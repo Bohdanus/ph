@@ -30,9 +30,9 @@ export const BATCH_FILE = 'ph-publication-batch.json';
 /** Version the local CI disposition separately so unresolved version-2 push proofs keep their existing meaning. */
 export const CI_PRECONDITION_VERSION = 1;
 /** Exact reviewed ci.yml blob: a main push in this workflow never cancels a running run; it may replace a waiting one. */
-export const NON_CANCELLING_CI_WORKFLOW_BLOB = 'e27139c2f4efe0a4a4469708b9aadb25aca1029d';
+export const NON_CANCELLING_CI_WORKFLOW_BLOB = '2c89a9610d006d8c7bcfe0c510bce3472a6b7ad6';
 /** The full reviewed workflow directory; another workflow can share a concurrency group with ci.yml. */
-export const NON_CANCELLING_WORKFLOWS_TREE = '0e258d2ea66d948355720f4870874d8123657123';
+export const NON_CANCELLING_WORKFLOWS_TREE = '83decaec96f5c299ac90b6187343fed451a9a200';
 /** The lease `createPublicationGuard` holds for the whole publication. */
 export const LEASE_FILE = 'ph-publication.lock';
 /** Names the batch a push belongs to. It grants nothing by itself: every fact is checked against the proof. */

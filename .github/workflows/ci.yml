@@ -58,9 +58,10 @@ jobs:
   # ci-push-boundary-rollout:v1
   capture-push-boundary:
     name: Capture main push boundary
-    # After `CI checks` only for its push base: a replaced push's commits belong to this run's range too.
+    # After `CI checks` only for the boundary it resolved: a replaced push's commits belong to this run too. Without
+    # one there is no receipt, so attribution reports the range as unknown rather than too narrow.
     needs: ci-checks
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-checks.outputs.boundary != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     continue-on-error: true
@@ -68,7 +69,7 @@ jobs:
     steps:
       - name: Write push event receipt
         env:
-          PUSH_BASE: ${{ needs.ci-checks.outputs.base }}
+          PUSH_BOUNDARY: ${{ needs.ci-checks.outputs.boundary }}
         shell: bash
         run: |
           set -euo pipefail
@@ -79,7 +80,7 @@ jobs:
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
           const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
-          const before = process.env.PUSH_BASE || event.before;
+          const before = process.env.PUSH_BOUNDARY;
           if (
             process.env.GITHUB_EVENT_NAME !== 'push' ||
             process.env.GITHUB_REF !== 'refs/heads/main' ||
@@ -130,7 +131,7 @@ jobs:
       contents: read
       actions: read
     outputs:
-      base: ${{ steps.push-base.outputs.base }}
+      boundary: ${{ steps.push-base.outputs.boundary }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -154,9 +155,6 @@ jobs:
           node-version-file: '.nvmrc'
           cache: 'npm'
 
-      - name: Install dependencies
-        run: npm ci
-
       - name: Resolve the push base
         id: push-base
         if: ${{ github.event_name == 'push' }}
@@ -165,6 +163,9 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
         shell: bash
         run: node scripts/ci-push-base.mjs --before "$PUSH_BEFORE"
+
+      - name: Install dependencies
+        run: npm ci
 
       - name: Reject new line-number citations
         # The batch base is the pull request's base commit, or the push's `before`. A mirror dispatch carries no
