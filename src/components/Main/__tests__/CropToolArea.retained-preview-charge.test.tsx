@@ -212,4 +212,149 @@ describe('Crop retained-pixel preview charge (PEWORK-2347)', () => {
     // The layer's own bitmap is borrowed: nothing here closes or resizes it.
     expect([bitmap.width, bitmap.height, bitmap.close.mock.calls.length]).toEqual([880, 700, 0]);
   });
+
+  /** A frame before the crop that makes the recovery preview 960 x 720. */
+  function grow(view: ReturnType<typeof mountAndPaint>) {
+    store.history = [
+      {
+        actionName: SET_DOCUMENT_FRAME_ACTION,
+        args: { previousFrame: { x: 0, y: 0, width: 960, height: 720 }, nextFrame: CURRENT_FRAME },
+      },
+    ];
+    view.rerender(<CropToolArea className="crop" overlayCtxRef={{ current: null }} />);
+  }
+
+  const GROWN = 960 * 720 * 4;
+  const backing = (canvas: HTMLCanvasElement) => [canvas.width, canvas.height];
+  const pageIsFree = () => {
+    const release = openPhysicalScope().holdHeavy('next');
+    release?.();
+    return release !== null;
+  };
+
+  it('moves the charge to the larger backing before the shown canvas grows', () => {
+    const ledger = ledgerOf(20 * SURFACE);
+    const view = mountAndPaint();
+
+    grow(view);
+
+    expect(backing(view.preview()!)).toEqual([960, 720]);
+    expect(ledger.snapshot().liveBytes).toBe(2 * GROWN);
+    view.unmount();
+    expect(ledger.snapshot().liveBytes).toBe(0);
+  });
+
+  it.each(['drawImage', 'clearRect'] as const)(
+    'empties the grown canvas and its charge when %s throws on screen',
+    (call) => {
+      const ledger = ledgerOf(20 * SURFACE);
+      const view = mountAndPaint();
+      const shown = view.preview()!;
+      vi.mocked(contexts.get(shown)![call] as () => void).mockImplementationOnce(() => {
+        throw new Error('presentation refused');
+      });
+      vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      grow(view);
+
+      expect(backing(shown)).toEqual([1, 1]);
+      expect(shown.style.visibility).toBe('hidden');
+      expect(ledger.snapshot().liveBytes).toBe(0);
+      expect(pageIsFree()).toBe(true);
+    }
+  );
+
+  it('keeps the previous preview and its charge when the larger one cannot be charged', () => {
+    const ledger = ledgerOf(20 * SURFACE);
+    const view = mountAndPaint();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reserve = ledger.tryReserve.bind(ledger);
+    vi.spyOn(ledger, 'tryReserve').mockImplementation((...input) => {
+      const granted = reserve(...input);
+      if (granted.ok && input[0] > 0) {
+        vi.spyOn(granted.reservation, 'materialize').mockImplementationOnce(() => {
+          throw new Error('materialize refused');
+        });
+      }
+      return granted;
+    });
+
+    grow(view);
+
+    expect(backing(view.preview()!)).toEqual([880, 700]);
+    expect(ledger.snapshot().liveBytes).toBe(2 * SURFACE);
+    expect(pageIsFree()).toBe(true);
+    view.unmount();
+    expect(ledger.snapshot().liveBytes).toBe(0);
+  });
+
+  it('keeps the larger charge while the shown canvas can neither grow nor be reset, and retries', () => {
+    const ledger = ledgerOf(20 * SURFACE);
+    const view = mountAndPaint();
+    const shown = view.preview()!;
+    let refuse = true;
+    Object.defineProperty(shown, 'width', {
+      configurable: true,
+      get: () => widthProperty.get!.call(shown) as number,
+      set: (width: number) => {
+        if (refuse) throw new Error('resize refused');
+        widthProperty.set!.call(shown, width);
+      },
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    grow(view);
+
+    expect(shown.style.visibility).toBe('hidden');
+    expect(ledger.snapshot().liveBytes).toBe(2 * GROWN);
+    expect(pageIsFree()).toBe(false);
+    refuse = false;
+    expect(pageIsFree()).toBe(true);
+    expect(backing(shown)).toEqual([1, 1]);
+    expect(ledger.snapshot().liveBytes).toBe(0);
+  });
+
+  it('frees the page and owes the reservation when neither the charge nor its return succeeds', () => {
+    const ledger = ledgerOf(20 * SURFACE);
+    const view = mountAndPaint();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const reserve = ledger.tryReserve.bind(ledger);
+    vi.spyOn(ledger, 'tryReserve').mockImplementation((...input) => {
+      const granted = reserve(...input);
+      if (granted.ok && input[0] > 0) {
+        const { reservation } = granted;
+        const fail = reservation.fail.bind(reservation);
+        vi.spyOn(reservation, 'materialize').mockImplementationOnce(() => {
+          throw new Error('materialize refused');
+        });
+        vi.spyOn(reservation, 'fail')
+          .mockImplementationOnce(() => {
+            throw new Error('return refused');
+          })
+          .mockImplementation(fail);
+      }
+      return granted;
+    });
+
+    grow(view);
+
+    expect(backing(view.preview()!)).toEqual([880, 700]);
+    // The retry that admits the next heavy work returns the reservation.
+    expect(pageIsFree()).toBe(true);
+    expect(ledger.snapshot().openReservations).toBe(0);
+    view.unmount();
+    expect(ledger.snapshot().liveBytes).toBe(0);
+  });
+
+  it('allocates nothing inside a release, and renders once after it', async () => {
+    const end = openPhysicalScope().beginRelease();
+
+    const view = mountAndPaint();
+
+    expect(fullSizeWrites()).toEqual([]);
+    expect(layerDraws()).toHaveLength(0);
+    await act(async () => end());
+    expect(layerDraws()).toHaveLength(1);
+    expect(view.preview()!.style.visibility).toBe('');
+  });
 });

@@ -43,7 +43,12 @@ import {
   type WorkspaceMemoryLedger,
   workspaceMemoryHasAllocation,
 } from '../../engine/memory/architecture-workspace-memory-ledger.ts';
-import { reserveForHolder, type HolderLease, type PendingHolder } from '../../engine/memory/workspace-holder-lease.ts';
+import {
+  reserveForHolderWithScratch,
+  type HolderLease,
+  type PendingHolder,
+  type ScratchHold,
+} from '../../engine/memory/workspace-holder-lease.ts';
 
 type cropToolAreaProps = {
   className?: string;
@@ -249,6 +254,8 @@ type PreviewHold = {
   layers: unknown;
   ledger: WorkspaceMemoryLedger | null;
   lease: HolderLease | null;
+  /** The reservation, while it has not become the lease. */
+  pending: PendingHolder | null;
 };
 
 /**
@@ -263,11 +270,23 @@ function retirePreview(held: PreviewHold): void {
       canvas.height = 1;
       if (canvas.width > 1 || canvas.height > 1) return false;
     }
-    const { lease, ledger } = held;
-    if (!lease || !ledger) return true;
+    const { lease, ledger, pending } = held;
+    if (!lease || !ledger) {
+      if (pending && pending.state !== 'failed') pending.fail();
+      return true;
+    }
     // A release with an unknown effect is not sent again: the ledger says whether it took.
     if (lease.state === 'uncertain') return !workspaceMemoryHasAllocation(ledger, held);
     lease.release();
+    return true;
+  });
+}
+
+/** The renderer's own surfaces stay charged until nothing else is waiting to be confirmed freed. */
+function settleScratch(scratch: ScratchHold): void {
+  pageView().retire(scratch, () => {
+    if (pageView().hasOtherRetirements(scratch)) return false;
+    scratch.drained();
     return true;
   });
 }
@@ -594,6 +613,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
 
   // Optional presentation: it takes the page before it allocates, and gives way to whatever already holds it.
   useEffect(() => {
+    const page = pageView();
     const previewCanvas = recoveryPreviewCanvasRef.current;
     const dropHeld = () => {
       const held = previewHoldRef.current;
@@ -601,6 +621,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       previewHoldRef.current = null;
       renderedRecoveryPreviewRef.current = null;
       setRenderedRecoveryPreview(null);
+      if (held.shown) held.shown.style.visibility = 'hidden';
       retirePreview(held);
     };
     // The crop no longer has anything to show, or the element it was shown on has gone.
@@ -609,21 +630,23 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     const hideUnlessCurrent = () => {
       if (previewHoldRef.current?.layers !== layers) previewCanvas.style.visibility = 'hidden';
     };
-    const release = pageView().holdHeavy('crop retained preview', { optional: true });
+    const again = () => setPreviewRetry((count) => count + 1);
+    // A release is cleanup of what was already accepted: nothing is allocated or read inside it.
+    if (page.releaseExecuting()) {
+      hideUnlessCurrent();
+      return page.watchReleaseEnd(again);
+    }
+    const release = page.holdHeavy('crop retained preview', { optional: true });
     if (!release) {
       hideUnlessCurrent();
-      return pageView().watchIdle({}, () => setPreviewRetry((count) => count + 1));
+      return page.watchIdle({}, again);
     }
-    let pending: PendingHolder | null = null;
+
     let next: PreviewHold | null = null;
-    // Makes `hold` the owner of what is on screen. The one it replaces gives up its source and its charge.
-    const keep = (hold: PreviewHold) => {
-      const old = previewHoldRef.current;
-      previewHoldRef.current = hold;
-      if (!old || old === hold) return;
-      old.shown = null;
-      retirePreview(old);
-    };
+    let pending: PendingHolder | null = null;
+    let scratch: ScratchHold | null = null;
+    // Set once the canvas on screen is about to change.
+    let presenting = false;
     try {
       const size = documentFrameSize(recoveryPreviewFrame);
       const width = Math.round(size.width * recoveryPreviewBackingScale);
@@ -634,7 +657,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       if (ledger) {
         // Kept: the source and the shown canvas. Transient: the renderer's three surfaces of the same size.
         const bytes = checkedMul(checkedMul(width, height), 4);
-        const reserve = (kept: number) => reserveForHolder(ledger, kept, checkedMul(bytes, 3));
+        const reserve = (kept: number) => reserveForHolderWithScratch(ledger, kept, checkedMul(bytes, 3));
         let granted = reserve(sameSize && held?.lease ? 0 : checkedMul(bytes, 2));
         // A preview of another size is held until its successor is shown, unless the two do not fit together.
         if (!granted.ok && held && !sameSize) {
@@ -647,26 +670,29 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
           hideUnlessCurrent();
           return;
         }
-        pending = granted.pending;
+        ({ pending, scratch } = granted);
       }
-      if (pageView().hasUnsettledMemory()) return;
-      next =
-        held && sameSize
-          ? held
-          : {
-              source: document.createElement('canvas'),
-              shown: previewCanvas,
-              width,
-              height,
-              layers: null,
-              ledger,
-              lease: null,
-            };
+      if (page.hasUnsettledMemory()) return;
+      if (held && sameSize) next = held;
+      else {
+        next = {
+          source: document.createElement('canvas'),
+          shown: previewCanvas,
+          width,
+          height,
+          layers: null,
+          ledger,
+          lease: null,
+          pending,
+        };
+        pending = null;
+      }
       const sourceCanvas = next.source;
 
       const presentPreview = () => {
         const previewContext = previewCanvas.getContext('2d');
         if (!previewContext) return false;
+        presenting = true;
         if (previewCanvas.width !== sourceCanvas.width) previewCanvas.width = sourceCanvas.width;
         if (previewCanvas.height !== sourceCanvas.height) previewCanvas.height = sourceCanvas.height;
         previewContext.setTransform(1, 0, 0, 1, 0, 0);
@@ -682,6 +708,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         );
         previewContext.setTransform(1, 0, 0, 1, 0, 0);
         previewCanvas.style.visibility = '';
+        presenting = false;
         return true;
       };
 
@@ -701,38 +728,60 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         previous !== null &&
         previous.backingScale === recoveryPreviewBackingScale &&
         isEqual(previous.frame, recoveryPreviewFrame);
-      if (!composed) {
-        if (samePreview) presentPreview();
+      if (next === held) {
+        if ((composed || samePreview) && !presentPreview()) return;
+        if (!composed) return;
+      } else {
+        // A failed composition leaves the previous preview as it was.
+        if (!composed) return;
+        if (next.pending) {
+          const acquired = next.pending.acquire(next);
+          if (!acquired.ok) {
+            console.error('The crop preview could not be charged', acquired.message);
+            return;
+          }
+          next.lease = acquired.lease;
+        }
+        // The successor's charge covers the shown canvas before it grows.
+        const old = previewHoldRef.current;
+        previewHoldRef.current = next;
+        if (old) {
+          old.shown = null;
+          retirePreview(old);
+        }
+        if (!presentPreview()) {
+          dropHeld();
+          return;
+        }
       }
-      const presented = composed && presentPreview();
-      // With nothing shown before it, even a failed composition is kept: its canvases have to be answered for.
-      if (presented || !previewHoldRef.current) keep(next);
-      if (!presented) return;
       next.layers = layers;
       const rendered = samePreview
         ? previous
         : { frame: recoveryPreviewFrame, backingScale: recoveryPreviewBackingScale };
       renderedRecoveryPreviewRef.current = rendered;
       setRenderedRecoveryPreview(rendered);
+    } catch (error) {
+      // The overlay is optional: it fails without taking the Crop tool with it.
+      console.error('The crop preview could not be drawn', error);
+      if (presenting) dropHeld();
     } finally {
-      let charged = true;
-      if (pending && next && !next.lease) {
-        const acquired = pending.acquire(next);
-        if (acquired.ok) next.lease = acquired.lease;
-        else {
-          console.error('The crop preview could not be charged', acquired.message);
-          pending.fail();
-          charged = false;
+      try {
+        const unused = pending;
+        if (unused) {
+          page.retire(unused, () => {
+            if (unused.state !== 'failed') unused.fail();
+            return true;
+          });
         }
-      } else pending?.fail();
-      if (next && next === previewHoldRef.current) {
-        if (!charged) dropHeld();
-      } else if (next) {
         // Composed and not shown: the canvas on screen still belongs to the preview it shows.
-        next.shown = null;
-        retirePreview(next);
+        if (next && next !== previewHoldRef.current && !page.retirementStarted(next)) {
+          next.shown = null;
+          retirePreview(next);
+        }
+        if (scratch) settleScratch(scratch);
+      } finally {
+        release();
       }
-      release();
     }
   }, [currentFrame, hasPaintedRect, layers, previewRetry, recoveryPreviewBackingScale, recoveryPreviewFrame]);
 
