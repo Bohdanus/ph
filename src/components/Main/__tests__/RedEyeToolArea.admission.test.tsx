@@ -37,11 +37,16 @@ vi.mock('../../../contexts/StoreContext.tsx', () => {
   return {
     useStore: () => [
       {
+        getCurrentState() {
+          return this;
+        },
         containerRef,
         documentId: 'admission-document',
         totalSize: { width: SIZE, height: SIZE },
         documentFrame: null,
-        layers: storeState.layers,
+        get layers() {
+          return storeState.layers;
+        },
         activeLayerId: 'a',
       },
       vi.fn(),
@@ -333,5 +338,35 @@ describe('a Red Eye press under a workspace ledger', () => {
     expect(during).toBe(1);
     expect(ledger.snapshot().openReservations).toBe(0);
     ledger.assertConsistent();
+  });
+});
+
+describe('a Red Eye press on a layer it may not write (PEWORK-2409)', () => {
+  const expectUntouched = () => {
+    expect(staged.results).toHaveLength(0);
+    expect(reads).toBe(0);
+    expect(updates).not.toHaveBeenCalled();
+    // The page was never taken for it.
+    expect(pageView().holdHeavy('other work')).not.toBeNull();
+  };
+
+  it('reads nothing from a locked layer', () => {
+    storeState.layers = { a: { ...layer(), locked: true } };
+
+    mount()();
+
+    expectUntouched();
+  });
+
+  it.each([
+    ['was locked', () => ({ ...layer(), locked: true })],
+    ['was moved', () => ({ ...layer(), pos: { x: 2, y: 0, width: SIZE, height: SIZE } })],
+  ])('reads nothing when the accepted layer %s after this render', (_, next) => {
+    const press = mount();
+    storeState.layers = { a: next() };
+
+    press();
+
+    expectUntouched();
   });
 });

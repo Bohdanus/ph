@@ -23,6 +23,9 @@ const pressAt = vi.hoisted(() => ({ x: 0, y: 0 }));
 vi.mock('../../../contexts/StoreContext.tsx', () => ({
   useStore: () => [
     {
+      getCurrentState() {
+        return this;
+      },
       containerRef: { current: document.createElement('div') },
       totalSize: { width: 5000, height: 4000 },
       documentFrame: null,

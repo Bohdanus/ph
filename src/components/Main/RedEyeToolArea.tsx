@@ -11,7 +11,8 @@ import {
   processorPresentationBounds,
   stageProcessorInputForTool,
 } from '../../contexts/presentation-evaluator.ts';
-import { canvasToDocumentPoint, documentFrameFromSize } from '../../contexts/document-frame.ts';
+import { canvasToDocumentPoint, documentFrameEquals, documentFrameFromSize } from '../../contexts/document-frame.ts';
+import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
 import { readLayerImageData } from '../../tools/colorReplacement.ts';
 import { findToolProcessor } from '../../tools/toolProcessors.ts';
 import {
@@ -53,13 +54,35 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
   });
 
   // The refusal belongs to one document, layer and tool: a change of any drops it.
-  const noticeScope = `${store.documentId}\u0000${activeLayerId ?? ''}\u0000${args.toolName}`;
+  const noticeScope = `${store.documentId}\u0000${store.documentRevision}\u0000${activeLayerId ?? ''}\u0000${args.toolName}`;
   const [refusal, setRefusal] = useState<RasterCommandRefusal | null>(null);
   const [seenScope, setSeenScope] = useState(noticeScope);
   if (seenScope !== noticeScope) {
     setSeenScope(noticeScope);
     setRefusal(null);
   }
+
+  /**
+   * Whether the layer this render shows is still the accepted one and may be written. The writer refuses a stale render or
+   * a locked layer only after the press has staged and read the raster, so the press asks first (PEWORK-2409).
+   */
+  const isTargetCurrent = (): boolean => {
+    const current = store.getCurrentState();
+    const live = activeLayerId ? current.layers[activeLayerId] : undefined;
+    return (
+      current.documentId === store.documentId &&
+      current.documentRevision === store.documentRevision &&
+      current.historyIndex === store.historyIndex &&
+      current.branchRevision === store.branchRevision &&
+      current.activeLayerId === activeLayerId &&
+      current.totalSize.width === totalSize.width &&
+      current.totalSize.height === totalSize.height &&
+      documentFrameEquals(current.documentFrame ?? documentFrameFromSize(current.totalSize), documentFrame) &&
+      live !== undefined &&
+      !live.locked &&
+      sameLayerExceptPresentation(activeLayer, live)
+    );
+  };
 
   const toLayerPoint = (point: Point): Point => {
     const documentPoint = canvasToDocumentPoint(point, documentFrame);
@@ -119,7 +142,7 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (args.toolName !== 'red-eye' || event.button !== 0 || !isPointerDownValid(event)) return;
     event.preventDefault();
-    if (!activeLayerId || !activeLayer) return;
+    if (!activeLayerId || !activeLayer || !isTargetCurrent()) return;
 
     const bitmap = activeLayer.tmpCanvas ?? activeLayer.bitmap;
     if (!bitmap) {
@@ -145,7 +168,8 @@ export const RedEyeToolArea = ({ className }: RedEyeToolAreaProps) => {
     setRefusal(admission.ok ? null : admission.refusal);
     if (!admission.ok) return;
     try {
-      if (!findsRedEye(activeLayer, bitmap, processor, point, admission.retire)) return;
+      // Admission can reclaim memory, which may replace what is accepted.
+      if (!isTargetCurrent() || !findsRedEye(activeLayer, bitmap, processor, point, admission.retire)) return;
       const owed = owedReadRefusal('Red Eye');
       if (owed) setRefusal(owed);
       else updateLayerByTool({ toolArgs: { ...args, point, algorithm: RED_EYE_DARKEN_ALGORITHM } });

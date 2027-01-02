@@ -29,6 +29,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => {
   return {
     useStore: () => [
       {
+        getCurrentState() {
+          return this;
+        },
         containerRef,
         totalSize: { width: 9, height: 8 },
         documentFrame: null,
