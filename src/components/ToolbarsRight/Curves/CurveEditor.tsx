@@ -34,6 +34,11 @@ type Drag = {
   to: ReadonlyArray<CurveKnot>;
 };
 
+/** Whether `index` still names the dragged knot: every other knot in `knots` is where the drag left it. */
+const holdsTheRest = (knots: ReadonlyArray<CurveKnot>, left: ReadonlyArray<CurveKnot>, index: number) =>
+  knots.length === left.length &&
+  knots.every((knot, i) => i === index || (knot[0] === left[i]![0] && knot[1] === left[i]![1]));
+
 /**
  * A Photoshop-style curve plot: drag a knot to move it, click empty space to add one, double-click
  * (or press Delete on) an interior knot to remove it, arrow keys nudge the focused knot. The edit
@@ -93,11 +98,18 @@ const CurveEditor: React.FC<CurveEditorProps> = ({ knots, onChange, label, strok
     }
   };
 
-  /** Moves the dragged knot to where this event is. */
+  /** Moves the dragged knot to where this event is, or ends a drag whose list was changed by something else. */
   const applySample = (drag: Drag, event: React.PointerEvent<SVGSVGElement>) => {
+    // Not re-rendered since the last sample: build on its result. A key, a double-click or a refused Apply putting the
+    // submitted curve back can leave the drag's index on another point.
+    const rendered = knots !== drag.from;
+    if (rendered && !holdsTheRest(knots, drag.to, drag.index)) {
+      draggingRef.current = null;
+      return;
+    }
     const point = toCurveSpace(event);
     if (!point) return;
-    const next = moveKnot(knots === drag.from ? drag.to : knots, drag.index, point.x, point.y);
+    const next = moveKnot(rendered ? knots : drag.to, drag.index, point.x, point.y);
     drag.x = event.clientX;
     drag.y = event.clientY;
     drag.from = knots;
