@@ -1310,7 +1310,7 @@ unambiguous and it is the reason this skill exists:
 
 So: an agent may read both sides and propose a resolution; that proposal is **unverified** until
 both a deterministic check (`npm run tsc`, `npm run build`) and a behavioural test
-(`npm run test`, `npm run test:e2e`) pass. The one thing a merge must never accept is a resolution
+(the merged files' suites locally, the full pipeline in hosted CI) pass. The one thing a merge must never accept is a resolution
 nobody ran.
 
 The field's own support for the mechanism underneath this: structured merge tooling reduces
@@ -1337,10 +1337,13 @@ npm run tsc            # tsc -b. NEVER `npx tsc --noEmit` — the root tsconfig 
                        # stub with "files": [] and type-checks ZERO files, always exiting 0.
 npm run build          # not redundant with tsc: it catches Sass, wasm, PostCSS, asset resolution
 npm run lint:check     # ESLint + Prettier over `git ls-files`
-npm run test           # the app suite
+npm test -- <test files of both sides>   # named suites, not the whole app
 npm run test:e2e:unit  # the e2e helper suite — run this whenever you touched e2e/
-npm run test:e2e       # the locked wrapper. NEVER `npm run test:e2e:raw` from a worktree.
+npm run test:e2e -- <specs covering the merge>   # the locked wrapper. NEVER `npm run test:e2e:raw` from a worktree.
 ```
+
+A hard merge is broad work: it takes the PR route, and its hosted CI runs the full suites
+(`docs/ORCHESTRATION.md`, "Choosing the delivery route").
 
 **`npm run test:e2e` is a queue, not a gate.** It takes a swarm lock, allocates a free port per run
 and writes to its own output directory. **Nothing about the lock can fail a run**: queue full,

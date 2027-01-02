@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Shape from '../Shape.tsx';
 import { isFigureType, type FigureType } from '../../../../tools/shape.ts';
@@ -18,6 +18,9 @@ const storeState = vi.hoisted(() => ({
   color: '#000000',
   backgroundColor: '#ffffff',
   totalSize: { width: 800, height: 600 },
+  documentId: 'doc-a',
+  documentRevision: 0,
+  activeLayerId: 'layer-a',
 }));
 
 const FIGURE_TYPE_VALUES = Object.keys(savedArgsPerFigure) as FigureType[];
@@ -46,6 +49,8 @@ const shapeCreatorMock = vi.fn();
 const shapeSizeMock = vi.fn();
 const pointerScale = vi.hoisted(() => ({ value: 1 }));
 const documentBacked = vi.hoisted(() => ({ value: false }));
+/** Args published from outside this panel; `sourceRevision` moves only for a provider hydration. */
+const external = vi.hoisted(() => ({ serial: 0, sourceRevision: 0, patch: {} as Record<string, unknown> }));
 
 const mockDispatch = vi.hoisted(() => vi.fn());
 
@@ -56,8 +61,14 @@ vi.mock('../../../../contexts/StoreContext.tsx', () => ({
 vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => {
     const [toolArgs, setToolArgs] = useState<typeof baseToolArgs>({ ...baseToolArgs });
+    const [seen, setSeen] = useState(external.serial);
+    if (seen !== external.serial) {
+      setSeen(external.serial);
+      setToolArgs({ ...toolArgs, ...external.patch });
+    }
     return {
       toolArgs,
+      toolArgsSourceRevision: external.sourceRevision,
       isDocumentBacked: documentBacked.value,
       setToolArgs: (...args: unknown[]) => {
         const newArgs = args[0] as Partial<typeof baseToolArgs>;
@@ -129,6 +140,8 @@ describe('Shape toolbar', () => {
     Object.assign(savedArgsPerFigure, structuredClone(PRISTINE_SAVED_ARGS_PER_FIGURE));
     setToolArgsMock.mockClear();
     documentBacked.value = false;
+    Object.assign(external, { serial: 0, sourceRevision: 0, patch: {} });
+    Object.assign(storeState, { documentId: 'doc-a', documentRevision: 0, activeLayerId: 'layer-a' });
     shapeCreatorMock.mockClear();
     shapeSizeMock.mockClear();
     pointerScale.value = 1;
@@ -831,6 +844,151 @@ describe('Shape toolbar', () => {
       fireEvent.blur(input);
 
       expect(lastCallArgs(setToolArgsMock)).toMatchObject({ sides: 5 });
+    });
+  });
+
+  describe('polygon sides draft scope', () => {
+    beforeEach(() => {
+      baseToolArgs.figure = 'polygon';
+    });
+
+    const field = (name = 'Sides') => screen.getByRole('spinbutton', { name }) as HTMLInputElement;
+    const type = (value: string, name?: string) => fireEvent.change(field(name), { target: { value } });
+    const previewed = () => lastCallArgs(shapeCreatorMock)?.sides;
+
+    /** The same mounted panel receiving args from outside it, never a remount. */
+    const publish = (view: ReturnType<typeof render>, patch: Record<string, unknown>, sourceRevision?: number) => {
+      external.serial += 1;
+      external.patch = patch;
+      external.sourceRevision = sourceRevision ?? external.sourceRevision;
+      view.rerender(<Shape />);
+    };
+
+    const expectDraftDropped = (count: number, name?: string) => {
+      expect(field(name)).toHaveValue(count);
+      fireEvent.keyDown(field(name), { key: 'Enter' });
+      fireEvent.blur(field(name));
+      expect(field(name)).toHaveValue(count);
+      expect(setToolArgsMock).not.toHaveBeenCalled();
+      expect(savedArgsPerFigure).toEqual(PRISTINE_SAVED_ARGS_PER_FIGURE);
+    };
+
+    it('discards a count typed before another accepted count arrived', () => {
+      const view = render(<Shape />);
+      type('77');
+      publish(view, { sides: 12 });
+
+      expectDraftDropped(12);
+      expect(previewed()).toBe(12);
+    });
+
+    it('does not bring the draft back after rectangle and back with the same count', () => {
+      const view = render(<Shape />);
+      type('77');
+      publish(view, { figure: 'rectangle' });
+      publish(view, { figure: 'polygon' });
+
+      expectDraftDropped(5);
+    });
+
+    it('does not carry a polygon draft onto the star that replaces it', () => {
+      const view = render(<Shape />);
+      type('77');
+      publish(view, { figure: 'star', sides: 8 });
+
+      expectDraftDropped(8, 'Points');
+    });
+
+    it.each([
+      ['another document', () => (storeState.documentId = 'doc-b')],
+      ['a new revision of the same document', () => (storeState.documentRevision = 1)],
+      ['a hydration of the same args', () => (external.sourceRevision = 1)],
+    ])('discards the draft on %s', (_source, supersede) => {
+      const view = render(<Shape />);
+      type('77');
+      supersede();
+      view.rerender(<Shape />);
+
+      expectDraftDropped(5);
+    });
+
+    it('stays discarded when the source goes from A to B and back to A', () => {
+      const view = render(<Shape />);
+      type('77');
+      storeState.documentId = 'doc-b';
+      view.rerender(<Shape />);
+      storeState.documentId = 'doc-a';
+      view.rerender(<Shape />);
+
+      expectDraftDropped(5);
+    });
+
+    it('follows the active layer only while the args belong to one', () => {
+      const view = render(<Shape />);
+      type('12');
+      storeState.activeLayerId = 'layer-b';
+      view.rerender(<Shape />);
+      expect(field()).toHaveValue(12);
+
+      documentBacked.value = true;
+      view.rerender(<Shape />);
+      type('77');
+      storeState.activeLayerId = 'layer-c';
+      view.rerender(<Shape />);
+      expectDraftDropped(5);
+    });
+
+    it('commits once when Blur is handled before Enter has repainted', () => {
+      render(<Shape />);
+      type('9');
+      const input = field();
+
+      act(() => {
+        fireEvent.keyDown(input, { key: 'Enter' });
+        fireEvent.blur(input);
+      });
+
+      expect(setToolArgsMock).toHaveBeenCalledTimes(1);
+      expect(lastCallArgs(setToolArgsMock)).toMatchObject({ sides: 9 });
+    });
+
+    it('does not commit on a Blur handled before Escape has repainted', () => {
+      render(<Shape />);
+      type('9');
+      const input = field();
+
+      act(() => {
+        fireEvent.keyDown(input, { key: 'Escape' });
+        fireEvent.blur(input);
+      });
+
+      expect(setToolArgsMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps the accepted count when the field holds a half-typed number', () => {
+      render(<Shape />);
+      type('12');
+      fireEvent.blur(field());
+      setToolArgsMock.mockClear();
+
+      // jsdom never reports badInput; the browser spec types the real thing.
+      type('');
+      Object.defineProperty(field(), 'validity', { value: { badInput: true } });
+      fireEvent.blur(field());
+
+      expect(setToolArgsMock).not.toHaveBeenCalled();
+      expect(field()).toHaveValue(12);
+      expect(savedArgsPerFigure.polygon).toMatchObject({ sides: 12 });
+    });
+
+    it('keeps a style published while the count was being typed', () => {
+      const view = render(<Shape />);
+      type('12');
+      publish(view, { lineWidth: 25 });
+      expect(field()).toHaveValue(12);
+      fireEvent.blur(field());
+
+      expect(lastCallArgs(setToolArgsMock)).toMatchObject({ sides: 12, lineWidth: 25 });
     });
   });
 });

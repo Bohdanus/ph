@@ -316,9 +316,9 @@ no live preview, because one preview call would be the whole reference on the wh
 How it works:
 
 - **Units.** `src/filters/studio-bands.ts` cuts the raster into row bands (narrower rectangles where a
-  row is dear) sized by a cost model to about 3 ms each. A unit is the util's own public call on a crop
-  grown by the filter's apron (`studioFilterApron`, the radius), clamp-replicated at the raster's edge,
-  with a mask that is 255 over the unit and 0 over the apron; only the unit's interior is copied back.
+  row is dear) sized by a cost model to about 3 ms each. A unit is the util's own kernel run over that
+  rectangle (`prepareStudioRegionKernel`), reading the whole input, clamped at the raster's edges only,
+  and writing straight into the job's output.
   `studio-bands.test.ts` proves the joined units byte-identical to the whole-raster call and to the util's
   own tiled mode, over odd sizes, one-pixel units, windows larger than the raster and every alpha mode.
 - **Slices.** `src/filters/sliced-runner.ts` runs units until 10 ms have passed (so a slice is at most

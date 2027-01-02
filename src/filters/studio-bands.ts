@@ -4,34 +4,32 @@ import {
   SURFACE_BLUR_MAX_RADIUS,
   dustAndScratches,
   medianFilter,
-  studioFilterApron,
+  prepareStudioRegionKernel,
   surfaceBlur,
   type StudioAlphaMode,
   type StudioFilterKind,
   type StudioImage8,
+  type StudioRegionKernel,
 } from '../util/studio-filters.ts';
 import type { SlicedJob } from './sliced-runner.ts';
 
 /**
  * Median, Surface Blur and Dust and Scratches cut into units a cooperative runner can interleave
  * with the event loop (PEWORK-248). The arithmetic is `src/util/studio-filters.ts`'s and is not
- * copied here: every unit calls the util's own public function on a crop and keeps only the part of
- * the crop that is the unit, so the util stays the oracle and the pieces cannot drift from it.
+ * copied here: every unit runs the util's own kernel over its rectangle, reading the whole input and
+ * writing straight into the job's output.
  *
- * **Why the pieces join exactly.** A unit is a rectangle of the raster. Its crop is that rectangle
- * grown by the filter's apron, `studioFilterApron(radius)` pixels on every side, read with the same
- * clamp-to-edge rule the util itself uses at the image border, so a pixel's whole window is in the
- * crop whether the window hangs over the raster's edge or over a neighbouring unit. The util is run
- * on the crop with a coverage mask that is 255 over the unit and 0 over the apron: it then filters
- * only the unit (its mask bounding box) and leaves the blend alone (255 is the full result). The
- * filters are per-pixel functions of the pixel's own window, so each output byte equals the
- * whole-raster result's byte. `studio-bands.test.ts` proves it, byte for byte, against the whole
- * raster call and the util's own tiled mode, over odd sizes, one-pixel units, windows larger than
- * the raster and every alpha mode.
+ * **Why the pieces join exactly.** A unit is a rectangle of the raster. The kernel computes each of
+ * its pixels from that pixel's own window in the input, clamped at the raster's edges only, so a
+ * window that hangs over a unit edge reads the neighbouring unit's input pixels. Each output byte
+ * therefore equals the whole-raster result's byte. `studio-bands.test.ts` proves it against the
+ * whole raster call and the util's own tiled mode, and `studio-bands.direct.test.ts` against a
+ * cropped copy of each unit, over odd sizes, one-pixel units, windows larger than the raster and
+ * every alpha mode.
  *
  * **Unit shape.** Row bands where a row is cheap, narrower rectangles where it is not: Surface Blur
- * at radius 64 costs about 200 microseconds per pixel, so a unit there is a few pixels. A band
- * crop costs `(w + 2r) * (h + 2r)` pixels to copy, so a unit is made as big as its time budget allows.
+ * at radius 64 costs about 200 microseconds per pixel, so a unit there is a few pixels. A unit is
+ * made as big as its time budget allows, because each one allocates the kernel's tables again.
  *
  * **The cost model** (`studioPixelCostNs`) is a guide for sizing units and for the dialog's time
  * estimate. It never decides a pixel. Constants were fitted to the reference as measured with Node 24
@@ -250,7 +248,6 @@ export function createStudioFilterJob(
   if (image.data.length !== width * height * 4)
     throw new RangeError('The raster data must be width * height * 4 bytes.');
   const alphaMode = options.alphaMode ?? STUDIO_DEFAULT_ALPHA_MODE;
-  const apron = studioFilterApron(spec.radius);
 
   if (isIdentitySpec(spec)) {
     let identity: Uint8ClampedArray | null = new Uint8ClampedArray(image.data);
@@ -278,12 +275,9 @@ export function createStudioFilterJob(
       : studioUnitSize(spec, width, height, options.targetMs);
   const grid = planStudioGrid(width, height, size.unitWidth, size.unitHeight);
 
-  const padWidthMax = Math.min(grid.unitWidth, width) + 2 * apron;
-  const padHeightMax = Math.min(grid.unitHeight, height) + 2 * apron;
   let source: Uint8ClampedArray | Uint8Array | null = image.data;
   let out: Uint8ClampedArray | null = new Uint8ClampedArray(image.data.length);
-  let pad: Uint8ClampedArray | null = null;
-  let mask: Uint8Array | null = null;
+  let kernel: StudioRegionKernel | null = null;
   let ran: Uint8Array | null = new Uint8Array(grid.count);
   let ranCount = 0;
 
@@ -292,42 +286,9 @@ export function createStudioFilterJob(
     const unit = grid.rect(index);
     if (ran[index] === 1) throw new Error(`Unit ${index} has already run.`);
 
-    const unitW = unit.x1 - unit.x0;
-    const unitH = unit.y1 - unit.y0;
-    const padW = unitW + 2 * apron;
-    const padH = unitH + 2 * apron;
-    pad ??= new Uint8ClampedArray(padWidthMax * padHeightMax * 4);
-    mask ??= new Uint8Array(padWidthMax * padHeightMax);
-    const padPixels = pad.subarray(0, padW * padH * 4);
-    const padMask = mask.subarray(0, padW * padH);
-
-    // The crop: the unit grown by the apron, edge pixels replicated beyond the raster.
-    const first = unit.x0 - apron;
-    const end = unit.x1 + apron;
-    const left = Math.max(0, -first);
-    const right = Math.max(0, end - width);
-    const midFrom = first + left;
-    const midTo = end - right;
-    for (let py = 0; py < padH; py++) {
-      const sy = Math.min(height - 1, Math.max(0, unit.y0 - apron + py));
-      const rowStart = sy * width * 4;
-      const to = py * padW * 4;
-      for (let k = 0; k < left; k++) padPixels.set(source.subarray(rowStart, rowStart + 4), to + k * 4);
-      padPixels.set(source.subarray(rowStart + midFrom * 4, rowStart + midTo * 4), to + left * 4);
-      const edge = rowStart + (width - 1) * 4;
-      for (let k = 0; k < right; k++) {
-        padPixels.set(source.subarray(edge, edge + 4), to + (padW - right + k) * 4);
-      }
-    }
-    // Coverage: 255 over the unit, 0 over the apron, so only the unit is filtered and nothing is blended.
-    padMask.fill(0);
-    for (let py = apron; py < apron + unitH; py++) padMask.fill(255, py * padW + apron, py * padW + apron + unitW);
-
-    const filtered = callUtil({ width: padW, height: padH, data: padPixels }, spec, alphaMode, { mask: padMask }).data;
-    for (let y = 0; y < unitH; y++) {
-      const from = ((y + apron) * padW + apron) * 4;
-      out.set(filtered.subarray(from, from + unitW * 4), ((unit.y0 + y) * width + unit.x0) * 4);
-    }
+    // Prepared on the first unit, which is therefore where a bad alpha mode is refused.
+    kernel ??= prepareStudioRegionKernel(spec, alphaMode);
+    kernel(source, width, height, unit, out);
     // Counted once the unit's pixels are in, so a unit that threw never counts toward `result()`.
     ran[index] = 1;
     ranCount += 1;
@@ -344,8 +305,7 @@ export function createStudioFilterJob(
     dispose: () => {
       source = null;
       out = null;
-      pad = null;
-      mask = null;
+      kernel = null;
       ran = null;
     },
   };

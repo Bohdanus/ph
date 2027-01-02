@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createBoundedColorReplacementPlan,
   applyColorReplacementPlan,
   createColorReplacementPlan,
   COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
@@ -45,7 +46,8 @@ const buildImage = (): ImageData => {
 
 /**
  * Replaces each typed-array global with a recording constructor for the duration of `run`, then
- * restores the originals. Every allocation keeps its real `byteLength`, so behaviour is unchanged.
+ * restores the originals. Every allocation keeps its real `byteLength`, so behaviour is unchanged. A view over an
+ * existing buffer allocates nothing and is not logged.
  */
 const recordAllocations = (run: () => void): Allocation[] => {
   const log: Allocation[] = [];
@@ -55,7 +57,8 @@ const recordAllocations = (run: () => void): Allocation[] => {
     class Recording {
       constructor(...args: unknown[]) {
         const array = new Original(...args);
-        log.push({ constructor: name, bytes: array.byteLength });
+        if (Object.prototype.toString.call(args[0]) !== '[object ArrayBuffer]')
+          log.push({ constructor: name, bytes: array.byteLength });
         return array as unknown as Recording;
       }
     }
@@ -104,14 +107,14 @@ const measure = (
 };
 
 describe('Color Replacement allocation footprint (measured in the test)', () => {
-  it('contiguous, smoothness 0: Float32 coverage + Uint8 eligibility + Int32 flood queue', () => {
+  it('contiguous, smoothness 0: the flood queue reuses the strength buffer (PEWORK-2240)', () => {
     const result = measure('contiguous', 0);
 
     expect(result.changed).toBeGreaterThan(0);
     expect(result.allocations.map((allocation) => allocation.constructor).sort()).toEqual(
-      ['Float32Array', 'Int32Array', 'Uint8Array'].sort()
+      ['Float32Array', 'Uint8Array'].sort()
     );
-    expect(result.bytesPerPixel).toBe(9);
+    expect(result.bytesPerPixel).toBe(5);
   });
 
   it('discontinuous, smoothness 0: no flood queue', () => {
@@ -128,17 +131,15 @@ describe('Color Replacement allocation footprint (measured in the test)', () => 
     const result = measure('contiguous', 25);
 
     expect(result.changed).toBeGreaterThan(0);
-    expect(result.bytesPerPixel * PIXELS).toBe(9 * PIXELS + RING_BYTES);
+    expect(result.bytesPerPixel * PIXELS).toBe(5 * PIXELS + RING_BYTES);
   });
 
-  it('contiguous, nothing under the brush matches the sample: the flood queue is never allocated', () => {
+  it('contiguous, nothing under the brush matches the sample: only the eligibility bytes are allocated', () => {
     const result = measure('contiguous', 0, { r: 255, g: 255, b: 255, a: 255 });
 
     expect(result.changed).toBe(0);
-    expect(result.allocations.map((allocation) => allocation.constructor).sort()).toEqual(
-      ['Float32Array', 'Uint8Array'].sort()
-    );
-    expect(result.bytesPerPixel).toBe(5);
+    expect(result.allocations.map((allocation) => allocation.constructor)).toEqual(['Uint8Array']);
+    expect(result.bytesPerPixel).toBe(1);
   });
 
   it('discontinuous, smoothness 25: Float32 coverage + Uint8 eligibility + the blur’s ring of rows', () => {
@@ -167,5 +168,85 @@ describe('Color Replacement admission boundary (from reading the code, checked w
 
   it('refuses a raster of one pixel more', () => {
     expect(() => createColorReplacementPlan(sizedImage(8_388_609, 1), unsampledArgs)).toThrow(RangeError);
+  });
+});
+
+describe('a stroke that cannot reach the raster', () => {
+  const STRIPE = { r: 0, g: 255, b: 0, a: 255 };
+  const planFor = (limits: ColorReplacementToolArgs['limits'], points: ColorReplacementToolArgs['points']) => {
+    const image = buildImage();
+    let plan: ReturnType<typeof createColorReplacementPlan> = null;
+    const log = recordAllocations(() => {
+      plan = createColorReplacementPlan(image, { ...argsFor(limits, 25), sampleColor: STRIPE, points });
+    });
+    return {
+      plan: plan as ReturnType<typeof createColorReplacementPlan>,
+      planes: log.filter((a) => a.bytes >= PIXELS),
+    };
+  };
+
+  // The brush radius is 10, so each of these ends more than a radius outside one side.
+  const OFF: [string, ColorReplacementToolArgs['points']][] = [
+    ['left', [{ x: -11, y: 30 }]],
+    ['right', [{ x: SIDE + 11, y: 30 }]],
+    ['above', [{ x: 30, y: -11 }]],
+    ['below', [{ x: 30, y: SIDE + 11 }]],
+    [
+      'left, along a segment',
+      [
+        { x: -40, y: -5 },
+        { x: -12, y: 200 },
+      ],
+    ],
+  ];
+
+  it.each(['contiguous', 'discontinuous'] as const)('plans nothing and makes no plane for a %s stroke', (limits) => {
+    for (const [side, points] of OFF) {
+      const { plan, planes } = planFor(limits, points);
+      expect(plan, side).toBeNull();
+      expect(planes, side).toEqual([]);
+    }
+  });
+
+  it.each(['contiguous', 'discontinuous'] as const)(
+    'still plans a %s stroke whose segment crosses the raster between two outside ends',
+    (limits) => {
+      const { plan } = planFor(limits, [
+        { x: -30, y: 30 },
+        { x: SIDE + 30, y: 30 },
+      ]);
+      expect(plan!.changedPixelCount).toBeGreaterThan(0);
+    }
+  );
+
+  // The planner the tool area asks on release.
+  it.each(['contiguous', 'discontinuous'] as const)('plans nothing on release either, for a %s stroke', (limits) => {
+    for (const [side, points] of OFF) {
+      let plan: unknown = 'unasked';
+      const log = recordAllocations(() => {
+        plan = createBoundedColorReplacementPlan(buildImage(), {
+          ...argsFor(limits, 25),
+          sampleColor: STRIPE,
+          points,
+        });
+      });
+      expect(plan, side).toBeNull();
+      // The image itself is the only thing the size of the raster.
+      expect(log.filter((a) => a.bytes >= PIXELS).length, side).toBe(1);
+    }
+  });
+
+  // A point with no bounds says nothing about where the brush was, so the whole raster is looked at, as before.
+  it('does not rule out a stroke with a point that is not a number', () => {
+    const { planes } = planFor('contiguous', [
+      { x: Number.NaN, y: 30 },
+      { x: -100, y: 30 },
+    ]);
+    expect(planes.length).toBeGreaterThan(0);
+  });
+
+  it('still plans a stroke that only just reaches in from outside', () => {
+    const { plan } = planFor('contiguous', [{ x: 44, y: -9 }]);
+    expect(plan!.changedPixelCount).toBeGreaterThan(0);
   });
 });

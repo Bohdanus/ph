@@ -49,13 +49,16 @@ const readStop = (color: string): Rgba | null => {
   }
 };
 
-/** One stop sampled at `t` in [0, 1], un-premultiplied. The endpoints are exact. */
-const sampleStop = (a: Rgba, b: Rgba, t: number): Rgba => ({
-  r: a.r + (b.r - a.r) * t,
-  g: a.g + (b.g - a.g) * t,
-  b: a.b + (b.b - a.b) * t,
-  a: 255,
-});
+/**
+ * One stop sampled at `t` in [0, 1], un-premultiplied, written into `into`. The endpoints are exact. The walk reuses one
+ * sample: a new object per pixel was measurably slower on large rasters.
+ */
+const sampleStop = (a: Rgba, b: Rgba, t: number, into: Rgba): Rgba => {
+  into.r = a.r + (b.r - a.r) * t;
+  into.g = a.g + (b.g - a.g) * t;
+  into.b = a.b + (b.b - a.b) * t;
+  return into;
+};
 
 /**
  * A gradient's axis, in the form every shape is measured against. `lengthSquared` is the
@@ -222,6 +225,9 @@ export const gradient =
       const coverage = selection ? readCoverage(selection, { width, height }) : null;
       const bounds = coverage?.bounds ?? { x: 0, y: 0, width, height };
 
+      // `blendPixel` reads it before returning and keeps no reference.
+      const sample: Rgba = { r: 0, g: 0, b: 0, a: 255 };
+
       forEachPixelInSize(bounds, (column, row) => {
         const selectionCoverage = coverage ? (coverage.alpha[row * bounds.width + column] ?? 0) / 255 : 1;
         if (!(selectionCoverage > 0)) return;
@@ -235,7 +241,7 @@ export const gradient =
         // Written so that the NaN of an astronomically distant drag (-Infinity + Infinity) takes the
         // first colour instead of being painted as black.
         const t = projected > 0 ? (projected < 1 ? projected : 1) : 0;
-        blendPixel(imageData.data, (y * width + x) * 4, sampleStop(a, b, t), alpha * selectionCoverage);
+        blendPixel(imageData.data, (y * width + x) * 4, sampleStop(a, b, t, sample), alpha * selectionCoverage);
       });
 
       ctx.putImageData(imageData, 0, 0);

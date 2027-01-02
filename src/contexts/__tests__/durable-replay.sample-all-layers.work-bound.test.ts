@@ -107,8 +107,8 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('the work of a Sample All Layers key, counted instead of timed (PEWORK-323)', () => {
   it('stays inside a quadratic work bound and a linear key size as strokes grow', () => {
-    // Measured on the current code: about 8.5 n^2 node walks and 0.6 n^2 serializations at n = 10, falling to
-    // 7.9 and 0.5 by n = 40, and about 500 bytes of key per stroke (linear). The bounds leave some room, not an order
+    // Measured before PEWORK-2321: about 8.5 n^2 node walks and 0.6 n^2 serializations at n = 10, falling to
+    // 7.9 and 0.5 by n = 40 (the walks are now about 4.5), and about 500 bytes of key per stroke (linear). The bounds leave some room, not an order
     // of magnitude. Each size is asserted as soon as it is measured, so a code change that makes the work
     // explode fails at 10 strokes instead of hanging the run at 40.
     const small = measure(10);
@@ -147,6 +147,27 @@ describe('the work of a Sample All Layers key, counted instead of timed (PEWORK-
     expect(warm.nodeWalks).toBe(cold.nodeWalks);
     expect(warm.serializations).toBe(cold.serializations);
     expect(warm.key).toBe(cold.key);
+  });
+
+  // PEWORK-2321: the parts of a key are no longer sorted before the whole key is. The digests were taken from the
+  // code that sorted them twice, so a key that changed in any byte fails here.
+  it('builds byte for byte the keys that sorting each part first built', () => {
+    // 32-bit FNV-1a over the key's code units, with its length.
+    const digest = (text: string) => {
+      let hash = 0x811c9dc5;
+      for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193) >>> 0;
+      return `${text.length}:${hash.toString(16)}`;
+    };
+    expect([1, 5, 12].map((strokes) => digest(measure(strokes).key))).toEqual([
+      '1391:d086ada6',
+      '3361:47653b1',
+      '6318:658d4f6f',
+    ]);
+  });
+
+  it('walks each record of the key once', () => {
+    // About 4.5 n^2 node walks at n = 40. Sorting operations and captured records a second time took about 7.9.
+    expect(measure(40).nodeWalks).toBeLessThanOrEqual(6 * 40 * 40);
   });
 
   it('keys different histories differently, so a small key is not a collapsed key', () => {

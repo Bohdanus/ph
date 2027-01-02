@@ -50,6 +50,8 @@ const Curves: React.FC<{}> = () => {
   const statusId = useId();
   const [channel, setChannel] = useState<CurvesChannel>('rgb');
   const [pending, setPending] = useState(false);
+  // Bumped when Reset or Apply replaces the draft: the plot is remounted, so a drag still held cannot edit the new one.
+  const [draft, setDraft] = useState(0);
   const applyingRef = useRef(false);
   const mountedRef = useRef(true);
   // Bumped by every edit and every Reset, so a late refusal can tell its own draft from a later one.
@@ -81,6 +83,7 @@ const Curves: React.FC<{}> = () => {
 
   const handleReset = () => {
     revisionRef.current += 1;
+    setDraft((previous) => previous + 1);
     setToolArgs({ ...defaultSettings.curves });
   };
 
@@ -91,6 +94,7 @@ const Curves: React.FC<{}> = () => {
     const submitted = curves;
     const submittedFence = fence;
     const submittedRevision = revisionRef.current;
+    setDraft((previous) => previous + 1);
     setToolArgs({ ...defaultSettings.curves });
     try {
       // Anything that goes wrong after the optimistic reset is a refusal: the curve must come back.
@@ -136,7 +140,7 @@ const Curves: React.FC<{}> = () => {
           ))}
         </div>
         <CurveEditor
-          key={channel}
+          key={`${channel}:${draft}`}
           knots={knots}
           onChange={handleChange}
           label={`${CHANNEL_LABELS[channel]} curve`}

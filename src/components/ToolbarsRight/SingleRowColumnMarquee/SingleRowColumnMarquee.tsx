@@ -4,6 +4,7 @@ import { useSelectionClipboard } from '../../../contexts/useSelectionClipboard.t
 import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
 import { getActiveRectangularSelection, getSelectionRect } from '../../../util/selection.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
+import { copyFromToolbar, pasteFromToolbar } from '../selectionClipboardCommands.ts';
 
 /**
  * The bar for BOTH 1-pixel marquees, and why it is one component.
@@ -38,17 +39,13 @@ const SingleRowColumnMarquee: React.FC<{}> = () => {
   const activeRectangleRect = activeRectangleSelection ? getSelectionRect(activeRectangleSelection) : null;
   const hasRect = !!activeRectangleRect;
 
-  const handleCopy = async () => {
+  const handleCopy = () => {
     if (!activeRectangleSelection || !activeRectangleRect) return;
 
-    if (!copyActiveSelection(activeRectangleSelection)) {
-      console.error(`Failed to copy single ${noun} selection`);
-    }
+    copyFromToolbar(() => copyActiveSelection(activeRectangleSelection), `Failed to copy single ${noun} selection`);
   };
 
-  const handlePaste = () => {
-    pasteSelectionClipboard();
-  };
+  const handlePaste = () => void pasteFromToolbar(pasteSelectionClipboard);
 
   const handleClear = () => {
     clearSelections();

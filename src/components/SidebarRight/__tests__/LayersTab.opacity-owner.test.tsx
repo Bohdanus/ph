@@ -18,6 +18,8 @@ type Snapshot = { documentId: string; documentRevision: number; layers: LayersRe
 const { layerMocks, live, subscribe, getSnapshot } = vi.hoisted(() => {
   const store = {
     snapshot: {} as unknown as Snapshot,
+    // A write the Store has accepted and React has not drawn: only getCurrentState answers with it.
+    ahead: null as Snapshot | null,
     listeners: new Set<() => void>(),
   };
   return {
@@ -41,7 +43,7 @@ vi.mock('@/contexts/StoreContext.tsx', async () => {
     return copy;
   };
   const getCurrentState = () => {
-    const snapshot = getSnapshot();
+    const snapshot = live.ahead ?? getSnapshot();
     const layers = Object.entries(snapshot.layers).map(([id, shown]) => [id, accepted(shown as Layer)]);
     return { ...snapshot, layers: Object.fromEntries(layers) as LayersRecord };
   };
@@ -76,6 +78,7 @@ describe.each([
 ] as const)('the desktop %s control', (label, summary, action, property) => {
   beforeEach(() => {
     vi.clearAllMocks();
+    live.ahead = null;
     live.snapshot = {
       documentId: 'first',
       documentRevision: 1,
@@ -183,6 +186,24 @@ describe.each([
     release(current(), 1);
     expect(layerMocks.updateLayer).not.toHaveBeenCalled();
 
+    press(current(), 2);
+    slide(current(), '30');
+    release(current(), 2);
+    expectOneCommit(30);
+  });
+
+  it('edits nothing when the panel draws a layer the Store has already moved past', () => {
+    const slider = open();
+    live.ahead = { ...live.snapshot, layers: { 'layer-2': layer({ name: 'Renamed' }) } };
+    show({});
+    press(slider, 1);
+    slide(slider, '55');
+    release(slider, 1);
+    expect(layerMocks.updateLayer).not.toHaveBeenCalled();
+
+    const drawn = live.ahead;
+    live.ahead = null;
+    show(drawn);
     press(current(), 2);
     slide(current(), '30');
     release(current(), 2);

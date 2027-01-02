@@ -4,701 +4,231 @@ Open defects in this code. [`docs/DOCUMENTATION.md`](docs/DOCUMENTATION.md) is t
 verified DELETES the entry**, a tombstone is not a record, and this file is scoped to `history` by
 `SCOPE_BY_FILE`. Where a finding belongs in another document, that document is named in the entry.
 
+The text before the PEWORK-2247 compaction, with full evidence, tables and commands, is the archive:
+`git show 05f52efeb:HANDOFF.md`.
+
 Numbering is stable and gaps are expected — a deleted entry's number is not reused.
 
 For imports, retire numbered entries with an explicit list heading such as `### Items 3, 8 — deleted`.
 A descriptive numbered heading ending in a status word is ambiguous and makes `swarm import`
 refuse the batch; remove the status word for a live entry.
 
-### Items 0, 2-4, 5-10, 11-30, 33-44, 46-54, 56-62, 64-66, 67-73, 75, 77, 81-82, 84-85, 87-93, 95, 96-97, 100-102, 104-106, 108, 111-112, 114, 115, 117-118, 122, 124-138, 140-142, 144-145, 147-150, 154-159, 161, 165-166, 168, 170, 172, 175-178, 180, 185-188, 190-192, 194-196, 198-200, 202-203, 204-208, 210-214, 219-220, 222, 224-227, 230-232 — deleted
+### Items 0, 2-4, 5-10, 11-30, 33-44, 46-54, 56-62, 64-66, 67-73, 75-77, 81-82, 84-85, 87-93, 95, 96-97, 100-102, 104-106, 108, 111-112, 114, 115, 117-118, 122, 124-138, 140-145, 147-150, 154-159, 161, 165-166, 168, 170, 172, 175-178, 180, 185-188, 190-192, 194-200, 202-203, 204-208, 210-214, 219-220, 222, 224-227, 230-232, 234-235 — deleted
 
-Numbers only, and that is deliberate. This heading is the machine-readable record that keeps the
-board from re-filing a number as new work
-(`scripts/lib/agent-board/handoff-import.mjs` `deadNumbers`), so the numbers have to outlive the
-entries. What must not outlive them is prose — a "fixed in `abc123`" line per entry is the
-tombstone the lifecycle rule forbids, because it invites a reader to trust a claim instead of
-re-deriving the code. So this is a list and nothing else; each number was deleted on verification,
-and the verification is `git log`, not this file.
+Numbers only: `deadNumbers` in `scripts/lib/agent-board/handoff-import.mjs` reads this heading so a
+retired number is never re-filed. Add no per-entry prose; the verification is `git log`.
 
 ## 1. P0 — durable replay remains staged presentation authority, with append/reorder publication
 
-**Problem.** Two modules the migration was built around — `replay-coordinator.ts` and
-`replay-checkpoints.ts` — were imported by nothing outside `src/contexts/__tests__/`, and have
-been deleted rather than left as an unimported coordination layer that a later surface could
-mount by accident. The two durable modules that remain:
+**State.** Legacy `HistoryItem[]` → `replayHistory` (`resetHistoryTo`, `useHistory.ts`) is still the
+logical authority; this is not a cutover. `StoreContext.tsx` publishes a separate
+`durableRenderProjection` chosen by the pending/durable/legacy `renderSelector`.
 
-| module                            | non-test importing files                                                                                                                                                             |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `src/contexts/materialization.ts` | 2 — `durable-compositor.ts`, `durable-render-projection.ts`                                                                                                                          |
-| `src/contexts/durable-replay.ts`  | 8 — `StoreContext.tsx`, `materialization.ts`, `durable-compositor.ts`, `useCurrentTool.tsx`, `useFile.tsx`, `export-canvas.ts`, `durable-render-projection.ts`, `DevStatusStrip.tsx` |
+**What is durable today.**
 
-Production still uses legacy `HistoryItem[]` → `replayHistory` (from `resetHistoryTo` in
-`useHistory.ts`) for logical navigation and compatibility state. `StoreContext.tsx` now composes
-the mapped durable cursor after that transition and publishes a separate
-`durableRenderProjection` selected by the pending/durable/legacy `renderSelector`; successful
-eligible committed append/reorder transitions run the same composition in the background while
-keeping the legacy selector immediately visible, including image/blank layer creates after asset
-finalization only when the prior active cursor prefix passes the ownership and frame gates. The
-create's own navigation cursor and later appends remain on the legacy fallback until the broader
-source-ownership proof is explicit. Other source-backed commits and frame-changing commits retain
-their independent ownership or frame-parity gates. The
-legacy layers remain the logical replay record. `durableDocument`,
-`durableStatus` and `durableDiagnostics` are derived by `buildDurableDocument`
-(`StoreContext.tsx`) and projected onto the three `StoreData` fields at each call site, never
-inside that function. Production readers of the durable fields from `useStore()`:
+- Navigation and eligible committed append/reorder (composed in the background while legacy stays
+  visible); export has its own guarded projection (`useFile.tsx`).
+- An image/blank `NEW_LAYER_ACTION` append, only when the active prefix before the create passes the
+  ownership and frame gates. The create's own undo/redo cursor and later edits stay legacy.
+  `e2e/source-backed-history.spec.ts` "disabling the default blank history row allows one durable
+  create at its append cursor" proves only that user-disabled-opening-row route (the default blank
+  row and imported raster baselines are gated).
+- `buildDurableDocument` derives the durable fields. Production readers: `useCurrentTool.tsx` (tool
+  args when `durableStatus === 'current'`), `useHistory.ts` (panel projection), `useFile.tsx`
+  (export). `DevStatusStrip.tsx` (DEV) and `ErrorBoundary.tsx` are diagnostics.
+- `StoreContext.durable-boundary.test.tsx` "no longer exposes replayCoordinator,
+  presentationMaterialization or getReplayRevisionToken" pins that the removed coordination layer
+  stays absent.
 
-- `useCurrentTool.tsx` — reads `durableDocument` and `durableStatus` in `CurrentToolProvider`;
-  this is a production reader on every load (the provider wraps the entire app) and uses them
-  to hydrate tool args for the active layer when `durableStatus === 'current'`.
-- `DevStatusStripContents` in `DevStatusStrip.tsx` — gates its body on `import.meta.env.DEV`.
-- `ErrorBoundaryFallback` in `ErrorBoundary.tsx` — renders only after a region has thrown (`ErrorBoundary.render`).
+**Gates that stay closed** (`durablePresentationGateReason`, `StoreContext.tsx`): frame changes
+(`frame-parity-unproven`); layer creates, merges, source replacement and image-backed open
+(`ownership-unproven`). Unsupported renderers fall back with `renderer-incompatible`. Previews stay
+on the complete legacy path. Source-backed cursors and commits, frame changes, previews and the
+remaining surfaces each need their own parity gate before they are mounted.
 
-The earlier claim that the fields are "read by nothing outside that file" was false and is
-withdrawn. The two DEV/thrown-gated readers remain non-production in practice; the
-`CurrentToolProvider` reader is live on every load but only consumes the document when
-`durableStatus === 'current'` (i.e. a durable plan already exists), so the migration remains
-staged: the legacy `replayHistory` is still the primary path and durable hydration is a
-conditional supplement. The
-`it('no longer exposes replayCoordinator, presentationMaterialization or getReplayRevisionToken')`
-case in `StoreContext.durable-boundary.test.tsx` actively pins the absence — it asserts that
-`replayCoordinator`, `presentationMaterialization` and `getReplayRevisionToken` are _not_ in the
-store. The suite is green and is enforcing the absence of the feature.
+**Rotated crop / frame transforms.** One History entry carries frame plus global affine; both
+`replayHistory` and `replayDurableDocument` apply it. The presentation gate stays closed: do not add
+`SET_DOCUMENT_FRAME_ACTION` to background presentation until the full frame gate is explicit.
 
-**Why it matters.** Navigation and eligible committed append/reorder are user-visible durable
-projections, and export has its own guarded projection. Durable logical state remains
-legacy-authoritative. Every additional surface must keep the same staged publication and lease
-ownership contract; frame changes and previews remain on the complete legacy path, and the
-migration is not a full authority cutover yet.
+- Proven in `e2e/crop-history.spec.ts`: 90° single raster; 37° two rasters; point, paragraph, blank,
+  vector and Draw paint sources; a three-transition mixed sequence with exact per-layer bounds and
+  pixels; two rasters through two non-quarter transforms with fractional origins; bold-italic serif
+  paragraph through two frames.
+- Unproven: other angles and affine combinations, other blank opacities, other text styling or
+  rotation, exact fractional bounds across the wider source matrix. Composite parity does not imply
+  per-layer or export parity.
+- A raster at opacity 0.58 with `multiply` has exact materialization and direct composite, but normal
+  admission refuses its retained operations, so the product renders and exports it through legacy.
+  Manually invoked refused adapters differ by some bytes (runtime, export, PNG, PSD), cause unknown,
+  not a proven product defect. Keep admission closed; follow the isolation steps in
+  `docs/HISTORY-MIGRATION-NEXT.md`. The old 146-byte isolated-layer comparison is not a valid oracle.
 
-**Trap for whoever wires it.** Neither the affine composition nor the vector-argument rescale is
-duplicated, so the drift warning this entry used to carry is withdrawn — `materialization.ts` owns no
-affine arithmetic of its own. `renderRetainedSegment()` hands the retained operations to
-`evaluatePresentation()`, and `presentation-evaluator.ts` — `getPresentationAffine()` composes them
-through `multiplyAffineTransforms()`. The rescale has a single owner as well:
-`presentation-evaluator.ts` — `scaleVectorArgs()`, which `materialization.ts` imports directly and
-`layer-renderer.ts` imports for the legacy path, so the two paths cannot diverge on it. Navigation
-and eligible committed append/reorder, including image/blank creates from a gate-free prior
-prefix, are now staged callers; navigation through their source-backed cursors, other source-backed
-commits, frame changes, previews, and the
-remaining surfaces still need independent parity gates before they are mounted.
+**Boundary mismatch.** The legacy path can prefer `layer.tmpCanvas` to `layer.bitmap`
+(`getLayerBitmap`, `layer-renderer.ts`), while the durable selector renders its materialized record.
+Reconcile before wiring more surfaces, or pixel-tool results change.
 
-**Rotated crop is now an explicit logical operation, but its presentation gate remains closed.**
-The Crop panel and keyboard commit pass the pending angle; one history entry carries the frame and
-global affine, and both `replayHistory()` and `replayDurableDocument()` apply it to every extant
-layer. `e2e/crop-history.spec.ts` verifies the imported red/blue fixture rotates correctly and one
-undo/redo restores the exact pixels. Its direct browser differentials now prove byte-identical
-legacy/durable composition for a 90-degree single-raster crop (materialized bounds `0,0,64,64`), a
-non-quarter 37-degree crop with two differently positioned raster layers, Arial point text, serif
-paragraph text, non-centered right-aligned monospace point text, blank, vector-shape, and Draw paint
-sources, plus a three-transition mixed-source sequence. The sequence checks the durable cursor after
-each of the three transitions against its corresponding legacy composition: a 37-degree frame
-transform, a frame-only transition, and a -17-degree frame transform. These fixtures use non-zero
-frame origins. Exact quarter-turn matrices avoid a phantom edge from
-`cos(pi / 2)` floating residue. These fixtures establish composed-pixel parity; the plain
-90-degree case pins exact bounds, while most source-only cases assert source pixels and
-materialized-layer presence. The mixed-source three-transition fixture additionally checks exact
-per-layer bounds and pixels after two sequential retained affines on an opaque blank, one retained
-affine on a 45%-opacity blank, and one each on vector, paint, and point text, at all six affine cursors
-and after each frame transition. The retained-affine raster
-fixture checks two transformed layers through two successive non-quarter frame transforms
-with fractional origins and extents, including composite parity and exact per-layer bounds. Tight
-per-layer and frame comparisons now require exact pixel equality, including alpha-boundary pixels.
-The transparent/one-alpha case also needs adjacent same-color samples in both rasters. These
-assertions are separate from the byte-identical composites and frame-only control.
-A second fixture applies a retained affine to a bold-italic serif
-paragraph text layer through a two-frame sequence, with exact per-layer
-comparisons. These fixtures pin fractional bounds only for the listed raster and styled-text
-combinations; other retained-affine operation combinations and angles, blank opacity variants, other
-text styling/rotation, and exact fractional bounds across the wider source matrix remain unproven.
-The three-transition mixed-source fixture pins composite pixels byte-for-byte after every frame
-transition. Do not infer exact per-layer or export parity from that gate. A separate transformed
-raster with layer opacity 0.58 and `multiply` blend mode has exact raw materialization and direct
-composite parity. Its normal admission check refuses retained operations, so the product continues
-to use legacy rendering and export. An earlier local Chrome run that manually invokes the refused
-runtime/export adapters records 42 channel bytes at the affine cursor and 46 after the fractional
-frame in runtime, export-canvas, and decoded PNG pixels. The latest run-specific values and the
-first-difference trace are recorded in `docs/HISTORY-MIGRATION-NEXT.md`: runtime/export/PNG report
-42 bytes at both cursors; fractional-frame PSD reports 13 composite bytes and 11 background-layer
-bytes across 4 pixels. These refused-adapter results are not proof of a current product-output
-defect; their cause remains unknown. The earlier 146-byte isolated-layer
-comparison over transparency is not a valid blend-mode oracle. Keep retained-operation admission
-closed and follow the isolation steps in `docs/HISTORY-MIGRATION-NEXT.md` before changing the gate.
-Do not add `SET_DOCUMENT_FRAME_ACTION` to background
-presentation until the full frame gate is explicit.
-The UI test intentionally continues to observe legacy presentation on commit and
-renderer-incompatible fallback on redo.
+**Text source replacement (PH-93) stays behind the ownership gate.** `commitDirtyTool` →
+`replaceLayerSource` (`useLayer.ts`) → `REPLACE_LAYER_SOURCE_ACTION`. Typed append, fallback when
+durable derivation throws, and point-text Canvas/PNG/PSD pixels are covered (evidence in
+`docs/HISTORY-MIGRATION-NEXT.md`): raster/export consistency only, not layout or Photoshop parity.
+The action registers no raster asset or lease. `textRasterCache` (`src/tools/text.ts`) is capped and
+`StoreContext.tsx` calls `clearTextRasterCache()` on document replacement, but durable ownership and
+disposal of the replaced layer's runtime `tmpCanvas` are unproven. Open `ownership-unproven` only by
+a separately reviewed proof of source ownership and failure containment; teardown, broader
+frame/style parity and durable undo/redo cutover are separate contracts.
 
-**Also wrong at the boundary.** The legacy compatibility path reads `layer.tmpCanvas` before
-`layer.bitmap` through `getLayerBitmap()`, with vector-source handling between those fallbacks;
-the durable selector renders its complete projected layer record after materialization. Wiring
-the durable path without reconciling these paths changes pixel-tool results.
+**Background conversion gaps.** `convertBedrockLayer()` (`useLayer.ts`) still refuses a hidden
+Background and one retaining a Blur operation (spatial spill has no finite source bound in the
+layer-operation model, so baking would drop pixels). `docs/LAYERS-PANEL.md` still says multi-layer
+conversion is refused; that sentence is stale, the code converts with layers above.
 
-**Fix.** Keep the runtime, export, history-panel and preview projections independently gated, then
-make the remaining presentation authority explicit across editor surfaces. Keep legacy logical state
-as the authority until each projection is staged, lease-safe and failure-contained; append/reorder
-background publication is guarded, unsupported-source fallback and the raster/blank browser seam are
-pinned by tests, and nested `args.enabled` parity is explicit. `useLayer.render.test.tsx` proves live
-previews keep the complete legacy base through accepted and refused append publication, and
-`resetHistoryTo.durable.test.tsx` proves a refused final durable draw restores the real timeline.
-`e2e/undo-redo.spec.ts` also checks exact live Brush preview pixels while startup and imported
-baselines remain ownership-gated, and proves a refused navigation restores the committed raster.
-Its browser screenshot remains attached as a diagnostic: in mirror run 40963949888 Linux and
-Windows had exact 800x600 preview/commit backing pixels, while the 974x583 CSS screenshot differed
-at 834 pixels by at most one channel value. Keep the exact backing-pixel assertion as the document
-gate and do not treat screenshot-resampling deltas as document-raster differences.
-These are preview-interleaving and rollback proofs; they do not move previews to durable authority or permit removal of legacy logical replay. The
-retained-affine/frame differentials establish exact layer bounds, tight pixels, and composite parity
-for two raster layers across successive fractional frame transforms, and exact per-layer bounds and
-pixels for a styled paragraph-text layer across two frame transforms. A three-transition mixed-source
-differential also checks exact per-layer bounds
-and pixels after two sequential affines on an opaque blank, one affine on a 45%-opacity blank, and one
-each on vector, paint, and point text, at all six affine cursors and after each frame transition. A
-separate raster differential pins exact raw materialization and direct composite output at opacity
-0.58 with `multiply`; refused-adapter runtime/export/PNG and fractional-frame PSD differences remain
-diagnostic-only while legacy fallback is active. Keep the broader frame matrix open across open
-angles, other affine combinations, other blank opacity values, and other text styling/rotation. It
-is independent of the next ownership slice and remains gated.
+**Fix.** Gate runtime, export, History-panel and preview projections independently, and keep legacy
+logical state authoritative until each is staged, lease-safe and failure-contained. Do not remove
+legacy logical replay. Preview and rollback proofs (not durable authority):
+`useLayer.render.test.tsx`, `resetHistoryTo.durable.test.tsx`, `e2e/undo-redo.spec.ts`. Gate on
+backing pixels; CSS-screenshot resampling deltas are not document differences.
 
-**PH-93 source replacement remains behind the ownership gate.** The product path is
-`commitDirtyTool` (`useLayer.ts`) → `replaceLayerSource` → typed `REPLACE_LAYER_SOURCE_ACTION`.
-StoreProvider tests cover typed append, the baseline-adjusted durable cursor, redo-branch
-truncation, disabled-row navigation, runtime `tmpCanvas` identity, and the ownership gate. A real
-StoreProvider failure test also proves the legacy replacement still appends when producer planning,
-StoreContext re-derivation, and full shadow conversion all throw; the replacement cache identity
-survives and the durable sidecar becomes unavailable. The adapter test pins the byte-for-byte derived
-entry and absence of raster registration. An enabled typed
-replacement in the tested prefix returns `ownership-unproven`; disabled text operations are
-skipped, so a supported effective baseline may render durably while an unsupported one falls back
-with `renderer-incompatible`. The real StoreProvider interleaving case is
-`resetHistoryTo.durable.test.tsx`; separate hook tests with a mocked store check cancellation,
-preview preservation, and rejected-publication rollback. The product E2E checks one in-place point-text
-edit against exact Canvas, PNG, PSD composite, and PSD text-layer pixels using fresh same-browser
-Canvas contexts and captured geometry. The reference shares the fixture's style and point-text layout
-formula; it proves raster/export consistency, not independent layout semantics or Photoshop parity.
-Undo/redo pixels are checked exactly.
-
-These results establish the typed producer and fallback behavior for this bounded path; they do not
-promote durable replay to logical authority. The typed action stores source arguments and registers
-no raster asset or durable materialization lease. Its runtime `tmpCanvas` is also retained by the
-pre-existing module-level `textRasterCache` in `src/tools/text.ts`, which has no production
-clear/eviction caller in the current tree. An exported clear helper exists, but the current-tree
-callers are tests only. This slice does not prove that cache's lifetime or disposal.
-Keep the `ownership-unproven` navigation gate closed until a separate reviewed change proves durable
-source ownership and failure containment across the remaining surfaces. Whole-document teardown,
-broader frame/style parity, and durable undo/redo cutover remain separate contracts. See
-`docs/HISTORY-MIGRATION-NEXT.md` for the evidence and current-ref reconciliation.
-
-A bounded source-backed create exception allows an image or blank `NEW_LAYER_ACTION` to
-request background composition only when the active cursor prefix before that create passes the
-ownership and frame gates. The create's own undo/redo cursor still takes the legacy fallback, and
-later edits cannot use this exception to skip that gate. The default app starts with a blank
-`NEW_LAYER_ACTION`, which is already ownership-gated, and imported raster baselines are gated too.
-The disabled-default-row route is now proven in `e2e/source-backed-history.spec.ts`: raster paste
-and tablet blank-layer creation reach the bounded append exception after the user disables the
-opening blank History row. Their exact canvas, PNG, and PSD pixels pass; undo is exact and redo
-returns to the full legacy fallback with `ownership-unproven`. This proves only that narrow,
-user-disabled-root prefix. The default active root, imported-raster starts, later source-backed
-edits, and frame-changing commits remain gated. Logical replay remains legacy-owned.
-
-**Files.** `src/contexts/materialization.ts`, `src/contexts/layer-renderer.ts`,
-`src/contexts/presentation-evaluator.ts`, `src/contexts/StoreContext.tsx`,
-`src/contexts/useCurrentTool.tsx`
-
----
+**Files.** `src/contexts/materialization.ts`, `src/contexts/durable-replay.ts`,
+`src/contexts/layer-renderer.ts`, `src/contexts/presentation-evaluator.ts`,
+`src/contexts/StoreContext.tsx`, `src/contexts/useCurrentTool.tsx`
 
 ## 31. The selection baseline lookup must stay unbounded over the whole timeline
 
-**Problem.** `deriveSelectionBaseline` (`selection-baseline.ts`) is deliberately unbounded. It
-starts from the `previousSelectionState` of the first enabled `SELECTION_ACTION` on the timeline,
-then rewinds through earlier disabled selection rows only while each row's validated next snapshot
-exactly matches the baseline accumulated so far. If every selection row is disabled, the first row
-is a baseline witness only when both snapshots are valid. This treats disabled rows as absent while
-preserving selections that existed outside the recorded history. Both consumers take the timeline
-wholesale — `replayHistory` in `history-replay.ts` and `legacyHistoryToDurable` in
-`history-adapter.ts` — so the durable baseline and legacy replay start from the same snapshot, which
-is the parity property `0659ce9` extracted this rule to own.
+**Rule to keep (not a bug).** `deriveSelectionBaseline` (`selection-baseline.ts`) reads the whole
+timeline, never stopping at the replay target: a later `SELECTION_ACTION`'s `previousSelectionState`
+can be the only record of a selection that predates it, so bounding the lookup turns undoing a
+tool-switch deselect into a silent visual no-op. It starts from the first enabled row's previous
+snapshot and rewinds through earlier disabled rows only while each validated next snapshot exactly
+matches the baseline so far (a mismatch keeps the later snapshot). If every row is disabled, the
+first is a witness only when both snapshots are valid. `replayHistory` (`history-replay.ts`) and
+`legacyHistoryToDurable` (`history-adapter.ts`) must both stay on it. `replayHistory` likewise seeds
+`documentFrame` from the first `SET_DOCUMENT_FRAME_ACTION`'s `previousFrame` anywhere in the
+timeline; do not bound that either.
 
-Bounding the lookup by replay target looks like a correctness fix, but it would reintroduce a
-data-loss bug. A `SELECTION_ACTION` entry's `previousSelectionState` carries the selection that
-existed _before_ that action. When replay targets an earlier cursor, this later entry may be the
-only record of the pre-action selection; bounding the lookup would make the baseline inaccessible
-and turn undoing a tool-switch deselect into a silent visual no-op. The original framing — "a
-selection can be created by a gesture that writes no history entry" — was accurate before
-`00a170dc` routed selections through committed history entries; the current requirement is the
-equivalent later-entry `previousSelectionState` witness. A disabled creation can also be reflected
-in the `previousSelectionState` of a later enabled move. Rewind that earlier disabled row only when
-its `nextSelectionState` exactly matches the later snapshot; a mismatch marks an intervening
-selection change and keeps the later snapshot authoritative. Multiple tests pin these rules:
+**Tripwires.** `useHistory.test.tsx` "restores a cleared selection when undoing the tool-switch
+history entry"; `history-replay.test.ts` "uses the first selection action baseline before it and its
+next state at or after it" and "replays before the first crop from its recorded previous frame, not
+the current cropped frame"; `selection-baseline.test.ts`; `selection-replay.parity.test.ts`.
 
-- The `it('restores a cleared selection when undoing the tool-switch history entry')` case in
-  `useHistory.test.tsx` — "restores a cleared selection when undoing the
-  tool-switch history entry". The fixture is a rename entry at index 0 and a selection-clear entry
-  at index 1; `undo()` from `historyIndex: 1` replays to index 0, and the only record that the
-  selection ever existed is the clear entry at index 1 — after the target. Bound the lookup and
-  undoing a tool-switch deselect becomes a silent visual no-op.
-- The `it('uses the first selection action baseline before it and its next state at or after it')`
-  case in `history-replay.test.ts` — "uses the first selection action baseline
-  before it and its next state at or after it". `replayHistory(history, 0, …)` inside that same
-  case expects the
-  baseline, with the `SELECTION_ACTION` at index 1, again after the target index.
-
-- `selection-baseline.test.ts` explicitly passes the whole timeline to the helper while replaying
-  at an earlier cursor, and `selection-replay.parity.test.ts` compares legacy and durable selection
-  state at every cursor. It also covers disabled create/move/clear chains and detached replay
-  results. Keep both consumers aligned.
-
-**Related frame baseline.** `replayHistory()` also scans the whole history for the first
-`SET_DOCUMENT_FRAME_ACTION` and seeds `documentFrame` from its `previousFrame`. Bounding that lookup
-at the target would lose the pre-crop frame when replaying before the first crop; the test
-"replays before the first crop from its recorded previous frame, not the current cropped frame"
-pins this. This is the analogous frame-baseline rule, distinct from the selection helper.
-
-**Fix.** Keep `deriveSelectionBaseline()` unbounded over the whole timeline and preserve its exact
-disabled-row rewind rule. Any future selection authority migration must keep the baseline and replay
-tests as tripwires; bounding one consumer or accepting a mismatched disabled snapshot would reopen
-the parity divergence this helper exists to close.
-
-**Files.** `src/contexts/selection-baseline.ts` (`deriveSelectionBaseline`), `src/contexts/history-replay.ts`,
-`src/contexts/history-adapter.ts` (`legacyHistoryToDurable`), `src/contexts/__tests__/useHistory.test.tsx`,
-`src/contexts/__tests__/history-replay.test.ts`, `src/contexts/__tests__/selection-baseline.test.ts`,
-`src/contexts/__tests__/selection-replay.parity.test.ts`
-
----
+**Files.** `src/contexts/selection-baseline.ts`, `src/contexts/history-replay.ts`,
+`src/contexts/history-adapter.ts`
 
 ## 32. Every selection change now appears as a "Selection" row in the History panel
 
-**Problem.** `getHistoryItemTitle` (`useHistory.ts`) special-cases a tool `layerSource`,
-`TOOL_ACTION` and the crop, and otherwise **falls through to the raw action
-name**. `HistoryTab.tsx` renders that string, so a `SELECTION_ACTION` entry is labelled
-with the constant's own value.
+**Open UX decision (operator's).** Every selection change appends a History row (Clear/Deselect and
+tool switch, magic-wand click, marquee drag end, lasso close, polygon anchor or body drag), so one
+session of gestures adds many, for example a lasso creation and then its move. Each row is a
+navigation target and can be disabled. Labels now come from `selectionHistoryTitle`
+(`history-provenance.ts`): `deselect` or `change selection`, so creation and move still look alike
+(the raw action name is no longer shown). Choose: hide them, group consecutive rows, or label create,
+move and clear apart. Derive any label from `previousSelectionState` / `nextSelectionState` already
+on the item; add no presentation-only history field while the legacy timeline is replay authority.
 
-That was invisible while selections wrote no history. It is not any more. Every one of these appends
-one real entry through `commitSelection` / `clearSelections` / `appendSelectionClear`:
+Append sites: `clearSelections` / `appendSelectionClear` (`useSelectionHistory.ts`; `goToTool` in
+`useApp.ts`) and the `commitSelection` callers in `MagicWandToolArea.tsx`,
+`RectangularSelectionToolArea.tsx`, `EllipticalSelectionToolArea.tsx`,
+`SingleRowColumnMarqueeToolArea.tsx`, `QuickSelectionToolArea.tsx`, `PolygonClickToolArea.tsx` and
+`FeatherMagneticLassoToolArea.tsx`.
 
-| gesture                                                          | append site                                                                                              |
-| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| Clear/Deselect control, and the tool switch                      | `clearSelections` / `appendSelectionClear` in `useSelectionHistory.ts`, and `goToTool` in `useApp.ts`    |
-| magic-wand click                                                 | `selectAt` in `MagicWandToolArea.tsx`, from an admitted `handlePointerDown`                              |
-| rectangle drag end                                               | `onChangeEnd` in `RectangularSelectionToolArea.tsx`                                                      |
-| polygonal / freehand lasso close, feathered magnetic lasso close | `finishSelection` in `PolygonClickToolArea.tsx`, `finishSelection` in `FeatherMagneticLassoToolArea.tsx` |
-| polygon's committed anchor or body drag                          | `handlePointerUp` in `PolygonClickToolArea.tsx`                                                          |
-
-So every selection change in a session adds a row, and **one gesture can add more than one kind**: a
-lasso gesture appends a creation and a later drag appends a separate move, both labelled identically.
-Each row is also a navigation target (`resetHistoryTo(originalIndex)` in `HistoryTab.tsx` —
-`handleRewind()`) and carries a disable toggle (`HistoryTab.tsx` — `handleToggleDisabled()`), so a
-user can step onto or disable a row whose label says nothing
-about what it did — and there is no way to tell a creation from a move from a clear, since all three
-carry the same `layerId: 'selection'` and the same action name.
-
-**This is a UX decision, not a defect with one right answer.** The operator chooses between hiding
-selection entries from the panel, grouping consecutive ones into a single row, and relabelling them
-distinguishably (create / move / clear). Whichever is chosen, the label has to come from
-something the entry actually carries; `nextSelectionState` and `previousSelectionState` are already
-on the item (`useSelectionHistory.ts` — `commitSelection()`), so a relabel is derivable without a new
-history field. Do not add a history field for presentation alone while the legacy timeline is still the
-replay authority.
-
-**Files.** `src/contexts/useHistory.ts`, `src/components/SidebarRight/HistoryTab.tsx`
-
----
+**Files.** `src/contexts/useHistory.ts`, `src/contexts/history-provenance.ts`,
+`src/contexts/useSelectionHistory.ts`, `src/components/SidebarRight/HistoryTab.tsx`
 
 ## 45. The codecs' raster ceilings disagree, and 80 MP AVIF export is an explicit limit
 
-**What this entry is about.** A document between 80 MP and 100 MP **cannot be saved as AVIF at
-all** — `saveImageToDisk` throws with the budget message and `useFile.tsx` — `handleImageSave()` logs
-it and resolves `null`. That is the right failure (a clamp silently hands back a smaller image), and
-the number was not chosen by whoever added the guard.
+**Decided 2026-09-28: the 80 MP AVIF ceiling stands.** So New ▸ A3 @ 1200 dpi is not
+AVIF-exportable, by decision: do not raise `MAX_AVIF_PIXELS` without asking again, and do not record
+it in `docs/OVERRIDES.md` (operator's file, for departures from Adobe). Above it the encoder throws,
+`handleImageSave` (`useFile.tsx`) resolves `null` and `SaveDialog` shows the failure.
 
-**Decided 2026-09-28: the 80 MP ceiling stands.** The operator was asked to choose between raising
-`MAX_AVIF_PIXELS` to TIFF's `MAX_CREATABLE_DOCUMENT_PIXELS` derivation and accepting the export loss,
-and chose to keep 80 MP. So **New ▸ A3 @ 1200 dpi is not AVIF-exportable in this build, by
-decision** — do not "fix" that by raising the number without asking again, and do not write the
-decision into `docs/OVERRIDES.md`, which is the operator's file and which records departures from
-Adobe rather than this. The remaining work is the other-format gap below, not the ceiling.
+**Rule.** Above any ceiling, reject with an error; never clamp or downscale (a clamp silently returns
+a smaller image, a rejection loses nothing).
 
-**The rule that must survive.** Above a ceiling the file is **rejected with an error, never clamped
-or downscaled**: a clamp silently hands the user a smaller image than the one they opened, and a
-rejected file loses nothing. The TIFF byte ceiling also has a recorded provenance worth keeping —
-`MAX_TIFF_BYTES` is the app's largest creatable document at 16 bytes per pixel, which is what
-`UTIF.decodeImage` allocates for the **page** of a 4-sample RGBA file (`Math.min(32, t258[0])` bits
-per sample, times the four samples an RGBA page carries) — and `MAX_TIFF_PIXELS` is that same budget
-read at 8 bytes per pixel, so the two agree by construction rather than by coincidence. That
-derivation is what makes a different number defensible if the ceiling is ever revisited. It is a
-budget on the page term, though, not on every byte UTIF can allocate: a tiled page adds a second
-buffer sized by `t322`/`t323`, so what the ceiling is compared against is the page and tile together
-and a page nowhere near this figure can still exceed it.
+**Ceilings** (`src/util/raster-limits.ts`, deliberately separate budgets):
 
-**Five ceilings exist and three are below what the dialog can create:**
+- `MAX_CREATABLE_DOCUMENT_PIXELS` 100,000,000 (largest document the app creates).
+- `MAX_AFFINE_PIXELS` and `MAX_PSD_PIXELS` 67,108,864 each.
+- `MAX_AVIF_PIXELS` 80,000,000, open and save.
+- `MAX_TIFF_PIXELS` 200,000,000, open and save. `MAX_TIFF_BYTES` is 100 MP at 16 bytes per pixel
+  (what `UTIF.decodeImage` allocates for a 4-sample page) and bounds page plus tile buffers, so a
+  smaller tiled page can exceed it.
 
-| ceiling                             | value       | where                                                 |
-| ----------------------------------- | ----------- | ----------------------------------------------------- |
-| largest document the app can create | 100,000,000 | `MAX_CREATABLE_DOCUMENT_PIXELS` in `raster-limits.ts` |
-| affine transform                    | 67,108,864  | `MAX_AFFINE_PIXELS` in `raster-limits.ts`             |
-| PSD                                 | 67,108,864  | `MAX_PSD_PIXELS` in `raster-limits.ts`                |
-| AVIF, open and save                 | 80,000,000  | `MAX_AVIF_PIXELS` in `raster-limits.ts`               |
-| TIFF, open and save                 | 200,000,000 | `MAX_TIFF_PIXELS` in `raster-limits.ts`               |
+The remaining gap: a 100 MP document saves as BMP, GIF, SVG and TIFF, not as AVIF or PSD.
 
-These distinct ceilings are declared in `src/util/raster-limits.ts`; centralizing their declarations
-does not make their budgets interchangeable or change product behavior. The two 64 MP values remain
-separate budgets for affine output and PSD raster allocations. A 100 MP document can be saved as BMP,
-GIF, SVG and TIFF, but not as AVIF and not as PSD. The BMP encoder uses the existing 100 MP document
-cap without changing any other codec ceiling.
+**Loader behaviour worth knowing before changing it.**
 
-**The GIF and SVG loaders preflight intrinsic dimensions against the document ceiling.**
+- BMP and SVG cap at 100 MP on load and save, GIF on load (encoder 65535 per axis), ICO at 256 per
+  axis both ways; they and the PNG/JPEG/WebP header preflights check before the allocation.
+- TIFF dispatches only compressions 1, 5, 8 and 32773 with at most 16,384 tiles or segments (some
+  valid small-tile files exceed it). Do not widen either without bounding the decoder's allocations
+  and work; keep that tradeoff visible (`tiff-utils-parser.test.ts`).
+- Refusing an ICO entry above 256 (for example a 512×512 PNG entry, which Windows opens) is this
+  build's round-trip rule: loosening the load side creates documents that cannot be saved.
+- SVG import is intentionally narrower than SVG and fails closed (64 MiB source, nested data URLs,
+  `foreignObject`, `feImage`, unsupported CSS resource flows), with one path for this app's own
+  PNG-embedding export (`image-load-save-utils.ts`).
+- PSD import stages replacement canvases before publishing (`prepareDocumentSurfaces`,
+  `e2e/psd-resize-atomicity.spec.ts`). Residual of that change: the extra surfaces (at least 288 MB
+  at DPR 1, 1.15 GB at DPR 2, for 24 MP) are bounded per surface, not by a process-wide memory
+  budget (global peak admission belongs to the multi-photo open pipeline); a process-killing
+  allocation cannot be rolled back; failures after publication are not rolled back. This does not
+  prove other PSD paths safe.
 
-| codec | loader budget          | encoder budget         | check before the allocation it bounds?           |
-| ----- | ---------------------- | ---------------------- | ------------------------------------------------ |
-| avif  | yes                    | yes                    | yes                                              |
-| tiff  | yes                    | yes                    | yes                                              |
-| bmp   | 100 MP                 | 100 MP                 | yes — before pixel readback and allocation       |
-| gif   | 100 MP                 | 65535/axis             | yes — before Blob URL creation and native decode |
-| ico   | 256/axis               | 1..256/axis            | yes, on both                                     |
-| svg   | 100 MP / 64 MiB source | 100 MP / 64 MiB source | yes — before data URL and native image decode    |
-| psd   | yes                    | yes                    | yes — the reference implementation               |
-
-`psd-utils.ts` — `validateSize()` runs ahead of the decoder, the same ordering `tiff-utils.ts` —
-`assertIfdWithinBudget()` has, so the PSD column is the shape the others were measured against,
-rather than an exception to it. SVG files are limited to 64 MiB before buffering, and intrinsic
-dimensions are checked against the document ceiling before data-URL creation and native image
-decoding. `encodeSvg()` also refuses the browser's `data:,` canvas failure sentinel and exported SVG
-source strings over 64 MiB, so every successful flattened export fits the import source limit. The
-importer has one bounded embedded-raster path matching this app's `encodeSvg()` output: a single
-direct PNG data image whose PNG signature, IHDR CRC, IHDR dimensions, root dimensions, and image
-viewport all agree. It extracts that PNG and loads it directly instead of asking the SVG renderer to
-decode a nested image. Before `FileReader`, the preflight refuses nested data-URL image/document
-references outside that wrapper, `<feImage>`, SVG `<foreignObject>`, resource references scoped by a
-`data:` `xml:base`, animated `href` changes on image-like elements, and data URLs in CSS
-`url()`/`image()`/`image-set()` resources. External non-data references are left to secure SVG
-image-mode rules, which treat them as network errors and prevent fetching. Image-element fragment
-references are refused because they can recurse through the complete SVG document; same-document
-`<use>` and paint-server references remain allowed. Unsupported relative units, sizing expressions,
-and stylesheets that could affect root dimensions are refused; decoded-image validation remains the
-final guard for auto/percentage dimensions resolved by the browser. This is intentionally narrower
-than the SVG format: embedded JPEG/other raster formats and foreign HTML content are not imported
-through this path. CSS custom-property values are analyzed as a bounded, global may-flow graph across
-stylesheets, inline styles, presentation attributes, and animation values. Unused and inert-only
-custom properties are allowed; resource-capable properties, `@import`, and unknown properties that
-use `var()` are sinks. Alias and fallback references are followed without resolving selectors,
-cascade, inheritance, `@scope`, or media conditions, so impossible flows can still be refused. Malformed
-CSS and analysis-limit exhaustion fail closed. This follows the dependency semantics in [CSS Variables
-Level 1 §2.3](https://www.w3.org/TR/css-variables-1/#cycles) (sourced), with conservative resource
-sinks grounded in [CSS Images Level 4](https://www.w3.org/TR/css-images-4/), [CSS Masking Level
-1](https://www.w3.org/TR/css-masking-1/), [Motion Path Level 1](https://www.w3.org/TR/motion-1/),
-and [SVG 2 painting](https://www.w3.org/TR/SVG2/painting.html) (sourced). URL scheme checks use the
-[WHATWG URL Standard](https://url.spec.whatwg.org/#concept-basic-url-parser) parser so ASCII tab and
-newline normalization occurs before classifying `data:` URLs (sourced).
-Standalone PNG imports validate the `IHDR` and enforce the same pixel ceiling before `FileReader`;
-APNG frame chunks are rejected before decode in both the standalone PNG and flattened-SVG paths.
-Standalone JPEG and WebP headers are checked against the document pixel ceiling before image
-decode. JPEG preflight checks the first scan for DNL and bounds marker/scan work; DNL-bearing,
-hierarchical, differential, and zero-height JPEGs are rejected because their effective dimensions
-are not bounded by the supported header path. WebP preflight validates RIFF extents, VP8/VP8L
-dimensions, VP8X feature flags, chunk order, animation-frame bounds, and a cumulative chunk limit.
-Animated WebP is passed to the browser image decoder after the canvas and frame checks, matching the
-existing flattened-image import behavior. Decoded dimensions remain checked after browser decode.
-
-**The ICO loader ceiling is this build's rule, not the format's, and it narrows what opens.** A DIB
-entry declares its geometry in a header and a PNG entry only in the stream the browser decodes, so
-`ico-utils.ts` reads the former directly and the latter out of the PNG's `IHDR` chunk before
-handing the bytes to the browser. Both are held to the same 256 the encoder enforces, so that a file
-which opens can be saved back. The consequence worth knowing before changing it: an ICO whose
-selected entry decodes above 256 on either axis — a 512×512 PNG entry, which Windows opens, because
-it takes that geometry from `IHDR` too — is refused here. Round-trip coherence is the reason, and
-loosening the load side reintroduces documents this build then cannot write.
-
-**The BMP decoder's amplification and encoder readback are bounded.** `decodeBmp()` rejects a raster
-above `MAX_CREATABLE_DOCUMENT_PIXELS` (100 MP) before validating the pixel payload or allocating its
-RGBA output. This is the largest document the app can create, so BMP can still open every canvas
-size this build supports without introducing a sixth raster ceiling. A 20000×40000 1-bpp BMP that
-previously needed 100 MB on disk and allocated **3.2 GB** is now rejected from its header.
-`encodeBmp()` rejects canvases above the same limit before reading back pixels or allocating its
-output buffer. `encodeSvg()` applies the same cap before `canvas.toDataURL('image/png')` reads back
-and base64-encodes the raster embedded in the SVG. The GIF loader checks its 13-byte header and
-logical screen descriptor before creating a Blob URL or invoking the browser decoder. GIF import keeps the
-browser's existing first-frame behavior and releases the temporary URL after decode.
-
-**Files.** `src/contexts/bmp-utils.ts`, `src/contexts/image-load-save-utils.ts`,
-`src/contexts/avif-utils.ts`, `src/contexts/tiff-utils.ts`,
-`src/contexts/affine-transform.ts`, `src/contexts/psd-utils.ts`, `src/contexts/svg-utils.ts`,
-`src/contexts/__tests__/image-load-save-utils.signatures.test.ts`
-
----
-
-## Tool surface - the eraser, fill and eyedropper tranche
-
-This file's stated scope is the durable-replay migration and the presentation/append
-boundary, and tool features sit outside it. These six items are inside it anyway, and
-the reason is the same one that put the earlier paint-tool-surface items here: the
-branch's real plan directory is `.kilo/plans/`, which `.gitignore` excludes, so a
-finding recorded there dies with the machine. This file ships with the code. Every
-item below is a control that is rendered and cannot work, or a Photoshop slot that is
-selectable and inert - the two shapes a silent no-op takes here - and each one names
-the fix rather than the wish.
-
----
+**Files.** `src/util/raster-limits.ts`, `src/contexts/image-load-save-utils.ts`,
+`src/contexts/avif-utils.ts`, `src/contexts/tiff-utils.ts`, `src/contexts/bmp-utils.ts`,
+`src/contexts/psd-utils.ts`, `src/contexts/svg-utils.ts`
 
 ## 55. The `EXCLUDED-touched-by-prior-campaigns` manifest is not a safe boundary
 
-**Problem.** `.kilo/reviews/2026-09-27-untouched/scope/EXCLUDED-touched-by-prior-campaigns.txt` is
-what a fixer reads to learn which files a prior campaign owns, and entries in this file that name it
-are written entirely in terms of it. It lists 136 files (`wc -l`). Reconstructing the true set from
-the session store instead — every `apply_patch` / `edit` / `write` target in a session whose
-`model.providerID` is `openai`, which was 60 GPT sessions when it was measured — returns
-**72 `src/` files the manifest does not list**, and several of them are load-bearing for entries here:
+**Problem.** `.kilo/reviews/2026-09-27-untouched/scope/EXCLUDED-touched-by-prior-campaigns.txt`
+(gitignored) is a historical ownership snapshot, not a boundary. It lists 136 files; rebuilding from
+the session store found 72 `src/` files it omits (2026-09-27), and 45 of the 77 `src/` paths then in
+live entries' `Files` lines were outside it, `src/tools/draw.ts` among them: absence is
+incompleteness, not permission. It also knows nothing of unmerged branches
+(`git branch --no-merged main`), a second ownership axis.
 
-The manifest is a historical ownership snapshot, not a complete boundary. Re-deriving from the
-first `Files` paragraph of each current numbered entry gives **77 distinct `src/` paths**: 32 are in
-the manifest and 45 are not. The count excludes §134's old directory-form reference because §134
-has been deleted; it does not include paths mentioned only in problem prose or this section's table.
-The current unlisted paths are:
+**Fix.** Regenerate it from the session store and add the unmerged-branch file set. Until then "not
+in the manifest" carries no information.
 
-| not in the manifest                                                   | live entries whose `Files` line names it |
-| --------------------------------------------------------------------- | ---------------------------------------- |
-| `src/components/ConfirmDialog/ConfirmDialog.tsx`                      | 174                                      |
-| `src/components/Common/ToolTooltip.tsx`                               | 148                                      |
-| `src/components/DesktopHeader/DesktopHeader.tsx`                      | 98, 116, 167, 169, 173                   |
-| `src/components/Main/CropToolArea.tsx`                                | 86                                       |
-| `src/components/Main/SpongeToolArea.tsx`                              | 197                                      |
-| `src/components/Main/TextToolArea.tsx`                                | 86                                       |
-| `src/components/Mobile/mobile-tools.ts`                               | 173                                      |
-| `src/components/Mobile/MobileBottomBar.tsx`                           | 173                                      |
-| `src/components/Mobile/MobileHeader.tsx`                              | 98                                       |
-| `src/components/Mobile/MobileLayersDrawer.tsx`                        | 152                                      |
-| `src/components/Mobile/MobileMenuDrawer.tsx`                          | 98, 173                                  |
-| `src/components/Mobile/MobileToolSheet.tsx`                           | 173                                      |
-| `src/components/SidebarLeft/__tests__/SidebarLeft.rendering.test.tsx` | 78                                       |
-| `src/components/SidebarLeft/__tests__/toolbar-mapping.test.ts`        | 78, 119                                  |
-| `src/components/SidebarLeft/toolIcons.tsx`                            | 116                                      |
-| `src/components/SidebarLeft/use-toolbar-overflow.ts`                  | 148                                      |
-| `src/components/ToolbarsRight/Colors/Color.tsx`                       | 147                                      |
-| `src/components/ToolbarsRight/Draw/Draw.tsx`                          | 152                                      |
-| `src/components/ToolbarsRight/Figures/Shape.tsx`                      | 164                                      |
-| `src/components/ToolbarsRight/Levels/Levels.tsx`                      | 152                                      |
-| `src/components/ToolbarsRight/Smudge/Smudge.tsx`                      | 152                                      |
-| `src/contexts/UnsavedChangesContext.tsx`                              | 174                                      |
-| `src/contexts/__tests__/history-replay.test.ts`                       | 31                                       |
-| `src/contexts/__tests__/selection-baseline.test.ts`                   | 31                                       |
-| `src/contexts/__tests__/selection-replay.parity.test.ts`              | 31                                       |
-| `src/contexts/__tests__/image-load-save-utils.signatures.test.ts`     | 45                                       |
-| `src/contexts/avif-utils.ts`                                          | 45                                       |
-| `src/contexts/bmp-utils.ts`                                           | 45                                       |
-| `src/contexts/durable-replay.ts`                                      | 94                                       |
-| `src/contexts/history-model.ts`                                       | 172, 197                                 |
-| `src/contexts/image-load-save-utils.ts`                               | 45                                       |
-| `src/contexts/layer-types.ts`                                         | 172                                      |
-| `src/contexts/presentation-evaluator.ts`                              | 1                                        |
-| `src/contexts/psd-utils.ts`                                           | 45, 147, 169, 172                        |
-| `src/contexts/svg-utils.ts`                                           | 45                                       |
-| `src/contexts/tiff-utils.ts`                                          | 45                                       |
-| `src/hooks/__tests__/useRect.drag.test.ts`                            | 86                                       |
-| `src/hooks/useAnts.ts`                                                | 86                                       |
-| `src/hooks/useMediaQuery.ts`                                          | 152, 173                                 |
-| `src/hooks/usePaintStroke.ts`                                         | 197                                      |
-| `src/hooks/useSelectionAnts.ts`                                       | 86                                       |
-| `src/tools/descriptions/focus.notes.md`                               | 146                                      |
-| `src/tools/descriptions/focus.ts`                                     | 146                                      |
-| `src/tools/draw.ts`                                                   | 164                                      |
-| `src/tools/sponge.ts`                                                 | 146, 147                                 |
-
-So an entry whose `Files` line names only unlisted files reads as unblocked when it is not. The
-sharpest case is the one this entry originally turned on: `src/tools/draw.ts` is absent from the
-manifest, and its absence is incompleteness, not permission — the same reasoning applies to every
-row above.
-
-**A second, live ownership axis the manifest has no notion of: the unmerged branches.**
-`git branch --no-merged main` is the command, and every branch it names is a file set the manifest
-cannot see. Derive the count when you need it rather than reading a number off this entry: it moves
-every time a session lands work, and the branches named here when this entry was written are gone
-from the repository. An entry can therefore read as unblocked on BOTH axes at once, which is the
-failure the manifest's completeness claim would have to cover to be a boundary at all.
-
-**Fix.** Regenerate the manifest from the session store rather than maintaining it by hand, and
-extend it with the unmerged-branch file set. Until then, treat "not in the manifest" as carrying no
-information at all, and derive ownership the way this entry does before touching anything.
-
-**Reproduce the live-entries half.** It is the cheap half and it is exact, so run it before the
-session-store one. It takes the first `Files` paragraph of each numbered entry. Run it from this
-worktree; resolve the ignored manifest from the shared Git directory because the manifest is not
-present in this worktree's `.kilo/`.
-
-```bash
-manifest="$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")/.kilo/reviews/2026-09-27-untouched/scope/EXCLUDED-touched-by-prior-campaigns.txt"
-awk '/^## [0-9]/{f=0;s=0;next} f&&/^\*\*[A-Z]/{f=0} !s&&/^\*\*Files\.\*\*/{f=1;s=1} f' HANDOFF.md \
-  | grep -o '`src/[^`]*`' | tr -d '`' | sort -u > /tmp/handoff_paths.txt
-comm -23 /tmp/handoff_paths.txt <(sort "$manifest") | wc -l   # -> 45
-```
-
-`sort -u` makes the answer a count of distinct paths rather than entry-path pairs. Re-run the
-extraction after numbered entries or their `Files` paragraphs change; do not rely on historical path
-tables after a section is retired.
-
-**Reproduce the session-store half.** The count was 72 `src/` files on 2026-09-27 and is not
-re-derivable cheaply — the store is large and grows. The `lightshopy.com` clone is the reason both
-path prefixes and the
-`edit`/`write` tools are in this, not just `apply_patch`:
-
-```bash
-GPT="SELECT id FROM session WHERE json_extract(model,'$.providerID')='openai' OR json_extract(model,'$.id') LIKE '%gpt%'"
-{ sqlite3 ~/.local/share/kilo/kilo.db "WITH g AS ($GPT) SELECT json_extract(p.data,'$.state.input.patchText') FROM part p JOIN g ON g.id=p.session_id WHERE json_extract(p.data,'$.tool')='apply_patch'" 2>/dev/null \
-    | perl -ne 'while(/\*\*\* (?:Update|Add|Delete) File: (\S+)/g){ print "$1\n" }'
-  sqlite3 ~/.local/share/kilo/kilo.db "WITH g AS ($GPT) SELECT json_extract(p.data,'$.state.input.filePath') FROM part p JOIN g ON g.id=p.session_id WHERE json_extract(p.data,'$.tool') IN ('edit','write')" 2>/dev/null
-} | sed -e 's#^/Users/bkalynovskyi/ph/##' -e 's#^/Users/bkalynovskyi/WebstormProjects/lightshopy\.com/##' -e 's#^\.kilo/worktrees/[^/]*/##' \
-  | sort -u > /tmp/gpt_paths.txt
-comm -23 /tmp/gpt_paths.txt <(sort .kilo/reviews/2026-09-27-untouched/scope/EXCLUDED-touched-by-prior-campaigns.txt) | grep '^src/' | wc -l   # -> 72
-```
-
-`session.model` is a TEXT column holding JSON, so the filter is `json_extract`, not a plain column
-comparison. Dropping the clone prefix lowers the count to 39, which is how a `grep -rn lightshopy`
-over the store misses a third of the corpus.
-
-**Verified by cross-check, not assertion** (measured 2026-09-27; the shape of the cross-check is the
-point, not the tallies): the reconstruction also audited the other write vectors
-and found them clean — of 974 `bash` calls in GPT sessions there is no `sed -i`, `perl -i`, `tee`,
-`patch`, `git apply` or shell redirect that writes a tracked file. The only files the tool-call
-reconstruction misses are `package.json` and `package-lock.json`, via `npm install ag-psd` and
-`npm uninstall @floating-ui/react`. Note also that `/Users/bkalynovskyi/WebstormProjects/lightshopy.com`
-is a **clone of this same repository** (identical `origin`, and this HEAD is a descendant of its
-`1ddc968`), so 317 of those commands target this codebase from another path and a
-`grep -rn 'lightshopy'` on the session store misses them.
-
-**Files.** `.kilo/reviews/2026-09-27-untouched/scope/EXCLUDED-touched-by-prior-campaigns.txt` (not
-tracked; gitignored under `.kilo/`), and the `Files` line of every entry named in the table above.
+**Rebuilding** (exact commands in the archive): from `~/.local/share/kilo/kilo.db` take the
+`apply_patch`, `edit` and `write` targets of OpenAI/GPT sessions (`session.model` is JSON text, filter
+with `json_extract`); strip both the `ph/` and `WebstormProjects/lightshopy.com/` prefixes (a clone
+of this repository; missing it loses about a third) and `.kilo/worktrees/*/`. `package.json` and
+lockfile changes made through `npm` are not captured.
 
 ## 74. Photoshop toolbar roster: current implementation and unresolved default target
 
-**Not a defect — a standing product requirement, recorded with its cost.** `AGENTS.md` carries
-"The toolbar is a Photoshop clone — HARD REQUIREMENT". This entry records the source-backed roster
-evidence, the implementation count, and the remaining uncertainty about Adobe's restored default
-panel.
+**Standing requirement, not a defect** (`AGENTS.md`: toolbar fidelity is required). The Tools rail
+mirrors Adobe's panel: same tools, rendered names, groups and letters, and no invented tools. `Draw`
+is the app-only OVR-2 override: keep it and exclude it from roster counts. `color`, `levels`,
+`transform` (also `invert`, `curves`, `filter`) are menu commands in `extraTools`, not rail tools; do
+not delete their processors or durable types. Internal ids are free (`reposition`), rendered labels
+are not.
 
-**The requirement.** The Tools rail must mirror Adobe's Tools panel: same tools, rendered names,
-groups, and letters. An invented Photoshop tool is not relabelled into existence. `Draw` is the
-explicit app-only **OVR-2 override** and is preserved; exclude it from Photoshop roster counts.
-`color`, `levels`, and `transform` are `Image ▸ Adjustments` / `Edit ▸ Transform` commands, not rail
-tools. The registry identifier stays free (`reposition` for the Move tool is fine); the rendered
-label does not.
+**Now.** `toolbar-mapping.ts` has 50 entries (49 Adobe names plus Draw), 21 groups, four sections, 45
+distinct `ToolName` ids (six figures share `shape`). `extraTools` and `availableTools` are imported
+only by tests. `docs/TOOLS-INVENTORY.md` lists 22 unmapped candidates plus default-off Content-Aware
+Tracing, with evidence. Adobe publishes no full default roster, so the old 41/70/36/34 and 70/72
+figures are not targets.
 
-**Current code counts, which use different units.** `toolbar-mapping.ts` has **50 rendered entries**:
-49 Adobe-named tools plus Draw, across 21 groups and four source sections. `SidebarLeft` lays those
-groups out in one or two columns. The entries use 45 distinct rail `ToolName` identifiers because
-flyout figures share the `shape` identifier. `availableTools`
-has 53 registry IDs, including five shape aliases and the three command IDs; `ToolIconName` and its
-hand-copied test roster each contain 59 icon names. None of these counts is a Photoshop default
-panel total. `docs/TOOLS-INVENTORY.md` now lists 22 non-preview tool-panel candidates not mapped
-to the rail (with default visibility unverified for some groups) and one separate default-off
-Technology Preview. Adobe publishes no complete numbered default roster, so the historical
-41/70/36/34 arithmetic is not a verified current target.
+**Membership traps** (details in the inventory): Selection Brush, Adjustment Brush, Remove, Artboard,
+Frame, Perspective Crop, Slice and Slice Select belong on the panel; 3D Material Eyedropper/Drop,
+Rounded Rectangle and Clone Source (a panel, not a tool) must not be added.
 
-**Four corrections to the inventory in `AGENTS.md`, from a second research pass. Read these before
-building the target list — the list as written ships a rail that is still not a clone.**
+**Missing families and their blockers.** Note and Count (pixel-free, Eyedropper family); Object
+Selection, Selection Brush, Content-Aware Move and Remove (selection or retouch primitives); History
+and Art History Brush (retained raster history); Type Mask (glyph-to-selection); Path and Direct
+Selection (path model); Artboard and Frame (layer kinds). Image ▸ Analysis scale is a menu command.
 
-| `AGENTS.md` says                                                              | Actually                                                                                                                                                                                                                                                                                                                                                                               |
-| ----------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Selection Brush is "Photoshop on the web, not the desktop panel" — exclude it | Adobe's own **desktop** page says "Select the Selection Brush tool **from the toolbar**". Include it.                                                                                                                                                                                                                                                                                  |
-| Adjustment Brush has "zero Adobe pages" — exclude it                          | Two Adobe pages, "Select Adjustment Brush Tool **from the toolbar**". Include it; it is a large _feature_, which is a different decision from membership.                                                                                                                                                                                                                              |
-| —                                                                             | **Remove tool** and **Content-Aware Tracing tool** are absent from the list entirely. Both are Adobe-documented, and the Remove tool's page says "In the Tools panel, select Remove tool." A sweep of Adobe's _overview tables_ misses both, because each has its own page instead. Content-Aware Tracing's own page confirms its **group**: "from the Pen tool group in the toolbar". |
-| —                                                                             | **Artboard, Frame, Perspective Crop, Slice, Slice Select, Ruler** are also absent. All are in Adobe's own shortcut PDF.                                                                                                                                                                                                                                                                |
-| The former toolbar-roster entry was numbered §68                              | The current roster requirement is recorded here as §74.                                                                                                                                                                                                                                                                                                                                |
+**Unresolved; needs a restored Photoshop default workspace.** Group order and separators (so far
+reconstructed from third-party diagrams), including Frame's; Line vs Star order in the Shape flyout;
+Adjustment Brush's group and visibility; Content-Aware Tracing's Pen-flyout slot; Note/Count default
+visibility; the total default roster.
 
-Two that must **not** be added despite appearing in the shortcut PDF: **3D Material Eyedropper** and
-**3D Material Drop** (the removed 3D feature), and **Rounded Rectangle** (CC-era, in neither 2026
-enumeration). And the trap that produced the Clone Source false positive: **Adobe's Clone Source is
-a panel** (`Window ▸ Clone Source`), not a Tools-panel entry. A name appearing in a panel's title is
-how a tool gets miscounted.
-
-**Group order remains a hypothesis, and the requirement says so.** Adobe publishes no page that
-enumerates the Tools panel top-to-bottom. The 21-group order is reconstructed from third-party 2026
-diagrams and cross-checked against Adobe for membership and named flyout families. Adobe now places
-Note and Count in the Eyedropper family, Artboard in the Move group, and Content-Aware Move with Spot
-Healing; Content-Aware Tracing is a default-off Technology Preview in the Pen group when enabled.
-Still unresolved: the Frame separator; **Line before Star or Star before Line** in the Shape flyout;
-Adjustment Brush's default group/visibility; and Content-Aware Tracing's exact Pen-flyout slot if the
-preview is enabled. Note/Count default visibility and the total default roster still need a restored
-Photoshop default-workspace reference.
-
-**`toolbar-mapping.ts` documents unsupported Adobe tools as omitted and calls out Draw as the OVR-2
-exception.** Keep that exception; Draw is not a Photoshop tool, but it must not be removed. The map
-contains four source sections and 21 group arrays. `SidebarLeft.tsx` renders the groups in one or two
-columns; the exact full-panel order and separator model remain hypotheses until checked against a
-restored Photoshop default workspace.
-
-**Current routing state.** `color`, `levels`, and `transform` are already absent from the toolbar map
-and remain available as command IDs in `extraTools`; do not delete their processors or durable types
-as part of a rail change. The `shape` flyout still maps six rendered entries through the `shape`
-name and a `figure` value; registry aliases are a separate type-system count, not six additional map
-names. `draw` remains as the explicit OVR-2 override. Its painting implementation may continue to
-share the `buildDrawArgs` engine with Brush/Pencil; it is not a deletion candidate.
-
-**Already implemented from the earlier low-cost list:** Single Row and Single Column Marquee,
-Sponge, Red Eye, Star, Color Sampler, Ruler, Hand, Zoom, and Rotate View. They are not additions
-remaining for this task. The measurement-family gaps are Note and Count; Adobe places them in the
-Eyedropper family, and they are pixel-free like the existing Eyedropper/Ruler tools. The `Image ▸
-Analysis` measurement scale remains a menu command, not a rail tool.
-
-**The remaining inventory still contains architectural gaps:** Object/Selection Brush tools and
-Content-Aware Move/Remove need selection or retouch primitives; History and Art History Brush need
-retained-raster history; Type Mask tools need glyph-to-selection rasterization; Path Selection and
-Direct Selection need a path model; Artboard and Frame need layer kinds the app does not have. The
-current candidate list and its evidence live in `docs/TOOLS-INVENTORY.md`; Content-Aware Tracing is
-separate because Adobe marks it default-off.
-
-**View tools are implemented.** Hand, Zoom, and Rotate View now have dedicated rail mappings and
-view state; Ruler is also implemented. They should not be counted as missing Photoshop tools. Any
-future view-gesture or screenshot-baseline work is separate from the roster reconciliation.
-
-**The first step remains a source-backed target set, not a guessed number:** once the restored
-default roster is established, encode its label set and test it separately from flyout order and
-layout. Adobe does not publish a full numbered default list, so the old 70/72 target cannot be used
-as an oracle. Preserve the Draw override in its own explicit expected-set entry.
-
-**Current roster-test coverage.** `toolIcons.test.tsx` now carries a 59-name icon union; the
-`ToolIconName` type and test stay in sync. `tool-processors.test.ts` derives the processor and
-pixel-free sets from registered tools, and checks its hand-copied icon/shape tables against those
-sets. `SidebarLeft.rendering.test.tsx` pins the current primary-tile order; `toolbar-mapping.test.ts`
-pins the shape flyout's six rendered entries. Neither currently asserts the exact source-verified
-Adobe default label set, which remains blocked on the missing default-roster evidence.
-`AppKeyboardShortcuts.tsx` — the doc comment above `brushGroup` asserts in prose that its cycle
-groups match the mapping's groups;
-**one of its seven does not** — the Pen tile is six wide and its cycle is three. Nothing tests that
-claim. `extraTools` now has a production consumer: `DesktopHeader.tsx` imports it and spreads it into
-`MENUS_EXCLUDE` at line 70, which excludes `color`, `levels`, and `transform` from the header's
-Tools menu — this is the mechanism that enforces the Photoshop UX routing (header menus, not the
-tools rail, own Colors/Levels/Transform). `availableTools` remains test-only. Both are test-pinned by
-`toolbar-mapping.test.ts`'s two-way invariant.
-
-## 76. A closure check reported "3 FIXED" for work that was already fixed before it ran
-
-A verification pass was asked to confirm that 45 identified defects had been closed, and it
-reported **3 fixed, 41 absent, 1 regression**. All three "fixed" verdicts were wrong, in the same
-direction and for the same reason: the pass was given the _merged_ tree, where `main` had already
-absorbed the corrections, and compared it against nothing. It read the presence of a correct value
-as the work of a fix that had not happened there.
-
-Re-derived against the actual pre-fix commit `13f44a1`, all three were already correct:
-
-| Reported as fixed by the fix pass               | Actually already true at `13f44a1`                                   |
-| ----------------------------------------------- | -------------------------------------------------------------------- |
-| color-replacement `placeholder` → `partial`     | `'partial'` already, `paintDescriptions` — `'color-replacement'`     |
-| rectangle and ellipse `implemented` → `partial` | `'partial'` already, `shapeDescriptions` — `rectangle` and `ellipse` |
-| levels black/white point `partial` → `missing`  | `'missing'` already, `transformDescriptions` — `levels`              |
-
-So the honest tally of that closure check is **0 fixed, 42 absent, 1 regression** — it was
-measuring the tree, not the diff. The regression it _did_ find is real and was fixed: a new
-`Shift` 45° modifier row for the polygonal lasso, added by the same pass that was meant to remove
-that defect class.
-
-**The check is not worthless, and the failure is not a bad method — it is a missing baseline.** A
-closure check must be given the commit the fix was supposed to start from, and must assert against
-that, or every value that a _concurrent_ session fixed in the same window is silently credited to
-the fixer. Here `main` moved several times while the work was in flight; the audit read a moving
-target and reported the motion as work. The concrete form of the rule: **`git show <fix-parent>:<path>`
-is the only honest baseline**, and when the pass cannot name that commit its "already fixed"
-verdicts are unattributable and must be reported as unknown rather than as a win.
-
-This is the same shape as the one this file used to open with — a citation that moves and still reads
-plausibly, or a verdict that moves and is credited to the wrong commit. A plausible reading is not
-evidence of when it became true.
+**Next step.** Source the default label set, then test it separately from flyout order and layout,
+with Draw as its own expected entry. No current test asserts that set
+(`SidebarLeft.rendering.test.tsx` pins primary-tile order, `toolbar-mapping.test.ts` the shape flyout
+and shortcuts). The `AppKeyboardShortcuts.tsx` comment says cycle arrays equal the map's groups, but
+`penGroup` holds three of the Pen tile's six; nothing tests it.
 
 ## 78. The Draw shortcut collision and uniqueness gap are fixed; Gradient remains outside the Paint Bucket tile
 
@@ -727,160 +257,48 @@ outside the current safe edit scope.
 
 ## 83. The panel workspace mixes documented gaps with explicit scope deferrals and partial behavior
 
-`feat/panel-docks` made the tools rail and the History/Layers dock draggable and resizable. The
-behaviours and scope decisions below are transcribed from Adobe help pages in
-`src/contexts/PanelLayout.tsx` and the panel docs; direct Adobe page fetches returned 403 during
-the latest audit, so the repository's cited transcriptions were used for this verification. This
-entry distinguishes actual implementation gaps from explicit deferrals.
+Adobe behaviour is transcribed in `src/contexts/PanelLayout.tsx` and `docs/LAYERS-PANEL.md` (direct
+page fetches returned 403). The list is not known to be complete.
 
-**1. Panels cannot float.** "Dragging a panel out of its dock creates a floating panel that you
-can position anywhere in the workspace"
-(<https://helpx.adobe.com/photoshop/desktop/get-started/learn-the-basics/stack-floating-panels.html>).
-Not implemented. `PanelLayout.tsx` explicitly leaves floating panels out of the model, and the
-operator requirement in `docs/LAYERS-PANEL.md` retires the floating interaction. Treat this as a
-scope decision, not an active defect unless that decision is renewed. The Window panel list and
-panel-removal affordance belong to item 7; they are not evidence that floating is an unfiled gap.
+- Floating panels: not implemented and retired by operator requirement (`docs/LAYERS-PANEL.md`); a
+  scope decision, not a defect.
+- `Tab` / `Shift+Tab` hide panels: deferred, because `Tab` closes an open tool flyout
+  (`SidebarLeft.tsx`); resolve that before adding a global shortcut. No Collapse Panels menu command.
+- `PanelGroup` can be dragged but not grouped into tabs (matters once a third panel exists).
+- A dock cannot be shorter than the workspace (no bottom-edge resize).
+- Icon-strip icons are click-only, not draggable.
+- A panel group has no title bar, so it cannot be moved as a unit (the header is the tab).
+- Workspaces are partial: one persisted arrangement plus Window ▸ Reset Workspace; no save, switch or
+  delete, no Window panel list, no per-tab Close / Close Tab Group. `F7` toggles Layers.
 
-**2. `Tab` and `Shift+Tab` do not hide panels.** "Press Tab to hide all panels... Press Shift +
-Tab to hide all panels except the Tools panel and Options bar."
-(<https://helpx.adobe.com/photoshop/desktop/get-started/learn-the-basics/hide-show-panels.html>).
-Not implemented. `Tab` is already bound to close an open tool flyout (`SidebarLeft.tsx`), and a
-global hide is a separate deferred feature. The Window menu has no `Collapse Panels` command; the
-dock's click affordance collapses it to icons but is not an equivalent menu action. Any global
-shortcut remains deferred until its interaction with the flyout is resolved.
+**Warnings.**
 
-**3. `PanelGroup` is draggable but not groupable.** Photoshop lets Layers/Channels/Paths be tab
-GROUPS sharing one body. The hook does the vertical case of it and not the horizontal one, and
-the group model only pays off once a third panel exists. The drag that would extend it is the
-same `PanelGroup` header.
-
-**4. A dock cannot be shorter than the workspace.** "You can prevent panels from filling all the
-space in a dock. Drag the bottom edge of the dock up so it is separated from the workspace's
-edge." The dock occupies the App grid's full-height `1fr` row and has no bottom-edge resize handle.
-The internal divider between dock panels is an app-specific affordance; Adobe's cited wording
-documents resizing a panel from its edge and the dock from its bottom border. The old
-`useDockDrag` comment still incorrectly generalized that the divider was undocumented; it is
-corrected in this pass.
-
-**5. Panel icons in the icon strip are not draggable.** "To move a panel icon (or panel icon
-group), drag the icon. You can drag panel icons up and down in the dock… or outside the dock."
-The strip's icons are click-only buttons. In-dock icon reordering is a separate missing behavior;
-dragging outside the dock overlaps with the explicitly retired floating interaction in item 1.
-
-**6. A panel GROUP cannot be moved as a unit by its title bar.** "To move a panel group, drag
-its title bar (the solid empty bar above the tabs)." This branch has no title bar: `PanelGroup`'s
-header _is_ the tab, so there is no separate bar to grab. Item 3 is a different axis — grouping
-several panels into one body, not moving a group.
-
-**7. Workspace management is partial.** Adobe documents saving, switching, deleting and restoring
-workspaces, and a workspace "remembers the size and position of panels". This app does persist one
-unnamed arrangement under one key and can reset it, but has no save/switch/delete/restore workflow.
-It also has no panel list to remove a panel from — Adobe says to select the panel name from the
-Window menu — nor a per-tab **Close / Close Tab Group** context menu.
-
-**An earlier version of this entry listed three of these and called it complete.** It was not, and
-the count was the problem rather than the omissions: a list that claims to be the full set of what
-is missing reads as a finished audit, and the four above were each a page of Adobe's own
-documentation.
-
-**Two rules in the shipped work are worth keeping, because both were found by a test failing and
-neither is obvious from the code:**
-
-**A dock's resize handle must be on its CANVAS side, and the border must follow the dock.**
-`SidebarRight.tsx` picks `left-0` or `right-0` from `dockOnLeft`. Inverted, the handle lands
-against the window border — unreachable, and it reads as a resize grip for nothing. The unit test
-that pinned it asserted `right-0` for the default because that was what the code did, and it
-stayed green through the inversion; only `e2e/panel-workspace.spec.ts` caught it, by measuring
-the handle's real box.
-
-**The rail's re-dock target is the edge the rail is NOT on, and `dockOnLeft` is the inverse of
-the rail's destination edge.** Both halves were wrong at once, in ways that cancelled: dragging
-the rail LEFT reported a drop target at the left edge and swapped, so the rail ended up on the
-right and every outcome assertion passed. The unit test now asserts the drop target's side, and
-`e2e/panel-workspace.spec.ts` asserts the rail's `boundingBox().x` — an outcome-only assertion
-cannot see this class of bug at all.
-
-**One locator trap, because five e2e specs and three unit tests depend on it.** A layer row's
-`title` is `"Drag to reorder"`, and `page.getByTitle` matches on substring. A panel tab whose
-tooltip contained that phrase resolved to the tab header instead, and every one of those
-locators silently began pointing at the wrong element — five specs failed with
-`Received string: "History«"`. `PanelGroup`'s header `title` must stay clear of it.
-
-**One overlap that `toBeVisible()` cannot see.** The rail is 108px wide and its tool
-grid is as wide as the rail, so a tile in the LEFT-hand column of the two-column rail
-ends nowhere near the panel's right edge. A flyout hung off that tile lands over the
-rail's own first column — inside the viewport, so nothing complains, and painted over
-the panel. `AnchoredOverlay` takes an `xAnchor` — the rail's horizontal edges, with the
-tile still driving vertical — which is what Photoshop does by hanging a tool flyout off
-the panel edge. The ORIGINAL version of this entry gave a mechanism that was never true
-(a "108px grid inside a ~83px content box", so the second column started past the rail's
-own right edge); the second column starts well inside the panel, and the overlap came
-from anchoring to a tile at all.
-
-The mechanism is **overlap, not clipping**, and the first version of this entry said clipping. The
-overlay is portalled to `document.body` and positioned `fixed`, so the rail's `overflow-y: auto`
-cannot clip it at all and no `toBeVisible()` failure would ever have reported it. The assertion in
-`e2e/panel-workspace.spec.ts` is a geometry one — clear of the rail's left edge — and that is what
-fails if `xAnchor` is removed.
-
----
+- A dock's resize handle sits on its canvas side and the border follows (`SidebarRight.tsx`,
+  `dockSide`). Assert geometry (`e2e/panel-workspace.spec.ts`): an outcome-only unit test stayed
+  green with the handle inverted. The rail can no longer be re-docked.
+- `PanelGroup`'s header `title` must not contain "Drag to reorder": that is the layer row's title and
+  `getByTitle` matches substrings. Originally five e2e specs and three unit tests depended on it;
+  more do now.
+- A tile-anchored flyout overlaps the rail's own first column, which `toBeVisible()` cannot see (the
+  overlay is portalled and `fixed`, so it is overlap, not clipping). `AnchoredOverlay`'s `xAnchor`
+  places it off the rail edges; no current test references `xAnchor`.
 
 ## 86. `useRect`'s border still sits still for the three callers that are not a selection
 
-**Problem.** `useRect` strokes its border with a fixed dash pattern and only advances it in
-`'while-dragging'` mode:
-`ctx.setLineDash([5 / scale, 5 / scale]); ctx.strokeRect(x, y, width, height);`
-(`useRect.ts` — `drawMask()`). The file's `requestAnimationFrame` in
-`handlePointerMove()` throttles the DRAG, not the border: it recomputes the rect and calls
-`drawMask(true)`, which redraws the same fixed dash. The three non-selection callers use `'always'`,
-where the offset stays zero.
+**Problem.** `useRect.drawMask` animates its dashed border only with `borderMode: 'while-dragging'`
+(the rectangular marquee in flight). Move, Crop and Text use `'always'`, whose dash never moves.
+Committed selections already animate (`useSelectionMarchingAnts`); `useMarchingAnts` outlines only
+the Move tool's hovered layer.
 
-**The committed selection border is no longer the remaining gap.** Every selection tool's
-committed border is the same animated loop — `Main.tsx` — `SELECTION_INTERACTION_MODES` — admits all
-seven selection modes, `useSelectionMarchingAnts` strokes every active selection whatever made it,
-and the static stroke the elliptical marquee and quick selection used to hand-roll is gone from
-`selection.ts`. The rectangular marquee's temporary border now advances while the gesture is in
-flight. The three callers that are not selections still use a static border.
+**Open decision.** Whether those three borders should animate. If so, add an explicit mode with
+focused coverage; otherwise `'always'` stays static. Keep `'while-dragging'` semantics (the marquee
+in flight is its only evidence and the ants stand down meanwhile), and never animate the handles
+(resize hit area). Moving the marquee border to the ants canvas would mean moving the handles too, or
+the dim-out scrim wipes the ants.
 
-**`useMarchingAnts` is a fourth border and reaches none of them.** Its only production consumer is
-`MoveToolArea.tsx` — its `useMarchingAnts()` call, which paints the outline of a **hovered layer**
-in `reposition` mode. So "marching ants on a rectangle" is the Move tool's layer outline, and the
-crop rectangle, the move rectangle and the text frame have no loop that could reach them.
-
-**The one thing NOT to change here.** `borderMode: 'while-dragging'` is load-bearing for the
-rectangular selection and must keep its current meaning (`useRect.ts` — `drawMask()`): the marquee
-being dragged is the only evidence of itself, because a marquee in progress has not been committed
-and so has no ants, and the ants stand down for the duration so the committed rectangle does not
-appear beside the one being dragged. Animating the border must not move it out from under that
-gate, and must not be applied to the handles, which are the resize hit area.
-
-**It affects four tools, not one.** `useRect` is shared by `MoveToolArea` — its `useRect()` call —
-`CropToolArea`, `RectangularSelectionToolArea` and `TextToolArea`, each reached through their own
-`useRect()` call. Three of them stroke the still border whenever the rect is drawn; the rectangular
-selection strokes it only between press and release.
-
-**Fix.** The marquee's `'while-dragging'` stroke now has its own RAF loop and advances
-`lineDashOffset` at a scale-adjusted screen speed. The remaining decision is whether the three
-non-selection `'always'` borders should animate; do not extend the marquee loop to that mode without
-deciding their intended behavior.
-
-- If a later change elects to animate those three borders, give that behavior an explicit mode and
-  focused coverage. `'always'` must remain static unless that decision is made.
-- Moving the rectangular marquee border to the ants canvas is a separate alternative, not needed
-  for its in-flight crawl: `useRect` draws the dim-out scrim, border and corner handles in one
-  `drawMask()` pass, so separating them would require moving the handles too or the scrim would wipe
-  the ants mid-drag.
-
-The dash pattern remains `[5 / scale, 5 / scale]`; the two existing `setLineDash` assertions in
-`useRect.drag.test.ts` remain valid. The focused animation coverage checks the offset advances in
-`'while-dragging'` and remains zero in `'always'`.
-
-**Files.** `src/hooks/useRect.ts` — `drawMask()`, `handlePointerMove()`; `src/hooks/useAnts.ts` —
-`useMarchingAnts()`; `src/components/Main/MoveToolArea.tsx` — `MoveToolArea`; `src/components/Main/CropToolArea.tsx` —
-`CropToolArea`; `src/components/Main/RectangularSelectionToolArea.tsx` — `RectangularSelectionToolArea`;
-`src/components/Main/TextToolArea.tsx` — `TextToolArea`; `src/hooks/useSelectionAnts.ts` —
-`useSelectionMarchingAnts()`; `src/hooks/__tests__/useRect.drag.test.ts` — the two `setLineDash`
-titles named above
+**Files.** `src/hooks/useRect.ts`, `src/hooks/useAnts.ts`, `src/hooks/useSelectionAnts.ts`,
+`src/components/Main/MoveToolArea.tsx`, `src/components/Main/CropToolArea.tsx`,
+`src/components/Main/TextToolArea.tsx`, `src/hooks/__tests__/useRect.drag.test.ts`
 
 ## 94. A skipped duplicate leaves the fold advanced, so a later `set-document-frame` can carry a `previous` the durable history never reached
 
@@ -916,172 +334,50 @@ assert the advanced fold on purpose.
 
 **Files.** `src/contexts/history-adapter.ts`, `src/contexts/durable-replay.ts`
 
----
-
 ## 98. Console diagnostics remain the general operational-error channel, with existing local error surfaces
 
-**Policy boundary.** The 2026-09-30 decision removed native `alert()` calls in favour of diagnostic
-logging (`155ba7b8`), and there is still no general toast/snackbar surface in production `src/`.
-However, the broader statement that the app has no user-facing error surface is false in the current
-code. `SaveDialog.tsx` stores save/export failures in `saveError` and renders them with `role="alert"`;
-`ErrorBoundary.tsx` also renders an alert fallback for caught render errors. The latter is mounted
-around `Main` and `SidebarRight` only (`App.tsx`) and does not catch event-handler or asynchronous
-failures. These local surfaces do not establish that the product has adopted a general operational
-toast/banner policy. **Do not add a new app-wide error surface** without an explicit product decision.
+**Policy (2026-09-30).** Native `alert()` was removed and there is no app-wide toast or banner:
+`console.error` is the general operational-error channel, and code comments rely on that. Local
+inline surfaces exist (`SaveDialog`'s `role="alert"` save error; `ErrorBoundary` around the canvas
+and right sidebar, render errors only, not event or async failures). **Do not add an app-wide error
+surface without a product decision.** Whether other failures (file open, selection copy) should tell
+the user is that open question. Pass caught values to the log as an argument, not stringified.
+`copySelection()` returns `false` without throwing, so every caller must log that.
 
-**The remaining gap is narrower.** Save/export failures have inline feedback in `SaveDialog` and the
-dialog remains the local interaction surface; this audit did not independently verify all retry-state
-details. File-open and selection-copy failures inspected in this pass report through `console.error`,
-and no general toast/snackbar implementation was found. Whether other operational failures should
-gain local or app-wide user feedback remains a product-policy question, not a reason to claim that no
-user-facing error surface exists. Entry §45's AVIF ceiling is a separate limit and does not establish
-that every export failure is invisible.
+A failed export resolves `null` and leaves the document dirty and intact.
 
-No data is lost. `useApp.handleImageSave` (`useApp.ts` — `handleImageSave()`) is the only writer of
-`hasUnsavedChanges: false` and of the rename, and it is guarded by `if (data)` at every call site, so
-a failed export leaves the document dirty and intact rather than half-saved.
+**Not verified.** Test coverage of each console report, and whether any Playwright spec drives a
+failed open, save, export or copy. `e2e/helpers/console-police.ts` is test instrumentation, not user
+reporting.
 
-**What the decision required.** A report is only as good as the channel, so the console gap had to be
-closed for it to hold. `copyActiveSelection` — `useSelectionClipboard` — `copySelection()` — returns
-`false` without throwing for every null-snapshot
-case, and seven call sites used to discard that boolean
-in silence — `FreehandLasso.tsx`, `FeatherMagneticLasso.tsx`, `MagicWand.tsx`, `QuickSelection.tsx`,
-`EllipticalSelection.tsx`, `RectangularSelection.tsx` and the `AppKeyboardShortcuts.tsx` copy shortcut.
-All seven now log it, so no failure path is silent. The file and export sites also pass the caught
-value as a second argument instead of stringifying it, so a non-`Error` rejection reaches the log as
-its reason rather than as `[object Object]`.
-
-**Coverage not established by this audit.** Unit tests pin some specific console-error paths, including
-file-load/save and header actions, but this pass did not exhaustively map every report to a test. The
-claim that no Playwright spec drives failed open, save, export or copy also needs a separate exhaustive
-check before relying on it. `e2e/helpers/console-police.ts` is test instrumentation that captures and
-fails on unaccepted console/page errors; it is not itself a runtime user-reporting channel.
-
-**Files.** `src/contexts/useFile.tsx` — `handleImageSave()`, `src/hooks/useApp.ts` —
-`handleImageSave()`,
-`src/contexts/useSelectionClipboard.ts` — `copySelection()`,
-`src/components/Main/Main.tsx` — `handleDrop()` and its `onDrop` binding,
-`src/components/DesktopHeader/DesktopHeader.tsx` (File > Save handler),
-`src/components/Mobile/MobileMenuDrawer.tsx` — `handleNew()`, `handleOpen()`, `handleSave()` and its
-`fileName` binding,
-`src/components/Mobile/MobileHeader.tsx` — `handleExport()` and its `fileName` binding,
-`src/App.tsx` — the two `ErrorBoundary` mounts,
-`src/util/selection.ts` — `getSelectionCanvasContext()` and `SelectionCanvasContextError`.
-
----
+**Files.** `src/contexts/useFile.tsx`, `src/hooks/useApp.ts`,
+`src/contexts/useSelectionClipboard.ts`, `src/components/SaveDialog/SaveDialog.tsx`, `src/App.tsx`
 
 ## 116. Three of the six pen tools have no shortcut and no Tools-menu entry
 
-`AppKeyboardShortcuts.tsx` — `penGroup` — is `['pen', 'freeform-pen', 'curvature-pen']`, so
-`P` / `Shift+P` cycle three of the six. `add-anchor-point`, `delete-anchor-point` and
-`convert-point` have **no keybinding** and no Tools-menu entry — `DesktopHeader.tsx`'s
-`TOOL_MENU_ITEMS` lists only the three pens. There is no standalone keymap table the enumeration
-could be incomplete against: the keymap _is_ the `useKeyDownShortcut({ key: … })` registrations in
-`AppKeyboardShortcuts.tsx`, and `grep -n "add-anchor-point\|delete-anchor-point\|convert-point"
-src/components/Common/AppKeyboardShortcuts.tsx` returns nothing —
-`toolbar-mapping.ts` declares the three without a `shortcut` as well, so no other surface declares a
-binding either. `selectPenTool()` is the only consumer of `penGroup`, and `useApp.ts`'s `goToTool()`
-is the only site in `src` that dispatches `SET_TOOL_NAME`, so a tool is reachable by key only
-through a registration calling one of those selectors.
+**A record, not a defect.** `add-anchor-point`, `delete-anchor-point` and `convert-point` have no key
+binding (`penGroup` in `AppKeyboardShortcuts.tsx` cycles only `pen`, `freeform-pen`, `curvature-pen`
+on `P` / `Shift+P`) and no `TOOL_MENU_ITEMS` entry (`DesktopHeader.tsx`). Adobe's shortcut reference
+gives them none, so adding one would be a departure with no `docs/OVERRIDES.md` entry: **do not add a
+shortcut without asking.** A Tools-menu row for them would also be a departure, not a fix. `docs/PHOTOSHOP-UX.md` ("Open violations") owns the unimplemented Pen
+family.
 
-**Both other halves of the earlier version of this heading are wrong, and the rail never needed
-them.** The icons are **not** identical: `SidebarLeft/toolIcons.tsx`'s `freeform-pen` entry gives
-`freeform-pen` its own `FreeformPenIcon`, and `toolbar-mapping.ts`'s `toolbarMap` gives each of the
-six its own label. The Tools-menu absence is Adobe's own doing — Adobe's keyboard-shortcut reference
-(Adobe, primary, and the source `docs/PHOTOSHOP-UX.md` — "What it costs" cites for its own shortcut
-list) lists **no** shortcut for `Add Anchor Point`, `Delete Anchor Point` or `Convert Point`, so a
-menu row for them would be a departure rather than a fix, and `docs/OVERRIDES.md` has no entry
-authorising one. What `docs/TOOLS.md` — "Freeform Pen Tool", "Curvature Pen Tool" and "Curvature
-Pen Tool" again — record is only that the shortcuts do not exist, which is what this entry says.
-
-**The rail half does not survive either.** `docs/PHOTOSHOP-UX.md` — "Open violations" states the six
-Pen-family tools "currently render a `PlaceholderTool` chip bar instead", and that same open-violations
-section lists only `draw`, `color`, `levels` and `transform` as invented entries — **not** the
-pen family. So the "incomplete hiding" framing has no premise: nothing was hidden, and
-`docs/PHOTOSHOP-UX.md` is the document that owns the answer if the family is ever implemented. **Do
-not add a shortcut here without asking.** What remains is a record, not a defect.
-
-**Files.** `src/components/Common/AppKeyboardShortcuts.tsx` — `penGroup` and `selectPenTool()`;
-`src/components/DesktopHeader/DesktopHeader.tsx` — `TOOL_MENU_ITEMS`;
-`src/components/SidebarLeft/toolIcons.tsx` — the `freeform-pen` entry; `docs/TOOLS.md` — "Freeform
-Pen Tool", "Shape Tool (the Tools panel group; no entry by that name)" and "Pen Tool";
-`docs/PHOTOSHOP-UX.md` — "Open violations" and "The foreground/background swatch pair BELONGS in the
-rail, and must NEVER be hidden"
-
-<!-- §117 DELETED, not merged. Its own closing sentence made deletion the exit condition:
-     "This entry stays until the three are gone from `toolbar-mapping.ts`, at which point the fix
-     DELETES it rather than rewording it." They are gone — `extraTools` is now disjoint from
-     `toolbarMap` and `toolbar-mapping.test.ts` pins it in both directions. What it decided is
-     carried forward: the rail half is in `docs/PHOTOSHOP-UX.md`'s open-violations bullet, the
-     operator's later "will be implemented" signal is in `docs/TOOLS-TOO-HARD.md` and
-     `docs/PHOTOSHOP-UX.md`, and the accepted adjustment scope is in
-     `docs/adr/0003-entry-mid-scope.md`. The label question was §170; it is resolved and
-     implemented, so it is deleted, and the rule it settled now lives in
-     `docs/TOOLS-TOO-HARD.md`'s enabled-items entry. -->
+**Files.** `src/components/Common/AppKeyboardShortcuts.tsx`,
+`src/components/DesktopHeader/DesktopHeader.tsx`
 
 ## 119. The Draw tool is bound to no key at all, and whether it should be is a decision nobody has taken
 
-**Problem.** `toolbar-mapping.ts`'s `toolbarMap` declares the Brush with `shortcut: 'B'` and declares
-the Draw tile **with no `shortcut` at all** — its entry is `[{ label: 'Draw Tool', name: 'draw' }]`.
-So the rail renders `B` on one tile and nothing on the other, and
-`AppKeyboardShortcuts.tsx`'s two `useKeyDownShortcut({ key: 'b' … })` registrations bind `b` and
-`shift+b` to `selectBrushTool()` while nothing is bound to `draw`. **The Draw tool is reachable only
-by clicking.**
+**The title is out of date: the decision was taken.** OVR-2 (`docs/OVERRIDES.md`, operator,
+2026-10-02) keeps the tile and rules **no keyboard letter**. The `draw` entry declares no `shortcut`
+(it once declared `B`, the Brush's key), nothing in `AppKeyboardShortcuts.tsx` binds it, and
+`toolbar-mapping.test.ts` "gives the Draw tool no shortcut, because no key selects it" pins that.
+No code change is wanted.
 
-**An earlier version of this entry said both tiles declared `B`, and the map says otherwise — the
-duplicate badge is gone, and its removal was deliberate.** `toolbar-mapping.ts` carries a comment
-above the Draw entry stating that the omission **is** the fix: the entry previously declared
-`shortcut: 'B'`, the Brush's own key, so `SidebarLeft.tsx` drew a `B` badge on the Draw flyout item
-and pressing `B` selected the Brush — "a declared shortcut the app does not implement, exactly like
-a tooltip that promises an Esc key the tool has no handler for". The coordinates in the fence below
-are historical and are kept as the quoted record only; they no longer match `toolbarMap`, and the
-fence is the one place that shape still appears.
+**Warnings.** Do not restore the claim that Adobe binds Draw to `Shift+W`: it was fabricated (`w` and
+`shift+w` are Object Selection, `b` and `shift+b` the brush group). The premise that Adobe's panel has
+no Draw tool (OVR-2's heading and the comment above the entry) has not been re-derived from Adobe.
 
-```
- 66: { label: 'Brush Tool', name: 'brush', shortcut: 'B' },
- 90: [{ label: 'Draw Tool',   name: 'draw',   shortcut: 'B' }],
-```
-
-**And it cannot regress: three assertions now pin the invariant.** `toolbar-mapping.test.ts` carries
-`it('never declares the same shortcut on two entries')`,
-`it('claims each shortcut key at most once across the whole mapping')`, and
-`it('gives the Draw tool no shortcut, because no key selects it')` — the last pinning the very
-absence this entry is about. An earlier version claimed nothing asserted this and that no test
-compared shortcuts across the rail; that was true of the figure-flyout assertions beside it
-(`it('keeps Triangle, Polygon, Line and Custom Shape in the flyout')` and
-`it('only declares U as the shape shortcut')`) but not of the rail-wide contract since.
-
-**What remains live is a gap, and closing it is a decision rather than a repair.** An earlier version
-of this paragraph claimed Adobe binds the Draw tool to `Shift+W`. Adobe’s published
-default-keyboard-shortcut reference gives no letter for a Draw tool, so that provenance was
-fabricated, it is withdrawn here, and `src/tools/descriptions/eyedropper-draw.ts` carried the same
-sentence and no longer does. The chords are occupied by this app’s own keymap instead: `w` and
-`shift+w` both go to `selectObjectSelectionTool()` (`AppKeyboardShortcuts.tsx` — its two
-`useKeyDownShortcut({ key: 'w' … })` registrations, the Magic Wand tile’s `objectSelectionGroup`),
-and `b` and `shift+b` both go to `selectBrushTool()`. `docs/DOCUMENTATION.md`’s ladder makes Adobe’s
-documentation the authority, so this entry does not answer whether the tile should carry a key
-anyway and no change may be made on this paragraph alone.
-
-**Fix.** Take the ruling — does the Draw tile get a key of its own, and which chord if so — and
-write it into `docs/OVERRIDES.md` if it departs from the current "no key". There is no published
-Adobe letter to reproduce, so the ruling is about this app’s keymap: `w` and `shift+w` are the
-Object Selection chord, `b` and `shift+b` the brush group. If the tile is to carry a key, add the
-`useKeyDownShortcut` registration and the `shortcut` in the same change, since
-`it('never declares the same shortcut on two entries')` will refuse a declaration that collides. If
-the tile is to keep none, nothing needs changing and the live half of this entry closes.
-
-One claim beside this one is still unverified and is left as it stands rather than restated here:
-the comment above the Draw entry in `toolbar-mapping.ts` says "Adobe publishes none" on the premise
-that "Photoshop has no Draw tool", and `docs/OVERRIDES.md` titles OVR-2 "Photoshop’s Tools panel has
-no Draw tool". Whether Adobe’s Tools panel carries a tool by that name is a separate question from
-whether its shortcut reference gives that tool a letter, and only the second is settled. Re-derive
-that premise from Adobe before either is quoted as authority, and correct both together — OVR-2 is
-what keeps the tile, so its heading is not a comment that can drift alone.
-
-**Files.** `toolbar-mapping.ts` — `toolbarMap`'s `brush` entry, its Draw flyout entry and the
-comment above it; `src/components/Common/AppKeyboardShortcuts.tsx` — `brushGroup`,
-`selectBrushTool()`, `objectSelectionGroup`, `selectObjectSelectionTool()`;
-`src/components/SidebarLeft/SidebarLeft.tsx` — `renderToolGroup()`;
+**Files.** `toolbar-mapping.ts`, `src/components/Common/AppKeyboardShortcuts.tsx`,
 `src/components/SidebarLeft/__tests__/toolbar-mapping.test.ts`
 
 ## 120. The Move tool has seven missing controls and three unimplemented modifiers; implementation is unprioritized
@@ -1149,56 +445,6 @@ cancel, release, and setting changes. Keep canvas state out of durable tool args
 **Files.** `src/components/Main/DrawToolArea.tsx`, `src/components/Main/Main.tsx`, and focused
 pointer-lifecycle tests.
 
-## 143. The AVIF export timeout is NOT a defect, and `e2e/OPEN_PROBLEMS.md`'s entry is correct — do not "correct" it
-
-**Problem.** Two audits of this sweep disagreed about the same thing, and the second one was wrong.
-Main's `e2e/OPEN_PROBLEMS.md` — "P2 — the AVIF export waits on a wasm encoder inside a 30s download
-timeout, and only AVIF exceeds it" — records the AVIF download timeout and states that **both specs
-pass on `main`**, calling load "an explanation rather than a measurement". One audit measured the
-AVIF pair
-failing on a detached worktree of committed `main` and concluded that entry was falsified. That
-conclusion is wrong, and acting on it would replace a correct entry with a wrong one.
-
-**What actually happened.** The "measurement on main" was made in a worktree whose `node_modules`
-was a symlink to the root checkout. Vite does not walk up — it serves only what `server.fs.allow`
-permits — so the run's own log says:
-
-```
-[WebServer] The request id "/Users/bkalynovskyi/ph/node_modules/@jsquash/avif/codec/enc/avif_enc.wasm"
-            is outside of Vite serving allow list.
-```
-
-The wasm never loads, the encoder never finishes, and no download event fires. That is the symlinked
-\-`node_modules` trap, hitting through the _verification recipe_ rather than the product. With the
-symlink removed and a real `npm ci` in the worktree, the same two specs on the same `main` commit:
-
-```
-✓ raster-formats.spec.ts:8 › exports to AVIF (.avif) with pixel verification (1.1s)
-✓ visual-regression.spec.ts:58 › exports to AVIF (.avif) matches visual baseline (1.2s)
-13 passed (16.7s)
-```
-
-**Reproduce the trap rather than the defect.**
-
-```bash
-git worktree add --detach /tmp/avif-check main
-rm -rf /tmp/avif-check/node_modules          # or simply do NOT symlink it
-(cd /tmp/avif-check && npm ci)                # and rm BEFORE npm ci, or npm ci deletes the root's
-(cd /tmp/avif-check && npm run test:e2e -- e2e/export/raster-formats.spec.ts)
-```
-
-**Fix / convention.** A measurement taken through a symlinked `node_modules` is not a measurement of
-`main`. When an audit reports that a documented flake reproduces on `main`, the first thing to check is
-whether the reproduction was itself broken — and the run's own `[WebServer]` log usually says so in one
-line. **The AVIF entry in `e2e/OPEN_PROBLEMS.md` stands.** Do not edit it, and do not add a second
-AVIF entry.
-
-**Files.** `e2e/OPEN_PROBLEMS.md` — "P2 — the AVIF export waits on a wasm encoder inside a 30s
-download timeout, and only AVIF exceeds it"; `e2e/export/helpers.ts` — `waitUntil()`;
-`node_modules/@jsquash/avif/codec/enc/avif_enc.wasm`
-
----
-
 ## 146. Two of the Sponge's seeded defaults are choices Adobe never documents, and one is destructive if wrong
 
 **Problem.** The Sponge shipped with `mode: 'desaturate'` and `vibrance: true`
@@ -1238,8 +484,6 @@ the commit until the user chooses, which is worse and is not recommended.
 `src/tools/descriptions/focus.ts` §sponge `appNotes`;
 `src/tools/descriptions/focus.notes.md` §Sponge Tool and items 15-16
 
----
-
 ## 152. Canvas input lacks a stylus policy
 
 **Problem.** Tablet canvas input has no tool policy for distinguishing pen from touch or consuming
@@ -1258,78 +502,25 @@ work within the desktop and tablet/touch product boundary.
 **Files.** `src/hooks/usePointerPosition.ts`, canvas tool input handlers and processors, and their
 pen/pressure coverage.
 
----
-
 ## 153. The main-worktree guard runs after the edit, so a subagent fan-out rooted in main is still unstopped
 
-**Current status, 15 Dec 2026.** This entry records the earlier failure mode.
-`scripts/task-start.mjs` now provisions task worktrees with `git worktree add`
-and records ownership. Use `npm run task:start -- <slug>` or the supported
-`--adopt <path>` flow for a host-created registered worktree. The
-`docs/ORCHESTRATION.md` worktree procedure describes the checks. The commit
-guard still runs after an edit. A general native pre-edit barrier for every
-host remains unverified, so launch and resume from the registered task
-worktree and keep the shared checkout read-only.
+**Open.** `scripts/main-worktree-guard.mjs` (run by `.husky/pre-commit`; override only exact
+`ALLOW_MAIN_COMMIT=1`) refuses commits in the primary and `main` worktrees but does not stop the
+write. A `task` subagent inherits the caller's directory, so a main-rooted fan-out writes into
+`main`. `npm run task:start -- <slug>` (or `--adopt <path>`) now provisions task worktrees, but no
+verified native pre-edit barrier covers every host, and nothing refuses or warns on `agent_manager`
+`mode: 'local'` at a root checkout. `kilo.jsonc` path permissions cannot express the working
+directory. `.kilo/` is gitignored, so agent definitions there cannot be audited from a worktree.
 
-**Problem.** `docs/ORCHESTRATION.md`'s "Worktrees" section states the rule — tracked-file changes
-happen in a worktree, main is for reading and merging — and the commit path is now a program. The
-write path is not, and that asymmetry is the defect.
+**Until fixed.** Launch and resume from the registered task worktree, keep the shared checkout
+read-only, and name the worktree path in every subagent brief.
 
-`scripts/main-worktree-guard.mjs` runs first in `.husky/pre-commit` — the bare
-`node scripts/main-worktree-guard.mjs` line — and refuses a commit made from the main worktree
-(override `ALLOW_MAIN_COMMIT=1`, honoured only on an exact `1` by `decide()`), pinned by
-`scripts/__tests__/main-worktree-guard.test.mjs`'s first describe, which tests the refusal/override
-decision. The final describe, "the guard is actually installed", pins installation, not the refusal
-policy. The guard states its own limit in the header block headed "WHAT IT DOES NOT DO, because the
-limit is load-bearing":
+**Fix.** Tool defaults, not prose: (1) a root hook or launcher that provisions the worktree before any
+edit tool is available; (2) refuse or warn for `mode: 'local'` at a root checkout. Fixing half does
+not retire this entry.
 
-> It runs AFTER the edit, not before it. A session that writes into the main worktree and never
-> commits is not stopped here; its files are still uncommitted, and they are still in a checkout
-> every other session is reading. … Closing the write side is a process fix, not a program.
-
-`docs/ORCHESTRATION.md`, under "The rule is enforced at the commit, not by the reader", says the
-same thing: "What it does **not** do is stop the write … the write side is the process rule above,
-and the guard is the floor under it."
-
-**Nothing fills the gap.** A `task` subagent inherits the calling session's working directory, so a
-fan-out rooted in a main-rooted chat is mechanically a write into `main`, and `main` is where many
-root chats sit. `AGENTS.md` gives the worktree-only process rule, but no runtime mechanism provisions
-the worktree before editing or blocks a root-rooted local session. Two root-level defaults would close
-it, and neither exists:
-
-1. Nothing creates the worktree before the first edit. `task` cannot create one for itself, so this
-   has to happen at the root — and `kilo.jsonc` cannot express it, because tool permissions match a
-   path glob and have no term for the working directory. There is no pre-tool-use hook in
-   `kilo.jsonc` or in any tracked agent definition, and no script under `scripts/` runs
-   `git worktree add` (`repoRoot()` in `scripts/worktree-inventory.mjs` runs only
-   `git worktree list --porcelain`).
-2. Nothing stops `agent_manager` `mode: 'local'` from putting an editing session in the root
-   checkout. That mode exists by construction to start sessions in the caller's directory.
-
-Note the audit gap: `.kilo/` is gitignored (the `.kilo` line in `.gitignore`), so an agent-definition
-or Agent Manager surface cannot be verified from a worktree. What is verifiable from the tracked tree
-is that `kilo.jsonc`'s `permission` block contains several path-based denies (including Playwright/
-report opening, direct `npx tsc`, and destructive Git operations) but no working-directory term or
-lifecycle hook. These path rules cannot distinguish an edit in `main` from the same path in a task
-worktree.
-
-**Why this is being refiled, in this form.** `4833e740` deleted the entry and classified it under
-"fixed on main". Part one is fixed and demonstrably intact. Part two was the entry's own point —
-it said so in its own text ("Fix, part two — still open, and it is the larger half") — and it is
-still open. An entry that is half fixed is not an entry that is fixed.
-
-**Fix.** Both halves are defaults in a tool rather than rules in a document, which is the whole
-difficulty: (1) a root-level hook or launcher that provisions the task's worktree before any edit
-tool is available, and (2) a refusal, or at minimum a warning, for `agent_manager` `mode: 'local'`
-at a root checkout. Until those exist the guard is worth exactly what it says it is: a floor under a
-process rule, converting "rogue commits nobody can attribute" into "a dirty tree the next
-`git status` names".
-
-**Files.** `scripts/main-worktree-guard.mjs` (its header's "WHAT IT DOES NOT DO" block, and
-`decide()`), `.husky/pre-commit` (the guard invocation),
-`scripts/__tests__/main-worktree-guard.test.mjs`, `docs/ORCHESTRATION.md` ("Worktrees", and "The rule
-is enforced at the commit, not by the reader"), `kilo.jsonc` (`permission`), `AGENTS.md` (delegation
-section)
+**Files.** `scripts/main-worktree-guard.mjs`, `scripts/task-start.mjs`, `.husky/pre-commit`,
+`scripts/__tests__/main-worktree-guard.test.mjs`, `docs/ORCHESTRATION.md`, `kilo.jsonc`
 
 ## 164. Centered 1px strokes can antialias across rows; Photoshop pixel-grid parity is unproven
 
@@ -1372,96 +563,26 @@ re-recording that baseline.
 `src/util/draw.ts` (`drawPen()`), `src/components/ToolbarsRight/Figures/Shape.tsx` (the thickness
 slider's `step`), `e2e/export/visual-regression.spec.ts`
 
----
-
----
-
 ## 167. The `Edit ▸ Transform` submenu is missing and its commands span distinct preview, range and geometry constraints
 
-**Problem.** `Edit` carries exactly one item, `Free Transform`
-(the `Edit` menu's only `<li>`, in `src/components/DesktopHeader/DesktopHeader.tsx`), because that
-is where Adobe puts it at
-the top level. Adobe's `Edit ▸ Transform` **submenu** is a different surface, it is unbuilt, and it is
-where a user who knows Photoshop looks for eleven commands. Adobe's own page enumerates them —
-"You can find these commands under `Edit > Transform`" —
-<https://helpx.adobe.com/photoshop/desktop/crop-resize-transform/transform-manipulate-reshape/transformation-options-in-adobe-photoshop.html>
-(fetched 200 on 2026-10-01 with a default `curl` User-Agent; it 403s a browser-shaped one):
+**Gap.** `Edit` holds only `Free Transform`. Adobe's submenu
+([source](https://helpx.adobe.com/photoshop/desktop/crop-resize-transform/transform-manipulate-reshape/transformation-options-in-adobe-photoshop.html)):
+Scale, Rotate, Skew, Distort, Perspective, Warp, Rotate 180°, 90° CW, 90° CCW, Flip Horizontal, Flip
+Vertical, plus `Again` (repeat the last transform).
 
-| Adobe's item    | Adobe's description                                                                            |
-| --------------- | ---------------------------------------------------------------------------------------------- |
-| Scale           | "Resizes the selected content horizontally, vertically, or both."                              |
-| Rotate          | "Rotates the selection around a reference point."                                              |
-| Skew            | "Slants the content vertically or horizontally by moving its sides."                           |
-| Distort         | "Stretches or compresses content freely by moving individual corners or edges."                |
-| Perspective     | "Applies perspective by moving one corner, causing the opposite corner to move symmetrically." |
-| Warp            | "Bends and reshapes content using a customizable grid or preset warp styles."                  |
-| Rotate 180°     | "Rotates the object by 180 degrees."                                                           |
-| Rotate 90° CW   | "Rotates the object 90 degrees clockwise."                                                     |
-| Rotate 90° CCW  | "Rotates the object 90 degrees counterclockwise."                                              |
-| Flip Horizontal | "Flips the selection along the vertical axis."                                                 |
-| Flip Vertical   | "Flips the selection along the horizontal axis."                                               |
+**Constraints: product and architecture decisions, not one-line menu items.**
 
-Adobe also documents **`Again`** under "Repeat a transformation": choose `Edit > Transform > Again`.
-This is a twelfth command in addition to the eleven listed above, confirmed by Adobe's
-`apply-transformations.html` documentation. It still requires retaining/replaying the last transform;
-the app has no such repeat-transform state.
+- Preview: `patchToolArgs` (`useCurrentTool.tsx`) is pure state. Pixels move only through
+  `tempUpdateLayer` (`useLayer.ts`), which `throttledOnChange` in `Transform.tsx` calls. A menu item
+  must preview the same way, without one History entry per frame.
+- Range: `#rotate-slider` spans -90 to 90, while the 180° and ±90° buttons write wrapped angles it
+  cannot show. `resizeX` / `resizeY` are percentages; absolute Width/Height needs the document size.
+- `TransformToolArgs` has no Warp member and no independent-corner state for Distort or Perspective
+  (the trapezoid path is one taper only). `Again` needs stored repeat-transform state.
 
-**The preview constraint is shared, but the submenu is not blocked by only two uniform constraints.**
-
-1. **`patchToolArgs` alone does not update the canvas.** It is the only setter a menu item can reach
-   from outside a tool bar, and it is pure state: `patchToolArgs` is
-   the `useCallback` of that name in `src/contexts/useCurrentTool.tsx`, and all it does is call
-   `_setToolArgs`, which
-   writes the `currentArgs` ref, saves `lastSavedSettings` and publishes React state. Nothing in that
-   chain touches a layer. **The pixels move only when `tempUpdateLayer` runs**
-   (`src/contexts/useLayer.ts`), which the options bar calls explicitly on **every** control
-   change, immediately before `setToolArgs`:
-
-   ```ts
-   const throttledOnChange = (newArgs: TransformToolArgs) => {
-     // This is a transient preview. History is created only when the dirty
-     // layer is committed, so applying the latest value synchronously cannot
-     // create one history entry per slider frame.
-     tempUpdateLayer({ toolArgs: newArgs });
-     setToolArgs(newArgs);
-   };
-   ```
-
-   `throttledOnChange` in `src/components/ToolbarsRight/Transform/Transform.tsx`. So a `Scale`
-   menu item that presets
-   args and stops there moves the options bar and nothing else. This common preview gap affects
-   commands that would only preset args, but it is not the only constraint. **`Warp` is a separate
-   geometry gap**: it is a grid deformation, and `TransformToolArgs` has no warp member. `resetArgs`
-   (the `const resetArgs: TransformToolArgs` in `Transform.tsx`) is `rotate` / `mirrorH` / `mirrorV` /
-   `skewX` / `skewY` / `trapezoid` /
-   `resizeX` / `resizeY` and nothing more.
-
-   **Distort and Perspective have an additional computational gap.**
-   `transformToolArgsToAffine()` produces an affine transform; Adobe's independent-corner/projective
-   transforms need homography state that the current args do not represent. The existing trapezoid
-   raster path handles a specific taper only, not arbitrary corner movement. Do not present these
-   menu items as simple presets until projective geometry and its preview/commit contract exist.
-
-2. **Wrapped rotations are outside the rotate slider's range.** The slider is `min={-90}` `max={90}`
-   (the `#rotate-slider` range input in `Transform.tsx`). The bar's own `180°` button does not go
-   through the slider — it writes
-   `rotate: (rotate + 180) % 360` (the same `180°` button) — so a value the slider cannot represent is
-   already reachable, and wrapped values from the 180° action or the ±90° buttons land the options bar
-   in states its own control cannot display. `Scale` has the mirror problem: `resizeX`/`resizeY` are percentages, so
-   Adobe's absolute Width/Height percentages need a document-size read the menu does not currently do.
-
-**Fix.** Resolve the common transient-preview path, rotation-range/display behavior (including wrapped
-values from the ±90° buttons), and absolute Width/Height units before adding menu items. Preserve the
-transient-preview contract so slider/menu changes do not write one history entry per frame. Treat Warp,
-Distort, Perspective, and Again as separate model/state requirements: grid deformation, projective
-corner geometry, and repeat-last-transform state are not available in the current affine args. These
-are product/architecture decisions, not twelve equivalent one-line menu items.
-
-**Files.** `src/components/DesktopHeader/DesktopHeader.tsx` (the `Edit` and `Image ▸ Adjustments`
-menus), `src/components/ToolbarsRight/Transform/Transform.tsx` (`resetArgs`, `throttledOnChange` and
-its transient-preview comment, `handleRotateLeft`/`handleRotateRight`, the `180°` button, the
-`#rotate-slider` range input), `src/contexts/useCurrentTool.tsx` (`patchToolArgs`, `_setToolArgs`),
-`src/contexts/useLayer.ts` (`tempUpdateLayer`)
+**Files.** `src/components/DesktopHeader/DesktopHeader.tsx`,
+`src/components/ToolbarsRight/Transform/Transform.tsx`, `src/tools/transform.ts`,
+`src/contexts/useCurrentTool.tsx`, `src/contexts/useLayer.ts`
 
 ## 169. Seven of Photoshop's eleven menus are still missing, so most of its commands have no menu surface at all
 
@@ -1502,48 +623,20 @@ and their doc comments, and the five menu triggers), `src/util/selection.ts`,
 
 ## 173. `color`, `levels` and `transform` are unreachable below 768px, because the rail is not the only thing `toolbarMap` drives
 
-**Problem.** The rail removal deleted one three-wide group from `toolbarMap`, and `toolbarMap` is also
-the source for the **mobile** tool bar and tool sheet: `src/components/Mobile/mobile-tools.ts` derives
-`mobileToolGroups` from it, consumed by `MobileBottomBar.tsx` and `MobileToolSheet.tsx`.
-So the three left mobile as a side effect of a decision that was about the rail.
+**Gap.** `mobileToolGroups` (`mobile-tools.ts`) derives the mobile bar and sheet from `toolbarMap`, so
+taking the three off the rail removed them below 768px (`MOBILE_MEDIA_QUERY`). Their only hosts
+(`Image ▸ Adjustments`, `Edit ▸ Free Transform`) are in a `max-md:hidden` header, and
+`MobileMenuDrawer.tsx` has neither. Tablet widths are unaffected. This is a capability regression
+against `docs/PHOTOSHOP-UX.md` ("restructured, not dropped").
 
-Their only new host is `Image ▸ Adjustments` and `Edit ▸ Free Transform` in
-`src/components/DesktopHeader/DesktopHeader.tsx`, and the header `<header>` element is
-`max-md:hidden`. The
-mobile drawer (`MobileMenuDrawer.tsx`) carries New / Open / Save / Theme and nothing else. The
-breakpoint is pinned at `md` = 768px (the `--breakpoint-md` custom property in `src/index.scss`, and
-`MOBILE_MEDIA_QUERY` = `'(width < 768px)'` in `src/hooks/useMediaQuery.ts` — the band Tailwind's
-`max-md:` compiles to, as that file's own doc comment on `MOBILE_MEDIA_QUERY` states, and the
-constant §152 already cites for this same breakpoint; `TABLET_MEDIA_QUERY` beside it is the
-**768–1024px** band and does not describe this one), so
-**at every viewport width under 768px there is no UI path to any of the three.** Before this change
-they were in the mobile tool sheet (`git show 9a99fe2a:toolbar-mapping.ts` lines 62-64), so this is a
-capability regression, not a pre-existing gap.
+**Operator instruction (2026-10-01): file it, do not fix it.** `docs/DEVICE-SUPPORT.md` and
+`AGENTS.md` exclude phone layouts, so confirm the item is still wanted before any work. Options then:
+(a) a mobile command group from `extraTools` (needs labels; the bar already overflowed by 542px at
+744px); (b) the menus in the drawer (extract `ADJUSTMENTS_ITEMS`, submenu in a modal); (c) a separate
+mobile view of `toolbarMap` (re-creates two lists).
 
-This contradicts the decision's own terms — `docs/PHOTOSHOP-UX.md`'s rail bullet records "the
-capability is to be restructured, **not dropped**" — and the tablet band (768-1023px) is unaffected
-because the header is visible from 768 up.
-
-**Why it is filed and not fixed.** The operator's 2026-10-01 instruction: file it, do not fix it.
-Mobile parity is a separate piece of work from the rail removal, and every fix trades against a
-regression the operator should choose between.
-
-**Fix — three options, none free.** (a) Have `mobileToolGroups` append a command group built from
-`extraTools`; it needs labels re-authored, because `extraTools` is a bare `readonly ToolName[]`, and
-it lengthens a bar already measured overflowing its own width by 542px at 744px. (b) Add
-`Image ▸ Adjustments` and `Edit ▸ Free Transform` to `MobileMenuDrawer` — most faithful to Photoshop
-and keeps mobile a command surface, but needs `ADJUSTMENTS_ITEMS` extracted out of
-`DesktopHeader.tsx` into a module both hosts import, plus a two-level submenu inside a modal drawer
-that closes on every action. (c) Split the rail's view of `toolbarMap` from the mobile view across
-four read sites in `SidebarLeft.tsx`; cheapest, and it re-creates the two-lists divergence this
-change closed.
-
-**Files.** `toolbar-mapping.ts`, `src/components/Mobile/mobile-tools.ts` (`mobileToolGroups`),
-`src/components/Mobile/MobileBottomBar.tsx`, `src/components/Mobile/MobileToolSheet.tsx`,
-`src/components/Mobile/MobileMenuDrawer.tsx`, `src/components/DesktopHeader/DesktopHeader.tsx` (the
-`<header>` element), `src/hooks/useMediaQuery.ts` (`MOBILE_MEDIA_QUERY`)
-
----
+**Files.** `toolbar-mapping.ts`, `src/components/Mobile/mobile-tools.ts`,
+`src/components/Mobile/MobileMenuDrawer.tsx`, `src/components/DesktopHeader/DesktopHeader.tsx`
 
 ## 174. The discard prompt has no Save option, and adding one is a product decision
 
@@ -1590,52 +683,24 @@ dialog is rendered with), `src/components/SaveDialog/SaveDialog.tsx` (its own ti
 
 ## 179. `fix/migration-review-sweep` cannot merge, and one of its hunks reopens a blank-canvas defect
 
-**Problem.** `5d388e02` is 1 commit ahead and ~180 behind, and 16 of its 24 changed files are also
-changed on `main` since the merge base. **Both figures move every time anything lands**, so take
-them from the commands rather than from this sentence:
-`git rev-list --left-right --count main...5d388e02` (behind, then ahead), and
+**Warning: never merge or cherry-pick `5d388e02` whole.** One hunk narrows the previous-pixel
+snapshot in `drawLayersToCanvas` (`layer-renderer.ts`) to resize-only. `main` snapshots always,
+because a `drawImage` that throws after `resizeCanvas` / `clearRect` otherwise leaves a blank
+document; the branch's test pins the regression. Some of its fixes also landed under other names
+(`PresentationFilterRefusal` vs `FilterArgumentUnrenderableError`, `hasAsset` vs
+`registryResolvesAsset`), and its `layer-renderer.filters.test.ts` change would delete
+`getLayerFilter`, which `main` tests use.
 
-```bash
-comm -12 <(git diff --name-only main...5d388e02 | sort) \
-         <(git diff --name-only "$(git merge-base main 5d388e02)" main | sort) | wc -l
-```
+**Worth re-applying:** `presentation-evaluator.parity.test.ts` (`materializeLayer` against
+`drawLayerSource`; `main` has a much smaller file of that name);
+`durable-compositor.refusal.test.ts` negative cases (its abort case, `new AbortController().abort()`,
+does not test what it claims); `history-append.merge.test.ts` key-order reversal; the
+`history-append.create.test.ts` fix for a vacuous case.
 
-for the overlap.
-
-It cannot be merged as a commit, and it must never be cherry-picked whole: one hunk narrows
-`drawLayersToCanvas`'s previous-pixel snapshot to resize-only, which is exactly the change `d5d8db65`
-made in the other direction. `main:src/contexts/layer-renderer.ts`'s
-`drawLayersToCanvas()` snapshots in EVERY case and
-says why — `resizeCanvas` resets a resized canvas to transparent and `clearRect` empties one whose
-dimensions already matched, so a `drawImage` throwing between them left the document blank. The branch
-reinstates that window and pins the reinstatement in `layer-renderer.drawLayersToCanvas.test.ts`'s
-snapshot assertion.
-
-Three of its production fixes also landed on `main` under different names, so a merge produces two
-taxonomies or a silent winner: `presentation-evaluator.ts`'s `PresentationFilterRefusal` against
-`main`'s `FilterArgumentUnrenderableError` (`src/util/canvas-filter.ts`) and `evaluatePresentationForDraw`;
-`history-append.ts`'s `hasAsset` against `main`'s `registryResolvesAsset` (4f8bdcbb); and
-`layer-renderer.filters.test.ts`, which re-points a `getLayerFilter` that `main:layer-renderer.ts`
-still exports, so merging it deletes a symbol main's own tests use.
-
-**What survives, and is worth re-applying.** `presentation-evaluator.parity.test.ts` (+783) —
-cross-checks `materializeLayer` against `drawLayerSource` on filter string, matrix, bounds and call
-order, two independent implementations against literal fixtures; the best test in the branch.
-`durable-compositor.refusal.test.ts`'s negative cases, `history-append.merge.test.ts`'s key-order
-reversal, and the `history-append.create.test.ts` cases that fix an `if (…) return;` that made a
-reader-throwing case vacuous. One case in the refusal file does not test what it claims:
-`durable-compositor.refusal.test.ts`'s abort case
-builds its abort with `new AbortController().abort()`, which
-in jsdom is a real `DOMException`, so it stays green on the defect `isAbortError` exists to catch.
-
-**Three decisions this branch takes and cannot.** `.kilo/plans/history-migration-finalisation.md` §8
-`SD-8` records "per-layer refusal vs whole-document rejection in materialization" as
-_"taken in code, recorded nowhere… the ruling is still the operator's"_; this branch narrows the
-refusal and then hard-codes the narrowed taxonomy into ~10 test cases, which settles SD-8 by test
-rather than by ruling, and `docs/OVERRIDES.md` has no entry. Second, `presentation-evaluator.ts`'s
-`validateBounds: false` opt-out is guarded only by convention where `main` makes it a
-compiler-enforced rule. Third, grading `opacity` against the live record decides part of §92, whose
-own text says the decision comes before the edit.
+**Undecided, and the branch would settle it by test:** per-layer refusal vs whole-document rejection
+in materialization (`SD-8` in `.kilo/plans/history-migration-finalisation.md`, operator's ruling).
+It also guards `validateBounds: false` only by convention, and grades `opacity` against the live
+record.
 
 ## 181. The orphan report does not establish branch disposition
 
@@ -1683,61 +748,23 @@ already-landed patch-equivalence logic.
 
 ## 193. Paragraph overflow at the document edge has no verified raster contract
 
-**Confirmed app behavior.** `calculateNewRect` in `src/util/rect.ts` measures all wrapped
-paragraph lines with `layoutText`, grows `y2` to the required height, and then clamps the rectangle
-with `trimRect2`. In `src/tools/text.ts`, `layoutText` returns every wrapped or hard-broken line; its
-optional `boxHeight` contributes to the returned `overflow` boolean, but all lines remain in the
-result. `renderTextInto` draws every returned line. `createLayerFromTool` sets the committed `pos`
-from the rect, and `createLayerSource`
-passes that `pos` as the creator size (`src/contexts/useLayer.ts`, `src/contexts/layer-utils.ts`). The
-text creator allocates an `OffscreenCanvas` at that size (`src/tools/text.ts`); pixels drawn beyond it
-are clipped by its raster bounds. `TextEditOverlay` requests CSS `overflow: visible` for the editable
-content; that property alone does not establish how the draft overlay is clipped or composited at the
-document edge.
+**App behaviour.** `calculateNewRect` (`src/util/rect.ts`) grows a paragraph box for all wrapped
+lines, then clamps it with `trimRect2`. Every line is drawn, but the committed raster is sized to
+`pos`, so ink beyond it is clipped. The layer source keeps text and rect, so re-editing
+(`textLayerEditTarget`) retains them. The draft can show an overflow icon at the document edge.
 
-The current tool-layer source retains the text and paragraph rectangle in `source.args`
-(`src/contexts/useLayer.ts`); `textLayerEditTarget` hydrates those values for editing
-(`src/contexts/text-layer-edit.ts`). This confirms that the editor's source-backed re-edit path retains
-the text and rect; it does not establish how much text is rendered or how Photoshop exports or
-serializes it. The unresolved question is whether Photoshop clips committed overflow to the paragraph
-boundary or renders any of it beyond that boundary, and whether canvas expansion reveals it.
+**Unknown.** Whether Photoshop grows the box, clips committed overflow to it, renders past it, or
+reveals it after canvas expansion. Current Adobe pages (for example
+[type layers](https://helpx.adobe.com/photoshop/desktop/text-typography/type-layers-creation/type-layers-in-photoshop.html))
+do not say.
 
-**Current Adobe documentation.** Adobe's current desktop guide describes paragraph type as text that wraps automatically inside a bounding box and says the box can be resized; it does not describe an overflow indicator or specify what happens to text beyond the box at commit. The current UXP `TextItem` reference exposes `contents` and `isParagraphText`; it does not specify overflow rasterization or serialization. The current Canvas Size guide describes adding workspace while preserving image pixels, but does not say whether canvas expansion reveals paragraph text outside the former canvas. The previously cited `/in/photoshop/using/creating-type.html` URL now returns 404; the nonregional `/photoshop/using/creating-type.html` redirects to the current [Type layers in Photoshop guide](https://helpx.adobe.com/photoshop/desktop/text-typography/type-layers-creation/type-layers-in-photoshop.html), which also omits overflow. The currently accessible sources therefore do not confirm the overflow and conversion claims from the older guide.
+**Blocker: do not change committed pixels or add parity tests until observed in Photoshop:**
+paragraph overflow inside the document and at its bottom edge, editing vs committed ink, canvas
+expansion without resizing the box, then re-edit and resize. Then choose one fixed layout/raster
+extent or separate retained extents.
 
-Sources: [Adobe, type layers in Photoshop](https://helpx.adobe.com/photoshop/desktop/text-typography/type-layers-creation/type-layers-in-photoshop.html); [Adobe UXP, `TextItem`](https://developer.adobe.com/photoshop/uxp/2022/ps-reference/classes/textitem); [Adobe, change canvas size](https://helpx.adobe.com/photoshop/desktop/crop-resize-transform/resize-adjust-resolution/change-the-canvas-size.html).
-
-**Decision and blocker.** The app's content-driven height growth is not described in the current Adobe sources, but those sources do not explicitly say whether Photoshop grows the box as text is entered. Treating the authored rectangle as the layout boundary remains an inference. The app's live draft can show an overflow indicator at the document edge while the committed raster is bounded by `pos`; current Adobe documentation does not establish whether that mismatch matches Photoshop or how off-canvas text should behave after commit. Do not change code or tests until this is checked in Photoshop.
-
-**Coverage.** The E2E `the overflow icon is on the draft overlay only while the type outgrows the box`
-in `e2e/text-tool.spec.ts` starts from `OVERFLOW_RECT`, whose bottom is row 560 of the default
-800x600 document (`src/App.tsx`). The initial drag is 40px from the edge; replacing its text with three hard-broken
-lines makes `calculateNewRect` grow and clamp the box to the document bottom. The test waits for that
-box position and measures the icon at the bottom-right edge. The earlier note was right about the
-initial rectangle but wrong to infer that the fixture never exercises the clamp. After commit, the
-test waits for some in-frame text ink and confirms the icon is absent; it does not establish whether
-the overflow line survives, re-editing restores it, or canvas expansion reveals it.
-
-**Next step.** Verify in Photoshop before implementing: create paragraph text with known overflow
-inside the document and at its bottom edge; record whether overflow ink is visible outside the box
-while editing and after commit; expand the canvas without resizing the box and check whether any ink
-appears; then re-enter the layer, resize the box, and confirm all text remains. Use that observation to
-choose between a single fixed layout/raster extent and separate retained layout/raster extents. Until
-then, do not change committed pixel/raster behavior or add tests that assume unverified Photoshop
-behavior. Keep the existing test for this editor's draft overlay; add Photoshop parity assertions only
-after observing the corresponding behavior.
-
-## 197. Multi-layer bedrock conversion keeps the Background at the bottom
-
-**Resolved (PEWORK-1345).** `convertBedrockLayer()` converts the backing layer whatever sits above
-it. It stays one `NEW_LAYER_ACTION` entry naming the bedrock layer's own id, and
-`deriveLayerNameAndOrder()` gives a create that names an existing layer that layer's order, in the
-live path, legacy replay and the durable shadow alike. It never flattens, and no reorder entry is
-added. With the opening image row switched off the named layer is gone at replay; the converted
-source says it came from the Background, so it still goes under the other layers. A hidden Background and one retaining a Blur operation are still refused.
-
-The paint and tonal tools still refuse the backing layer until that explicit action is taken;
-`e2e/sponge-tool.spec.ts` pins the refusal and the conversion route separately. Neither may be
-weakened into an implicit conversion or flatten.
+**Coverage.** `e2e/text-tool.spec.ts` "the overflow icon is on the draft overlay only while the type
+outgrows the box" covers the draft icon, not whether overflow lines survive commit.
 
 ## 201. Brightness/Contrast pixel parity with Photoshop is unverified
 
@@ -1767,126 +794,58 @@ commit, replay, and export. A CSS filter string cannot express an arbitrary look
 
 ## 216. Board claims have owner release, but active liveness still blocks full disposal
 
-**Current status, 15 Dec 2026.** The supported owner path now includes
-`npm run dispose -- --self` from the owned task worktree. Use
-`--self --dry-run` to inspect eligibility first. The script requires a
-readable owner record and refuses Git operations, unmerged paths, ignored
-work, or other/unknown process activity. It archives the Git-visible
-working-tree snapshot when needed. Preserve any distinct staged content
-separately before disposal. The script rechecks ownership, HEAD, status and
-process activity before removal. It keeps the branch. Preserve a refusal for investigation and use
-the documented ownership and inventory checks for other worktrees. A board
-claim release alone does not establish disposal eligibility.
+**Supported path.** From the owned worktree: `npm run dispose -- --self --dry-run`, then without
+`--dry-run`. It needs a readable owner record, refuses Git operations, unmerged paths, ignored work,
+other or unknown process activity, archives the working-tree snapshot when needed (preserve distinct staged
+content yourself) and keeps the branch. Keep a refusal for investigation. Holders release their own
+claims and locks with `npm run swarm -- release <issue>` / `unlock <files>`; landing releases
+branch-owned ones.
 
-**Partial release already exists.** The board API and CLI let the holder release their own claims via
-`npm run swarm -- release <issue>` and their own file locks via `npm run swarm -- unlock <files>`,
-without `--force`; the board checks `agent_id` against the caller identity and records an audit event.
-After release, `collectOwnership()` no longer sees those board-claim/lock rows.
+**Gap.** Without `--self`, `preflight` still refuses live board agents, recent sessions and
+inventory-derived writers after release: `collectOwnership` and `preflight` do not resolve the caller,
+agents have no release timestamp, the session query does not map its agent field to the branch
+identity, and write history has no release watermark. Those signals only age out (35 sessions had
+escalated at filing). The case left is finished work that will not land or was folded elsewhere.
 
-**Full disposal remains blocked by other live signals.** `preflight()` still refuses live board agents,
-recent live sessions, and inventory-derived live-writer evidence, even after board claims/locks are
-released. `collectOwnership()` and `preflight()` do not resolve the caller identity. The agents table
-has no explicit release timestamp, the session query does not map its runtime agent field to the
-branch identity, and inventory write-history has no release watermark. Thus board release is not a
-complete self-disposal path; the remaining signals age out under their existing windows.
+**Closing it** needs an authenticated owner disposition covering all three signals, recording who
+released what and when, distinguishable from an operator override. No `--force` on disposal (the
+board's `--force` is only for another holder's claim); never bypass I/O, session, dirty-tree or
+operation-state checks.
 
-No `--force` bypass exists on disposal — a dirty tree is a finding, not something to override — and
-`--max-age-minutes` is ceiling-clamped to the inventory-freshness window. The board's `--force`
-option applies to releasing another holder's claim/lock, not to deleting a worktree.
-
-Measured over the program's own refusal line: **24 sessions on 2026-10-01 and 2026-10-02, 35 to
-date.** Each escalated to the operator; each left landed, inert branches behind.
-
-**Affected.** `scripts/dispose-worktree.mjs` — `collectOwnership()` and `preflight()`; the board
-`releaseClaim`/`releaseFiles` APIs; session liveness and inventory `derivedLive` computation.
-
-**What would close the remaining gap.** A separately authenticated owner disposition must account
-for board agents, live sessions, and inventory-derived writers, record who released which signal and
-when, and be distinguishable in `WORKTREES.json` from an operator override. A board claim release
-alone does not satisfy this. Do not bypass recent I/O, active sessions, dirty-tree, or operation-state
-checks with a disposal force flag. Landing continues to release branch-owned board claims/locks;
-the remaining case is finished work that will not be landed or has been folded into another branch.
+**Files.** `scripts/dispose-worktree.mjs`
 
 ## 218. Legacy citations and structured source references can evade semantic validation
 
-**Problem.** The maintained-document scan is already permanent: `lineNumberCitationsByDocument`
-checks the named gated set, and `ungatedDocumentsWithLineNumbers(readMaintainedDocuments())` rejects
-citations in every other maintained document. The prior claim that a clean document could regress
-silently was incorrect.
+New line citations in maintained documents are already rejected (`agents-citations.test.mjs`). Gaps:
 
-Two gaps remain. First, historical prose in tracked Markdown excluded from the maintained-document
-scan is not migrated by the new-citation guard; point-in-time reports retain legacy citations, and
-`docs/OVERRIDES.md` is operator-owned. Second, `tool-descriptions.test.mjs` checks that structured
-`appRef`/`implementationRefs` paths exist and lines are in range, but cannot detect a valid line that
-points to unrelated code. Citation-like text inside description string literals is also not a comment
-for the source scanner to validate.
+1. Excluded point-in-time documents and operator-owned `docs/OVERRIDES.md` keep historical line
+   citations (`scripts/resolve-citations.mjs` listed 77 unresolved across three documents and 18
+   target files at filing: a worklist, not proof of staleness).
+2. `tool-descriptions.test.mjs` checks that `appRef` / `implementationRefs` paths exist and lines are
+   in range, not that they point at related code; citation-like text in string literals is unchecked.
 
-Human-written source/configuration/markup comments follow the same ban. Structured `implementationRefs` in tool-description
-data are separate machine-readable metadata and require a separate migration decision.
+**To close.** Triage the resolver list and use stable identifiers where a document stays maintained;
+decide whether `implementationRefs` moves to symbol anchors or gets a stronger review policy. Change
+`docs/TOOLS.md` only through its generator, then rerun the description and citation tests.
 
-The current resolver run returns 77 unresolved citations across three documents excluded from the
-maintained-document scan and 18 target files; this is an audit worklist, not proof that every
-reference is stale. The generated `docs/TOOLS.md` citation is clean after normalizing its
-magnetic-lasso range citation in `src/tools/descriptions/selection.ts`. Direct source checks also
-found seven View `appRef`s all pointing to the import line, a Blur default-setting/processor/fallback
-reference mismatch, six Pen placeholder references pointing at a blank line instead of the dummy
-fallback, and rectangular-selection prose whose line references had shifted. Those high-confidence
-source metadata errors were corrected in the tool descriptions, and `npm run docs:tools` regenerated
-generated output. The description citation tests, lint, and typecheck pass. Do not edit
-`docs/TOOLS.md` except through its generator.
-
-**Affected.** `scripts/__tests__/agents-citations.test.mjs` — `DOCUMENTS_NOT_CHECKED` and the
-maintained-document citation legs; `scripts/check-new-line-citations.mjs` — the pre-commit guard;
-`scripts/resolve-citations.mjs` — the historical Markdown sweep; `scripts/__tests__/tool-descriptions.test.mjs`
-— structured reference validation; `src/tools/descriptions/*.ts` — source metadata and prose;
-`docs/README.md` — the point-in-time document index.
-
-**What would close it.** Triage the resolver's unresolved list, then replace stale historical line
-citations with stable identifiers where the document remains maintained; leave operator-owned
-`docs/OVERRIDES.md` to its owner. Decide separately whether structured `implementationRefs` should
-migrate to symbol anchors or remain line-based with a stronger semantic review policy. Keep generated
-`docs/TOOLS.md` under its generator and rerun the description/citation tests after source metadata
-changes.
+**Files.** `scripts/__tests__/agents-citations.test.mjs`, `scripts/check-new-line-citations.mjs`,
+`scripts/resolve-citations.mjs`, `scripts/__tests__/tool-descriptions.test.mjs`
 
 ## 223. The harvest gate sequence cannot dispose the worktree the harvest just gated
 
-**The problem.** `scripts/dispose-worktree.mjs` refuses `derived-live-writer` when the inventory
-record's `derivedLive` is true or `writeHistory.derivedChatIds` is non-empty. Two of the four arms
-that produce `derivedLive` are call histories inside the worktree — `writeHistory` from the write
-calls, and `shellHistory` from bash calls whose `workdir` is under it, per the header of
-`scripts/lib/worktree-inventory/writes.mjs` — so a chat that ran the gates in a worktree is the chat
-the refusal is about. `--no-live-writers "<why>"` does **not** clear it: `classify()` in
-`scripts/lib/worktree-inventory/classify.mjs` keeps `derivedLive` beside the suppressed `live`
-precisely so an override cannot erase its own evidence, and `dispose` reads `derivedLive`.
+**Problem.** `dispose-worktree.mjs` refuses `derived-live-writer` when `derivedLive` or
+`writeHistory.derivedChatIds` is set. Running the gates in a worktree
+(`.skills/worktree-merge-harvest.md` steps 5 then 6) creates that history, so a harvest cannot finish
+its own removal. `--no-live-writers "<why>"` does not clear it (`classify` keeps `derivedLive`). Write
+history expires after `LIVE_WINDOW_MS` (30 min), shell I/O after `RECENT_IO_WINDOW_MS` (2 h): see
+`docs/ORCHESTRATION.md`, "`derived-live-writer` can refuse the session that is asking". An owned task
+worktree can use `--self` instead (§216).
 
-**The consequence, which is the finding.** `.skills/worktree-merge-harvest.md` §Step 5 runs the
-gates from inside the branch's worktree and §Step 6 then calls `npm run dispose`, so **a harvest
-cannot complete its own removal**. Every sweep that hit this correctly refused to defeat the gate,
-which left landed branches accumulating behind a gate nobody could open.
-
-**What the refusal does and does not tell you.** Only the **write** arm names a chat id, and it
-expires at `LIVE_WINDOW_MS`, thirty minutes. The **I/O** arm is `RECENT_IO_WINDOW_MS`, two hours,
-and comes from recent shell commands in the worktree; the separate `readHistory` is not part of
-`derivedLive`. The refusal still prints "a chat" for this arm because it does not identify the
-shell actor. The **session** and **board** arms print no id either — `chatLive` is `session.directory`
-plus `time_updated`, and `liveAgent` is a board row, so neither is a record of a call inside the
-directory. `docs/ORCHESTRATION.md` —
-§"`derived-live-writer` can refuse the session that is asking" — is the one home, and both skills
-defer to it rather than restating it.
-
-**What is missing.** A lever that is **safe**. The shape that would close this without weakening the
-guard is a self-scoped one: a refusal is cleared when the named `derivedChatIds` are **this session's
-own** ids and nothing else is live, recorded in `ownership.suppressed` beside the signals it
-overrode, so the file stays auditable rather than believed. The current evidence is not sufficient
-to implement that safely: `resolveIdentity()` uses `KILO_RUN_ID`, which subagents inherit, while
-`rootSessionId()` rolls their calls up to the parent and the inventory emits no per-actor liveness
-for the worktree. A matching root id therefore cannot prove that a child is not still using it.
-Also, `ownership.suppressed` is a global flag for the all-worktree `--no-live-writers` override,
-not a per-worktree release record. A safe implementation needs actor-level recent activity and a
-per-worktree audit trail before it can clear any refusal; until then, retain the fail-closed
-behavior and do not use the global override as a workaround. Whether an agent may clear its own
-name at all is an architecture judgement and belongs to the operator. The global
-`--no-live-writers` override remains unsafe and is not a self-scoped release.
+**Missing: a safe self-scoped release.** Matching the root chat id is not enough: `resolveIdentity`
+uses `KILO_RUN_ID`, which subagents inherit, `rootSessionId` rolls their calls up to the parent, and
+there is no per-actor liveness or per-worktree release record (`ownership.suppressed` is global).
+Both are needed, and whether an agent may clear its own name is an operator decision. Until then stay
+fail-closed; the global override is not a workaround.
 
 ## 228. Every shape draws unfilled by default, and no entry records whether that is the ruling
 
@@ -1935,87 +894,3 @@ claim until a current Photoshop observation or authoritative source settles the 
 
 **Blocker.** The fixed-size click anchor needs a version-specific Photoshop observation or an
 authoritative source before this behavior can be accepted as a compatibility contract.
-
-## 234. TIFF import uses bounded codec and tile work limits
-
-**Behavior.** Plan A A1.2 only dispatches uncompressed TIFF (compression 1), LZW (5), Deflate (8),
-and PackBits (32773). CCITT Group 3/4, JPEG variants, and private compression identifiers fail
-closed before UTIF dispatch because their decoders do not have the same input, output, and work
-bounds. Tiled TIFFs are limited to 16,384 tiles and raster segments; some otherwise valid files with
-small tiles can exceed this work cap even when their pixel dimensions are modest.
-
-**Why.** The limits bound decoder loops and allocations. They are separate from the page pixel and
-decoded-byte budgets. Do not expand the allowlist or tile cap without bounding the corresponding
-decoder's allocations and worst-case work, and keep the supported-format tradeoff visible to users
-and maintainers.
-
-**Affected.** src/contexts/tiff-utils.ts — SUPPORTED_TIFF_COMPRESSION, MAX_TIFF_TILES,
-MAX_TIFF_SEGMENTS, and pre-dispatch validation; src/contexts/**tests**/tiff-utils-parser.test.ts
-— fail-closed codec coverage and tiled segment validation.
-
-## 235. PSD import can clear active canvases before document replacement
-
-**Problem.** `useApp.setImageFromUpload()` makes the PSD's immutable rasters, then calls
-`resizeCanvas()` on the live main, tool-overlay and rectangular-overlay canvases before dispatching
-`REPLACE_DOCUMENT`. Canvas width and height setters clear the backing bitmap and reset its context;
-`resizeCanvas()` may write both dimensions. If a setter throws after applying its native mutation,
-or a later canvas fails, the old document can remain in store while one or more visible surfaces
-have been cleared, resized or had their transform reset. The catch closes the imported owned
-rasters, but does not restore the outgoing canvases. The comment that a failed resize leaves the old
-document active describes store state, not the pixels the user sees.
-
-**Evidence.** The existing `useApp.psd-resize-state.test.tsx` expected-failure probe covers a mocked
-later-overlay failure but does not model a native setter that mutates before throwing.
-`e2e/psd-resize-atomicity.spec.ts` injects failure after the browser setter runs for each of the
-three surfaces and both dimensions. It seeds and compares outgoing pixels, dimensions and
-transforms, verifies the exact injected import error and bitmap cleanup, and checks tainted-canvas
-preservation. Its successful-import control verifies the incoming pixel, all three backing sizes
-and the owned bitmap lifetime. This is deterministic post-write fault injection: it tests recovery
-if a resize or later operation fails after mutation; it does not show that Chrome naturally throws
-from that setter at this point.
-
-Validation: `npm run tsc` passed; the focused `useApp.psd-resize-state.test.tsx` suite passed 6
-tests with 2 existing expected failures; `npm run test:meta` passed 319 tests. The WSL E2E wrapper
-completed on 2026-12-18 with exit 0: seven marked regression checks reproduced loss and the
-successful-import control passed. Remove the expected-failure markers when the defect is fixed.
-
-**Design constraint.** A safe approach must retain a complete way to restore the outgoing
-presentation through every pre-publication failure. Keeping old surfaces intact until replacements
-are prepared and committing through their React owners is one candidate; simply reordering the
-three live resizes does not make them atomic. Replacing React-owned canvas DOM nodes directly can
-leave StoreContext refs and consumers' cached contexts stale. A `getImageData()` snapshot cannot
-recover an origin-unclean canvas, and any staging or snapshot design must budget actual backing
-dimensions, active DPR, every surface and peak concurrent allocation rather than only the logical
-document-pixel cap. Treat active-gesture/preview and history semantics as
-transaction-boundary non-regression checks;
-do not fold PEWORK-629's history-baseline issue or PEWORK-631's post-publication bitmap-ownership
-issue into this resize task. Keep post-publication rendering failures distinct from a rejected
-pre-publication import.
-
-**Affected.** `src/hooks/useApp.ts` - `setImageFromUpload()`; `src/util/canvas.ts` -
-`resizeCanvas()`; `src/components/Main/Main.tsx` - React-owned canvas surfaces;
-`src/hooks/__tests__/useApp.psd-resize-state.test.tsx` - mocked expected-failure probe;
-`e2e/psd-resize-atomicity.spec.ts` - browser-backed regression matrix.
-
-**Implementation follow-up.** The PEWORK-630 candidate now prepares final, detached main/tool/rectangle
-surfaces before dispatch and publishes them through their React component owners in Main's layout phase.
-It never snapshots or reads the outgoing pixels, so a failed preparation preserves the original
-nodes, contexts (including clipping/save stacks), previews and origin-clean flags. Preparation also
-validates actual DPR backing dimensions against the existing per-document display ceiling.
-History construction runs before staging; tool args/previews are cleared only after accepted dispatch.
-The selection-ants surface is derived chrome: it is untouched on pre-publication failure and refreshed
-by its existing owner after publication. It is not claimed to have transactional rollback after dispatch.
-
-At 24,000,000 logical pixels the three incoming RGBA8 surfaces require a lower-bound 288,000,000 bytes
-at DPR 1 and 1,152,000,000 bytes at DPR 2, beside the old surfaces, layers, imported rasters and browser/GPU
-overhead. These are final replacement surfaces, with no additional outgoing backup copies.
-The existing 100M backing-pixel guard is per surface, not a process memory admission policy.
-This change does not qualify a device budget or wire the multi-photo shared memory ledger.
-A browser allocation that kills the process cannot be caught or rolled back by JavaScript.
-Global peak admission remains part of the existing multi-photo open pipeline.
-
-The seven browser preservation regressions now run as ordinary assertions. Staging cleanup,
-owner replacement, StrictMode, supersession, unsafe backing dimensions and partial publication
-are covered separately. Publication errors after accepted dispatch stay distinct from a rejected
-import; they are not described as whole-document rollback. Final review, canonical landing,
-publication and related CI are still required before closing this item.

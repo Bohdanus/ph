@@ -6,6 +6,7 @@ import { makeMockImageData } from '../../__tests__/canvas-mock.ts';
 import { createMockCanvasContext } from '../../__tests__/fixtures/canvas.ts';
 import type { BitmapSource, Point } from '../../contexts/general-types.ts';
 import type { GradientToolArgs, GradientType } from '../gradient.ts';
+import * as pixels from '../../util/pixels.ts';
 import { blendPixel, fromHex } from '../../util/pixels.ts';
 
 type MockCtx = ReturnType<typeof createMockCanvasContext>;
@@ -386,6 +387,27 @@ const worstAgainstOracle = (canvas: PixelRecordingOffscreenCanvas, type: Gradien
 };
 
 const grey = (level: number) => [level, level, level, 255];
+
+describe('gradient stop sample (PEWORK-2260)', () => {
+  it('hands every pixel of one call the same sample object, and a later call its own', () => {
+    const blend = vi.spyOn(pixels, 'blendPixel');
+    const size = { width: 8, height: 4 };
+    const sources = () => {
+      runGradient(makeMockImageData(size.width, size.height), { from: { x: 0, y: 0 }, to: { x: 7, y: 0 } });
+      const seen = blend.mock.calls.map((call) => call[2]);
+      blend.mockClear();
+      return seen;
+    };
+
+    const first = sources();
+    const second = sources();
+
+    expect(first.length).toBeGreaterThan(1);
+    expect(new Set(first).size).toBe(1);
+    expect(new Set(second).size).toBe(1);
+    expect(second[0]).not.toBe(first[0]);
+  });
+});
 
 describe('gradient types', () => {
   /**

@@ -178,6 +178,11 @@ JPEG, PNG and WebP.
 **Gap:** No PSB, no 16- or 32-bit, no CMYK PSD (`psd-utils.ts` — `loadPsd()`'s header
 guards); a greyscale PSD is converted to RGB with a warning (also `loadPsd()`).
 
+TIFF import decodes uncompressed, LZW, Deflate and PackBits only; any other compression is
+refused before the image is decoded. A tiled or segmented TIFF is limited to 16,384 tiles or
+segments even when its pixel count fits: a bound on decoder work, separate from the pixel and
+byte budgets (`tiff-utils.ts`).
+
 ### Platform limits on import
 
 | Format      | Why                                                                                             |

@@ -1,4 +1,4 @@
-import { expect, type Page, type TestInfo, test } from './fixtures/extended-test';
+import { expect, type Locator, type Page, type TestInfo, test } from './fixtures/extended-test';
 import {
   type BoundingBox,
   canvasOffsetToDocument,
@@ -756,6 +756,59 @@ test.describe('Shape tools', () => {
     expect(bounds.height).toBeGreaterThan(0);
   });
 
+  test('a half-typed Sides entry keeps the accepted count for the preview and the next polygon', async ({
+    page,
+  }, testInfo) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    await page.getByTestId('background-color-input').fill(BLUE);
+    await selectShape(page, 'Polygon Tool');
+    const sides = page.getByRole('spinbutton', { name: 'Sides' });
+    const rows = await historyRows(page).count();
+    const pentagon = await captureShapeThumbnail(page, testInfo, 'polygon-5');
+
+    await sides.fill('12');
+    await sides.press('Enter');
+    await sides.blur();
+    await expect(sides).toHaveValue('12');
+    const accepted = await captureShapeThumbnail(page, testInfo, 'polygon-12');
+    expect(accepted.equals(pentagon), 'the preview shows the accepted count').toBe(false);
+
+    for (const partial of ['-', '1e']) {
+      await sides.press('ControlOrMeta+a');
+      await sides.pressSequentially(partial);
+      expect(await sides.evaluate((node) => (node as HTMLInputElement).validity.badInput)).toBe(true);
+      await sides.blur();
+      await expect(sides, `${partial} is not a count`).toHaveValue('12');
+    }
+    await sides.fill('77');
+    await sides.press('Escape');
+    await expect(sides).toHaveValue('12');
+    expect((await captureShapeThumbnail(page, testInfo, 'polygon-kept')).equals(accepted)).toBe(true);
+
+    // A deliberately emptied field is still the default count.
+    await sides.fill('');
+    await sides.blur();
+    await expect(sides).toHaveValue('5');
+    await sides.fill('12');
+    await sides.press('Enter');
+
+    await selectShape(page, 'Rectangle Tool');
+    await expect(sides).toHaveCount(0);
+    await selectShape(page, 'Polygon Tool');
+    await expect(sides, 'the count is saved for the polygon figure').toHaveValue('12');
+    await expect(historyRows(page), 'settings edits add no History').toHaveCount(rows);
+
+    // Below the lowest point of a 12-gon and well outside a pentagon, whose flat base sits higher.
+    await filledToggle(page).check();
+    await dragShape(page, { from: { x: 200, y: 60 }, to: { x: 500, y: 360 } }, 'the 12-sided polygon');
+    await expect
+      .poll(async () => (await sampleDocumentPoint(page, 350, 348))?.red ?? 255, {
+        message: 'the created polygon has the accepted 12 sides',
+      })
+      .toBeLessThan(80);
+    await expect(historyRows(page)).toHaveCount(rows + 1);
+  });
+
   test('Rectangle Path mode thumbnail matches its rounded unfilled result', async ({ page }, testInfo) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
     // The fill is the background colour, and the default white one would leave a filled interior looking unfilled.
@@ -995,5 +1048,72 @@ test.describe('Shape click dialog', () => {
     await expect(dialog(page)).toHaveCount(0);
 
     expect(nativeDialog, 'a window.prompt or window.alert fired on the click route').toBe(false);
+  });
+
+  test('the dialog keeps unfinished numbers and draws only an accepted size', async ({ page }) => {
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
+    const historyCount = await historyRows(page).count();
+    const layerCount = await layerRows(page).count();
+    await clickDocument(page, { x: 40, y: 40 });
+
+    const width = dialog(page).getByTestId('create-shape-width-input');
+    const height = dialog(page).getByTestId('create-shape-height-input');
+    const radius = dialog(page).getByTestId('create-shape-radius-input');
+    const ok = dialog(page).getByTestId('create-shape-dialog-submit-button');
+    const retype = async (field: Locator, text: string) => {
+      await field.press('ControlOrMeta+a');
+      await field.press('Backspace');
+      await field.pressSequentially(text);
+    };
+
+    for (const text of ['', '0', '-3', '1.5', '1e']) {
+      await retype(width, text);
+      await expect(ok, `a width typed as "${text}"`).toBeDisabled();
+      await width.press('Enter');
+      await expect(dialog(page)).toBeVisible();
+    }
+    await retype(width, '200');
+    await retype(height, '150');
+    await expect(ok).toBeEnabled();
+
+    // Chromium reports these as '' with `badInput`, after an emptied field already reported ''.
+    for (const text of ['-', '1e']) {
+      await retype(radius, text);
+      await expect(radius).toHaveValue('');
+      await expect(ok, `a radius typed as "${text}"`).toBeDisabled();
+      await radius.press('Enter');
+      await expect(dialog(page)).toBeVisible();
+    }
+    await expect(historyRows(page)).toHaveCount(historyCount);
+    await expect(layerRows(page)).toHaveCount(layerCount);
+
+    await page.keyboard.press('Tab');
+    await expect(dialog(page).getByTestId('create-shape-from-center')).toBeFocused();
+
+    // Committed by the native button, so the browser's own constraint check has to pass a negative radius.
+    await retype(radius, '-5');
+    await expect(radius).toHaveValue('-5');
+    await ok.click();
+
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(historyRows(page)).toHaveCount(historyCount + 1);
+    await expect(layerRows(page)).toHaveCount(layerCount + 1);
+    // A 200 x 150 rectangle from (40, 40) with a square corner, stroked 20 px in black on white.
+    for (const [x, y] of [
+      [40, 40],
+      [140, 40],
+      [240, 115],
+      [140, 190],
+    ] as const) {
+      await expect
+        .poll(async () => (await sampleDocumentPoint(page, x, y))?.red, { message: `stroke at ${x}, ${y}` })
+        .toBeLessThan(40);
+    }
+    for (const [x, y] of [
+      [270, 115],
+      [140, 220],
+    ] as const) {
+      expect((await sampleDocumentPoint(page, x, y))?.red, `background at ${x}, ${y}`).toBeGreaterThan(220);
+    }
   });
 });

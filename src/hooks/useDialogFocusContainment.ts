@@ -146,6 +146,8 @@ export function useDialogFocusContainment({
         return;
       }
       event.stopPropagation();
+      // Escape during an IME composition cancels the composition, not the dialog.
+      if (event.key === 'Escape' && event.isComposing) return;
       event.preventDefault();
       if (event.key === 'Escape') onEscapeRef.current();
     };
@@ -211,7 +213,7 @@ export function useDialogFocusContainment({
     // reaches this handler.
     event.stopPropagation();
     if (event.key === 'Escape') {
-      onEscapeRef.current();
+      if (!event.nativeEvent.isComposing) onEscapeRef.current();
       return;
     }
     if (event.key !== 'Tab') return;

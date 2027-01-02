@@ -34,6 +34,9 @@ export const HealingBrushToolArea = ({ className }: HealingBrushToolAreaProps) =
   const isEnabled = Boolean(
     activeLayerId && activeLayer && !activeLayer.isBedrock && !activeLayer.locked && args.source
   );
+  // At exactly 0% a stroke can change nothing, so none is started: it would build full rasters and could add an empty
+  // History entry. The source can still be picked, so the cursor and the Alt-click above stay as they are.
+  const strokeEnabled = isEnabled && args.opacity !== 0;
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
   const strokeSamplingRef = useRef<HealingBrushStrokeSampling | null>(null);
   const previewDocumentIdRef = useRef(documentId);
@@ -76,7 +79,12 @@ export const HealingBrushToolArea = ({ className }: HealingBrushToolAreaProps) =
   };
 
   const { onPointerDown, onPointerMove, onPointerUp, onPointerLeave } = usePaintStroke(
-    { imageSize: totalSize, containerRef, enabled: isEnabled, gestureKey: JSON.stringify([documentId, activeLayerId]) },
+    {
+      imageSize: totalSize,
+      containerRef,
+      enabled: strokeEnabled,
+      gestureKey: JSON.stringify([documentId, activeLayerId]),
+    },
     {
       onStart: (points) => {
         previewLayerIdRef.current = activeLayerId;

@@ -1,7 +1,23 @@
+import { applyPalette, GIFEncoder, quantize } from 'gifenc';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { encodeGif, visiblePixelSample } from '../gif-utils.ts';
 
 import { decodeIndices, graphicControl, imageBlock, parseGif, type GifBlock } from './fixtures/gif-reader.ts';
+
+// The real library; each encoder is only watched, so a case can see which of its outputs was read.
+const encoders = vi.hoisted(() => [] as Array<{ bytes: () => Uint8Array; bytesView: () => Uint8Array }>);
+vi.mock('gifenc', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('gifenc')>();
+  return {
+    ...actual,
+    GIFEncoder: () => {
+      const encoder = actual.GIFEncoder();
+      vi.spyOn(encoder, 'bytes');
+      encoders.push(encoder);
+      return encoder;
+    },
+  };
+});
 
 async function encodeBytes(width: number, height: number, data: Uint8ClampedArray, sampleCap?: number) {
   const canvas = document.createElement('canvas');
@@ -828,6 +844,45 @@ describe('GIF bounded sampler across blocks (PEWORK-1061)', () => {
   });
 });
 
+// PEWORK-2259: an opaque frame is sampled by position, and the file must be the one the counting sampler produced.
+describe('GIF opaque direct sample', () => {
+  const opaque = (pixels: number) => {
+    const data = new Uint8ClampedArray(pixels * 4);
+    for (let i = 0; i < pixels; i += 1) data.set([(i * 37) % 256, (i * 11) % 256, i % 3 === 0 ? 255 : 0, 255], i * 4);
+    return data;
+  };
+  const reference = (width: number, data: Uint8ClampedArray, cap: number) => {
+    const palette = quantize(visiblePixelSample(data, cap), 256, { format: 'rgb565', oneBitAlpha: false });
+    const encoder = GIFEncoder();
+    encoder.writeFrame(applyPalette(data, palette, 'rgb565'), width, data.length / 4 / width, {
+      palette,
+      transparent: false,
+      transparentIndex: 0,
+    });
+    encoder.finish();
+    return Array.from(encoder.bytes());
+  };
+
+  it.each([
+    [1, 1],
+    [7, 1],
+    [8, 1],
+    [9, 1],
+    [31, 8],
+    [32, 8],
+    [33, 8],
+    [1000, 7],
+    [1001, 300],
+  ])('encodes %i opaque pixels at cap %i exactly as before', async (pixels, cap) => {
+    const data = opaque(pixels);
+    expect(Array.from(await encodeBytes(pixels, 1, data, cap))).toEqual(reference(pixels, data, cap));
+  });
+
+  it('still refuses a cap that is not a positive integer', async () => {
+    await expect(encodeBytes(4, 1, opaque(4), 0)).rejects.toThrow('GIF sample cap must be a positive integer');
+  });
+});
+
 describe('GIF encoding error paths', () => {
   // Every case below states its geometry on the canvas rather than in a fake `getImageData`
   // return value. `encodeGif` reads `canvas.width`/`canvas.height` for its guards, because
@@ -916,4 +971,50 @@ describe('GIF encoding error paths', () => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+});
+
+describe('GIF output built from the finished stream view', () => {
+  /** Colour and alpha noise, so the file outgrows the stream's first capacity and leaves spare room behind it. */
+  function noise(width: number, height: number, opaque: boolean): Uint8ClampedArray {
+    return Uint8ClampedArray.from({ length: width * height * 4 }, (_, i) =>
+      opaque && i % 4 === 3 ? 255 : fmix32(i + 1) & 255
+    );
+  }
+
+  it.each([
+    ['one opaque pixel', 1, 1, true],
+    ['an odd opaque frame', 7, 3, true],
+    ['noisy partial alpha', 97, 101, false],
+    ['a large noisy frame', 211, 199, true],
+  ])('is exactly the finished stream for %s, without copying it first', async (_name, width, height, opaque) => {
+    encoders.length = 0;
+
+    const file = await encodeBytes(width, height, noise(width, height, opaque));
+
+    expect(encoders).toHaveLength(1);
+    const encoder = encoders[0]!;
+    expect(encoder.bytes).not.toHaveBeenCalled();
+    const finished = encoder.bytes();
+    expect(file.length).toBe(finished.length);
+    expect(file.every((value, i) => value === finished[i])).toBe(true);
+    expect(file.at(-1)).toBe(0x3b);
+  });
+
+  it('keeps its bytes when the encoder storage changes afterwards', async () => {
+    encoders.length = 0;
+    const canvas = document.createElement('canvas');
+    canvas.width = 5;
+    canvas.height = 4;
+    const data = noise(5, 4, true);
+    vi.spyOn(canvas, 'getContext').mockReturnValue({
+      getImageData: vi.fn(() => ({ data, width: 5, height: 4 })),
+    } as unknown as CanvasRenderingContext2D);
+
+    const blob = await encodeGif(canvas);
+    const before = new Uint8Array(await blob.arrayBuffer());
+    new Uint8Array(encoders[0]!.bytesView().buffer).fill(0);
+
+    expect(blob.type).toBe('image/gif');
+    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(before);
+  });
 });

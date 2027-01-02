@@ -16,6 +16,10 @@ type Draft = { layer: Layer; target: Layer; percent: number };
  */
 type Owner = { pointerId: number; target: Layer | null; scope: string };
 
+/** Whether the two read the same on the panel: how a drawn layer is matched to an accepted one without identity. */
+const readsTheSame = (a: Layer, b: Layer) =>
+  a.name === b.name && a.locked === b.locked && a.opacity === b.opacity && a.fillOpacity === b.fillOpacity;
+
 /**
  * One gesture on a layer's percentage slider, committed once when it ends.
  *
@@ -46,11 +50,13 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
   /** The accepted layer behind what the control shows, taken as it is drawn. */
   const shownRef = useRef<Layer | undefined>(undefined);
   useLayoutEffect(() => {
-    shownRef.current = readLive();
+    const accepted = readLive();
+    // A write accepted after this render was computed is not what the control shows.
+    shownRef.current = accepted && readsTheSame(accepted, layer) ? accepted : undefined;
     // Once a replacement has been drawn, the pointer that was editing the old layer can edit nothing, even if that
     // layer comes back. It may still be down, so it stays on record.
     const owner = ownerRef.current;
-    if (owner && owner.target !== shownRef.current) owner.target = null;
+    if (owner && owner.target !== accepted) owner.target = null;
   });
   useLayoutEffect(
     () => () => {
@@ -105,7 +111,7 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
         }
         const next: Owner = { pointerId: event.pointerId, target: null, scope: readScope() };
         // When the Store holds another layer than the one the control was drawn from, that one was not pressed.
-        const showsAccepted = readLive() === shownRef.current;
+        const showsAccepted = shownRef.current !== undefined && readLive() === shownRef.current;
         ownerRef.current = next;
         sourceRef.current = event.pointerId;
         // A field elsewhere that commits as it loses focus does so now, before this press is tied to a layer.
