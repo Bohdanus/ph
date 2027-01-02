@@ -18,6 +18,7 @@ import {
 } from '../../../tools/rectangularSelection.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
 import { copyFromToolbar, pasteFromToolbar } from '../selectionClipboardCommands.ts';
+import MarqueeNumberInput from '../MarqueeNumberInput.tsx';
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
@@ -27,7 +28,7 @@ const HINT_CLASS =
   'min-w-60 rounded border border-blue-200 bg-blue-50 px-2 py-1 text-[10px] text-blue-800 dark:border-blue-800 dark:bg-blue-900/20 dark:text-blue-300';
 
 const RectangularSelection: React.FC<{}> = () => {
-  const { getToolArgs, patchToolArgs } = useCurrentTool();
+  const { getToolArgs, patchToolArgs, toolArgsSourceRevision } = useCurrentTool();
   const [{ selections, activeSelectionId }] = useStore();
   const { copyActiveSelection, hasSelectionClipboard, pasteSelectionClipboard } = useSelectionClipboard();
   const { clearSelections } = useSelectionHistory();
@@ -47,10 +48,8 @@ const RectangularSelection: React.FC<{}> = () => {
     if (isMarqueeStyle(nextStyle)) patchToolArgs('rectangular-selection', { style: nextStyle });
   };
 
-  const handleNumberChange = (key: 'fixedRatio' | 'fixedWidth' | 'fixedHeight', value: string) => {
-    const next = Number(value);
-    if (key === 'fixedRatio' ? !isValidMarqueeRatio(next) : !isValidMarqueeSize(next)) return;
-    patchToolArgs('rectangular-selection', { [key]: next });
+  const handleNumberChange = (key: 'fixedRatio' | 'fixedWidth' | 'fixedHeight', value: number) => {
+    patchToolArgs('rectangular-selection', { [key]: value });
   };
 
   const handleCopy = () => {
@@ -81,15 +80,16 @@ const RectangularSelection: React.FC<{}> = () => {
       {style === 'fixed-ratio' && (
         <label htmlFor="rectangular-selection-ratio" className={FIELD_CLASS}>
           Ratio
-          <input
+          <MarqueeNumberInput
             id="rectangular-selection-ratio"
             className={NUMBER_CLASS}
             max={MARQUEE_RATIO_MAX}
             min={MARQUEE_RATIO_MIN}
             step={MARQUEE_RATIO_STEP}
-            type="number"
-            value={fixedRatio}
-            onChange={(event) => handleNumberChange('fixedRatio', event.target.value)}
+            accepted={fixedRatio}
+            revision={toolArgsSourceRevision}
+            isValid={isValidMarqueeRatio}
+            onAccept={(value) => handleNumberChange('fixedRatio', value)}
           />
         </label>
       )}
@@ -98,28 +98,30 @@ const RectangularSelection: React.FC<{}> = () => {
         <>
           <label htmlFor="rectangular-selection-width" className={FIELD_CLASS}>
             Width
-            <input
+            <MarqueeNumberInput
               id="rectangular-selection-width"
               className={NUMBER_CLASS}
               max={MARQUEE_SIZE_MAX}
               min={MARQUEE_SIZE_MIN}
               step={MARQUEE_SIZE_STEP}
-              type="number"
-              value={fixedWidth}
-              onChange={(event) => handleNumberChange('fixedWidth', event.target.value)}
+              accepted={fixedWidth}
+              revision={toolArgsSourceRevision}
+              isValid={isValidMarqueeSize}
+              onAccept={(value) => handleNumberChange('fixedWidth', value)}
             />
           </label>
           <label htmlFor="rectangular-selection-height" className={FIELD_CLASS}>
             Height
-            <input
+            <MarqueeNumberInput
               id="rectangular-selection-height"
               className={NUMBER_CLASS}
               max={MARQUEE_SIZE_MAX}
               min={MARQUEE_SIZE_MIN}
               step={MARQUEE_SIZE_STEP}
-              type="number"
-              value={fixedHeight}
-              onChange={(event) => handleNumberChange('fixedHeight', event.target.value)}
+              accepted={fixedHeight}
+              revision={toolArgsSourceRevision}
+              isValid={isValidMarqueeSize}
+              onAccept={(value) => handleNumberChange('fixedHeight', value)}
             />
           </label>
         </>

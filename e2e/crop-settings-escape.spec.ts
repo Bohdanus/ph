@@ -49,3 +49,22 @@ test('a second Escape, with the popover closed, cancels the crop', async ({ page
   await page.keyboard.press('Enter');
   await expect(historyRows, 'nothing left to apply').toHaveCount(before);
 });
+
+// PEWORK-2303: every keystroke was clamped, so deleting 10 wrote 2 and 12 could not be typed.
+test('the grid count can be cleared and retyped, and Enter there leaves the crop pending', async ({ page }) => {
+  const { historyRows, settings, popover } = await drawPendingCrop(page);
+  const before = await historyRows.count();
+  await settings.click();
+  const grid = page.getByLabel('Grid divisions');
+
+  await grid.focus();
+  await page.keyboard.press('ControlOrMeta+a');
+  await page.keyboard.press('Backspace');
+  await expect(grid).toHaveValue('');
+  await page.keyboard.type('12');
+  await expect(grid).toHaveValue('12');
+  await page.keyboard.press('Enter');
+
+  await expect(popover).toHaveCount(1);
+  await expect(historyRows).toHaveCount(before);
+});

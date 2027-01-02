@@ -1052,6 +1052,8 @@ describe('QuickSelectionToolArea', () => {
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
     fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
 
+    // PEWORK-2271: an emptied mask is known from its pixel count, so it is not traced.
+    expect(createQuickSelectionPolygonMock).not.toHaveBeenCalled();
     const actions = dispatchMock.mock.calls.map(([action]) => action as { type: string; payload?: unknown });
     const clear = actions.find((action) => action.type === 'COMMIT_DOCUMENT_EDIT');
     expect(clear).toBeDefined();
@@ -1078,6 +1080,28 @@ describe('QuickSelectionToolArea', () => {
       updates: { selections: [], activeSelectionId: null, selectionDraft: { status: 'idle' } },
     });
     expect(actions.some((action) => action.type === 'CANCEL_SELECTION_DRAFT')).toBe(false);
+  });
+
+  it('keeps the selection when the trace refuses a mask that still has selected pixels', () => {
+    storeState.selections = [activeSelectionInFrame];
+    storeState.activeSelectionId = activeSelectionInFrame.id;
+    toolState.toolArgs = { size: 1, tolerance: 0, mode: 'subtract', alpha: 1, toolName: 'quick-selection' };
+    vi.mocked(rasterizeSelectionState).mockReturnValue(new Uint8Array(IMAGE_SIZE.width * IMAGE_SIZE.height).fill(1));
+    const halves = createImageData(IMAGE_SIZE.width, IMAGE_SIZE.height);
+    for (let i = 0; i < IMAGE_SIZE.width * IMAGE_SIZE.height; i++) {
+      halves.data[i * 4] = i % IMAGE_SIZE.width < 10 ? 10 : 200;
+    }
+    getContextSpy!.mockReturnValue({ getImageData: vi.fn(() => halves) } as unknown as CanvasRenderingContext2D);
+    createQuickSelectionPolygonMock.mockReturnValueOnce(null);
+
+    const toolArea = renderQuickSelectionArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+
+    expect(createQuickSelectionPolygonMock).toHaveBeenCalledTimes(1);
+    expect(
+      dispatchMock.mock.calls.some(([action]) => (action as { type: string }).type === 'COMMIT_DOCUMENT_EDIT')
+    ).toBe(false);
   });
 
   it('does not clear an off-frame selection when a subtract stroke has no selected base pixels', () => {
