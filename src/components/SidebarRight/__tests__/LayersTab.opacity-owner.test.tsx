@@ -13,7 +13,7 @@ import { SET_LAYER_FILL_OPACITY_ACTION, SET_LAYER_OPACITY_ACTION } from '@/util/
 vi.mock('../../Icons/EyeIcon.tsx', () => ({ EyeIcon: () => <span /> }));
 vi.mock('../../Icons/TrashIcon.tsx', () => ({ TrashIcon: () => <span /> }));
 
-type Snapshot = { documentId: string; layers: LayersRecord; activeLayerId: LayerId | null };
+type Snapshot = { documentId: string; documentRevision: number; layers: LayersRecord; activeLayerId: LayerId | null };
 
 const { layerMocks, live, subscribe, getSnapshot } = vi.hoisted(() => {
   const store = {
@@ -64,7 +64,12 @@ describe.each([
 ] as const)('the desktop %s control', (label, summary, action, property) => {
   beforeEach(() => {
     vi.clearAllMocks();
-    live.snapshot = { documentId: 'first', layers: { 'layer-2': layer() }, activeLayerId: 'layer-2' };
+    live.snapshot = {
+      documentId: 'first',
+      documentRevision: 1,
+      layers: { 'layer-2': layer() },
+      activeLayerId: 'layer-2',
+    };
   });
 
   const open = () => {
@@ -152,6 +157,34 @@ describe.each([
     press(slider, 1);
     slide(slider, '55');
     live.snapshot = { ...live.snapshot, layers: { 'layer-2': layer({ name: 'Renamed' }) } };
+    release(slider, 1);
+    expect(layerMocks.updateLayer).not.toHaveBeenCalled();
+  });
+
+  it('edits nothing with a press on a control that still shows a layer the Store has replaced', () => {
+    const slider = open();
+    live.snapshot = { ...live.snapshot, layers: { 'layer-2': layer({ name: 'Renamed' }) } };
+    press(slider, 1);
+    show({});
+    move(current(), 1);
+    slide(current(), '55');
+    release(current(), 1);
+    expect(layerMocks.updateLayer).not.toHaveBeenCalled();
+
+    press(current(), 2);
+    slide(current(), '30');
+    release(current(), 2);
+    expectOneCommit(30);
+  });
+
+  it.each([
+    ['the document is replaced under the same id', { documentRevision: 2 }],
+    ['another layer becomes active', { activeLayerId: 'layer-1' as LayerId }],
+  ])('commits nothing when %s before the release', (_, change) => {
+    const slider = open();
+    press(slider, 1);
+    slide(slider, '55');
+    live.snapshot = { ...live.snapshot, ...change };
     release(slider, 1);
     expect(layerMocks.updateLayer).not.toHaveBeenCalled();
   });
