@@ -9,9 +9,8 @@ vi.mock('../affine-transform.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../affine-transform.ts')>();
   return {
     ...actual,
-    // Counts the mappings the hit test asks for; `isPointInLayer` would hide one inside the real module.
+    // Counts the mappings the hit test asks for. `isPointInLayer` makes one of its own inside the real module.
     isPointInLayer: (...args: Parameters<typeof actual.isPointInLayer>) => {
-      mapped();
       mapped();
       return actual.isPointInLayer(...args);
     },
@@ -86,12 +85,15 @@ describe('getLayerIdByPixel', () => {
     expect(pick(20, 30, layer('a', 1, BOX, solid(10, 10)))).toBe('a');
   });
 
-  it.each([
-    ['inside', 12, 'a'],
-    ['outside', 40, null],
-  ])('maps a point %s the layer once', (_, x, hit) => {
+  it('maps a point inside the layer once, not again to read its pixel', () => {
     mapped.mockClear();
-    expect(pick(x, 25, layer('a', 1, BOX, solid(10, 10)))).toBe(hit);
+    expect(pick(12, 25, layer('a', 1, BOX, solid(10, 10)))).toBe('a');
+    expect(mapped).toHaveBeenCalledTimes(1);
+  });
+
+  it('control: maps a point outside the layer once', () => {
+    mapped.mockClear();
+    expect(pick(40, 25, layer('a', 1, BOX, solid(10, 10)))).toBeNull();
     expect(mapped).toHaveBeenCalledTimes(1);
   });
 
