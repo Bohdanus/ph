@@ -502,15 +502,65 @@ describe('wiring', () => {
     for (const group of [SMOKE_FILES, SMOKE_SELECTED]) expect(group.length).toBeLessThanOrEqual(WIDE_RUN_FILE_LIMIT);
   });
 
+  /**
+   * The only commands a publication step may run; anything else, an alias of another script included, is refused
+   * until it is listed here. The sizes of the gate-smoke manifest are checked above.
+   */
+  const BOUNDED_STEPS = [
+    'node scripts/gate-smoke.mjs',
+    'node scripts/ph-heavy.mjs tsc -- tsc -b',
+    'node scripts/ph-heavy.mjs build -- vite build --logLevel silent',
+    // The `pretsc` and `prebuild` hooks.
+    'node scripts/assert-worktree.mjs',
+    'node scripts/assert-worktree.mjs --build',
+  ];
+
+  /** One of `BOUNDED_STEPS`, or a vitest run that names its test files. */
+  function isBoundedStep(script) {
+    if (BOUNDED_STEPS.includes(script)) return true;
+    const [command, flag, ...files] = script.split(' ');
+    return (
+      command === 'vitest' &&
+      flag === '--run' &&
+      files.length > 0 &&
+      files.length <= WIDE_RUN_FILE_LIMIT &&
+      files.every((file) => /^[\w./-]+\.test\.(mjs|ts|tsx)$/.test(file))
+    );
+  }
+
+  /** What is not bounded in the publication gate run against these package scripts. */
+  function unboundedSteps(scripts) {
+    return PUBLISH_GATE_COMMANDS.flatMap(([command, args]) => {
+      const name = args.at(-1);
+      if ([command, ...args].join(' ') !== `npm run --silent ${name}`) return [`${command} ${args.join(' ')}`];
+      return [`pre${name}`, name, `post${name}`]
+        .filter((key) => key === name || scripts[key] !== undefined)
+        .filter((key) => !isBoundedStep(scripts[key] ?? ''))
+        .map((key) => `${key}: ${scripts[key]}`);
+    });
+  }
+
   it('no step of the publication gate is a whole-suite run, which would wait behind the gate itself', () => {
     const { scripts } = JSON.parse(read('package.json'));
-    for (const [, args] of PUBLISH_GATE_COMMANDS) {
-      const script = scripts[args.at(-1)];
-      expect(script, args.at(-1)).toBeDefined();
-      expect(SUITE_LABELS.has(/ph-heavy\.mjs (\S+)/.exec(script)?.[1]), `${args.at(-1)}: ${script}`).toBe(false);
-      // Some steps never call ph-heavy, so also reject a test runner that names no files.
-      expect(script, args.at(-1)).not.toMatch(/\bvitest(\s+-\S+)*\s*($|&&|;)/);
-    }
+    expect(unboundedSteps(scripts)).toEqual([]);
+  });
+
+  it.each([
+    ['test:smoke', 'vitest run'],
+    ['test:smoke', 'vitest run --coverage'],
+    ['test:smoke', 'vitest --run'],
+    ['test:smoke', 'vitest --run src'],
+    ['test:smoke', 'npx vitest run'],
+    ['test:smoke', 'npm run test:unit'],
+    ['test:smoke', 'npm test'],
+    ['test:smoke', 'node scripts/gate-smoke.mjs && vitest run'],
+    ['test:meta', 'vitest --run scripts/__tests__/docs-index.test.mjs && npm test'],
+    ['tsc', "node scripts/ph-heavy.mjs test -- vitest --run --exclude '**/*.performance.test.ts'"],
+    ['build', 'vite build && npm run test'],
+    ['posttest:smoke', 'vitest run'],
+  ])('refuses a publication gate whose %s script is `%s`', (name, script) => {
+    const { scripts } = JSON.parse(read('package.json'));
+    expect(unboundedSteps({ ...scripts, [name]: script })).toEqual([`${name}: ${script}`]);
   });
 
   it('e2e-run takes suite, then e2e, then heavy', () => {
