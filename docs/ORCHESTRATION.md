@@ -76,8 +76,12 @@ qualified publication). Implementation agents own delivery too (PEDEC-57/58).
   one has waited over 30 minutes. After two items from one lane, take one from the other if it is
   ageing.
 - Actionable means a named PR at an exact head that you may work on now, and never a review of your
-  own change. A draft, a blocked or root-held item, one that only waits for CI, an unknown total and
-  a raw count of `Review` cards are not demand.
+  own change. An unfinished, root-held or stacked-parent-pending draft, a blocked item, one that
+  only waits for CI, an unknown total and a raw count of `Review` cards are not demand. A finished
+  draft explicitly handed off for review is; after that review its authorized custodian marks the
+  exact head ready so that full CI covers it, and it is never published while a draft.
+- A publication handoff is delivery work too, and ages within its priority like a review. An
+  unknown total does not stop a named item you have verified yourself.
 - A qualified candidate (exact head, base and tree independently reviewed, focused tests and any
   required checks passed) goes to publication. Use the guarded route only if this session is already
   authorized for it; otherwise hand that exact candidate to the authorized publisher. A merge on

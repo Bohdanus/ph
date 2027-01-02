@@ -24,7 +24,15 @@ describe('delivery checkpoint instructions', () => {
   );
 
   it('does not count waiting or blocked work as demand', () => {
-    expect(checkpoint).toMatch(/A draft, a blocked or root-held item, one that only waits for CI[^.]*are not demand\./);
+    expect(checkpoint).toMatch(
+      /An unfinished, root-held or stacked-parent-pending draft, a blocked item, one that only waits for CI[^.]*are not demand\./
+    );
+  });
+
+  it('counts a handed-off finished draft and a publication handoff, without publishing a draft', () => {
+    expect(checkpoint).toContain('A finished draft explicitly handed off for review is');
+    expect(checkpoint).toContain('never published while a draft');
+    expect(checkpoint).toContain('A publication handoff is delivery work too');
   });
 
   it('grants no new publishing or claim rights', () => {
