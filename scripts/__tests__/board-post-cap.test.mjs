@@ -57,7 +57,7 @@ describe('the board_post cap the swarm text rules state', () => {
   });
 
   it('names no retired claim, in either document', () => {
-    for (const path of ['AGENTS.md', 'docs/ORCHESTRATION.md']) {
+    for (const path of ['AGENTS.md', 'docs/ORCHESTRATION.md', 'docs/ORCHESTRATION-DETAIL.md']) {
       expect(retiredIn(read(path)), path).toEqual([]);
     }
   });
