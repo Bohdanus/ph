@@ -140,28 +140,40 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
   }
   let canvas: HTMLCanvasElement | null = null;
   try {
-    const page = pageView();
-    // A canvas source is drawn inside the caller's own hold. After a decode there is none.
-    if (bitmap && (page.releaseExecuting() || page.hasUnsettledMemory() || page.heavyHeld())) {
-      throw new ThumbnailDeferred();
+    // A canvas source is drawn inside the caller's own hold. After a decode there is none, so the page is taken again,
+    // for the synchronous start of the encoder only.
+    let release: (() => void) | null = null;
+    if (bitmap) {
+      const page = pageView();
+      release =
+        page.releaseExecuting() || page.hasUnsettledMemory()
+          ? null
+          : page.holdHeavy('photo thumbnail', { optional: true });
+      if (!release) throw new ThumbnailDeferred();
     }
-    canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    if (canvas.width !== width || canvas.height !== height) throw new Error('Thumbnail surface has the wrong size');
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('No 2D context for the thumbnail');
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(drawable, 0, 0, width, height);
-    const surface = canvas;
-    return await new Promise<Blob>((resolve, reject) => {
-      surface.toBlob(
-        (made) => (made ? resolve(made) : reject(new Error('Thumbnail encoding failed'))),
-        'image/webp',
-        0.82
-      );
-    });
+    let encoding: Promise<Blob>;
+    try {
+      canvas = document.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      if (canvas.width !== width || canvas.height !== height) throw new Error('Thumbnail surface has the wrong size');
+      const ctx = canvas.getContext('2d');
+      if (!ctx) throw new Error('No 2D context for the thumbnail');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(drawable, 0, 0, width, height);
+      const surface = canvas;
+      encoding = new Promise<Blob>((resolve, reject) => {
+        surface.toBlob(
+          (made) => (made ? resolve(made) : reject(new Error('Thumbnail encoding failed'))),
+          'image/webp',
+          0.82
+        );
+      });
+    } finally {
+      release?.();
+    }
+    return await encoding;
   } finally {
     if (canvas) retireScratch(canvas);
     // A close that throws is owed, not reported: the encode's own result or error stands.

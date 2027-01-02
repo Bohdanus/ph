@@ -5,7 +5,7 @@
  * more work while it is owed; or a deferred encode is recorded as a failed one.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { pageView, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
+import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
 import { renderInBrowser, ThumbnailCache } from '../photoThumbnail.ts';
 
 type Side = 'width' | 'height';
@@ -170,6 +170,65 @@ describe('the decoded bitmap (PEWORK-2381)', () => {
 
     expect(create).not.toHaveBeenCalled();
     expect(bitmap.close).toHaveBeenCalledOnce();
+  });
+});
+
+describe('a Blob decoded while the page was taken (PEWORK-2381)', () => {
+  /** Each takes the page as the editor does, and returns how it lets go. */
+  const takers: [string, () => () => void][] = [
+    [
+      'a topology command',
+      () => {
+        const owner = {};
+        expect(openPhysicalScope().beginTopology(owner)).toBe(true);
+        return () => openPhysicalScope().endTopology(owner);
+      },
+    ],
+    [
+      'a reserved file command',
+      () => {
+        const token = Symbol('open');
+        expect(openPhysicalScope().hold(token)).toBe(true);
+        return () => openPhysicalScope().release(token);
+      },
+    ],
+    [
+      'a decoding file command',
+      () => {
+        const token = Symbol('open');
+        expect(openPhysicalScope().hold(token) && openPhysicalScope().startDecoding(token, 'photo.png')).toBe(true);
+        return () => openPhysicalScope().release(token);
+      },
+    ],
+    ['other heavy work', () => openPhysicalScope().holdHeavy('export')!],
+  ];
+
+  it.each(takers)('makes no canvas during %s, and does once it ends', async (_name, take) => {
+    const { bitmap, create, decode } = stubBrowser();
+    let lift = () => {};
+    decode.mockImplementationOnce(async () => {
+      lift = take();
+      return bitmap;
+    });
+
+    await expect(renderInBrowser(new Blob(['png']), 192, 96)).rejects.toThrow('deferred');
+
+    expect(create).not.toHaveBeenCalled();
+    expect(bitmap.close).toHaveBeenCalledOnce();
+    lift();
+    await expect(renderInBrowser(new Blob(['png']), 192, 96)).resolves.toBe(encoded);
+  });
+
+  it('holds the page only until the encoder has started', async () => {
+    const { canvas } = stubBrowser();
+    canvas.toBlob.mockImplementation(() => {});
+
+    const rendering = renderInBrowser(new Blob(['png']), 192, 96);
+    await later();
+
+    expect(pageView().heavyHeld()).toBe(false);
+    canvas.toBlob.mock.calls[0][0](encoded);
+    await rendering;
   });
 });
 
