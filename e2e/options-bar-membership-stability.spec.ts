@@ -8,9 +8,13 @@ import { openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 const SAMPLE_MS = 1200;
 
-type Layout = { more: boolean; moved: string; edges: string };
+type Layout = {
+  more: boolean;
+  children: { name: string; moved: boolean; left: number }[];
+  tolerance: { moved: boolean; shown: boolean } | null;
+};
 
-/** The distinct layouts the bar shows over `SAMPLE_MS`, and how many frames were looked at. */
+/** The distinct layouts the Quick Selection bar shows over `SAMPLE_MS`, and how many frames were looked at. */
 const sampleLayouts = (page: Page) =>
   page.evaluate(
     (duration) =>
@@ -19,12 +23,24 @@ const sampleLayouts = (page: Page) =>
         let frames = 0;
         const start = performance.now();
         const tick = () => {
-          const row = document.querySelector<HTMLElement>('[data-bar-row]');
-          const children = row ? Array.from(row.children) : [];
-          const layout = {
+          // Found through its own control: another bar's row must not stand in for this one.
+          const tolerance = document.querySelector<HTMLElement>('#quick-selection-tolerance');
+          const row = tolerance?.closest<HTMLElement>('[data-bar-row]');
+          const layout: Layout = {
             more: !!document.querySelector('button[aria-label="More options"]'),
-            moved: children.map((child) => (child.hasAttribute('data-bar-overflow') ? '1' : '0')).join(''),
-            edges: children.map((child) => Math.round(child.getBoundingClientRect().left)).join(','),
+            children: Array.from(row?.children ?? []).map((child) => ({
+              name:
+                Array.from(child.querySelectorAll('input, select, button'), (control) => control.id).join() ||
+                (child.textContent ?? '').trim(),
+              moved: child.hasAttribute('data-bar-overflow'),
+              left: Math.round(child.getBoundingClientRect().left),
+            })),
+            tolerance: tolerance
+              ? {
+                  moved: !!tolerance.closest('[data-bar-overflow]'),
+                  shown: tolerance.getBoundingClientRect().width > 0,
+                }
+              : null,
           };
           seen.set(JSON.stringify(layout), layout);
           frames += 1;
@@ -40,7 +56,11 @@ async function expectOneLayout(page: Page, when: string): Promise<Layout> {
   const { frames, layouts } = await sampleLayouts(page);
   expect(frames, `enough frames sampled ${when}`).toBeGreaterThan(10);
   expect(layouts, `one layout ${when}`).toHaveLength(1);
-  return layouts[0];
+  const [layout] = layouts;
+  expect(layout.children.map((child) => child.name).join(), `the bar's controls are there ${when}`).toContain(
+    'quick-selection-tolerance'
+  );
+  return layout;
 }
 
 async function selectQuickSelectionAfterMagicWand(page: Page): Promise<void> {
@@ -100,6 +120,7 @@ for (const theme of ['dark', 'light'] as const) {
     await selectQuickSelectionAfterMagicWand(page);
 
     const settled = await expectOneLayout(page, 'at 1024px after switching from Magic Wand');
+    expect(settled.tolerance, 'Tolerance is on the bar at 1024px').toEqual({ moved: false, shown: true });
     await page.locator('[data-bar-row] [data-bar-help]').first().hover();
     expect(await expectOneLayout(page, 'with the pointer on the hint')).toEqual(settled);
     await expectToleranceReachable(page);
@@ -110,9 +131,12 @@ for (const theme of ['dark', 'light'] as const) {
       await atWidth(page, width);
       const layout = await expectOneLayout(page, `at ${width}px`);
       expect(layout.more, `More at ${width}px`).toBe(width <= edge);
+      // Sliders leave first, the last one first: that is Tolerance.
+      expect(layout.tolerance, `Tolerance at ${width}px`).toEqual({ moved: width <= edge, shown: width > edge });
     }
     await expectToleranceReachable(page);
-    await expectOneLayout(page, 'with More open');
+    const open = await expectOneLayout(page, 'with More open');
+    expect(open.tolerance, 'Tolerance in the open More panel').toEqual({ moved: true, shown: true });
   });
 }
 
@@ -124,7 +148,10 @@ test('the layout sampler sees a bar that alternates between two layouts', async 
   await selectQuickSelectionAfterMagicWand(page);
   await page.evaluate(() => {
     const flip = () => {
-      document.querySelector('[data-bar-row] > :first-child')?.toggleAttribute('data-bar-overflow');
+      document
+        .querySelector('#quick-selection-tolerance')
+        ?.closest('[data-bar-row]')
+        ?.firstElementChild?.toggleAttribute('data-bar-overflow');
       requestAnimationFrame(flip);
     };
     requestAnimationFrame(flip);
