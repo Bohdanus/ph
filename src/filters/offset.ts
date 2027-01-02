@@ -52,6 +52,19 @@ export function offset(
 
   const out = new Uint8ClampedArray(data.length);
   if (width === 0 || height === 0) return { width, height, data: out };
+  // Unmasked wrap moves whole rows: each output row is its source row, rotated. Anything but this realm's own
+  // Uint8ClampedArray takes the per-pixel loop.
+  if (mask === undefined && mode === 'wrap' && Object.getPrototypeOf(data) === Uint8ClampedArray.prototype) {
+    const rowBytes = width * 4;
+    const split = resolve(0, dx, width, mode) * 4;
+    for (let y = 0; y < height; y++) {
+      const source = resolve(y, dy, height, mode) * rowBytes;
+      const row = y * rowBytes;
+      out.set(data.subarray(source + split, source + rowBytes), row);
+      if (split > 0) out.set(data.subarray(source, source + split), row + rowBytes - split);
+    }
+    return { width, height, data: out };
+  }
   for (let y = 0; y < height; y++) {
     const sy = resolve(y, dy, height, mode);
     for (let x = 0; x < width; x++) {
