@@ -151,6 +151,8 @@ const separableConvolveInternal = (
 
   // Both modes use these same mapped columns. The general/public path below keeps its original operation and
   // ArrayLike read order; only private immutable Gaussian kernels can use the row-ring branch.
+  // Keep the two hot accumulation loops specialized: a shared per-row callback measured 334 ms versus 238 ms at
+  // 1280x720 RGB in the local comparison. Both branches remain covered by exact Float64 output-bit oracles.
   if (rowRing) {
     const ys = new Int32Array(height * taps);
     for (let y = 0; y < height; y++) {
