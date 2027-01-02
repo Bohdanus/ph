@@ -26,6 +26,14 @@ const hasNonDemandPublisherWait = (text) => {
 };
 const hasQualifyingExactHeadRun = (statement) =>
   /\b(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\s+(?:(?:that|which)\s+)?(?:covers?|tests?)\s+(?:that|the exact)\s+head\b|\b(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\s+(?:(?:that|which)\s+)?is\s+scheduled for\s+(?:that|the exact)\s+head\b|\b(?:that|the exact)\s+head\s+(?:is|was)\s+covered by\s+(?:(?:a|an|the)\s+)?(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\b/i.test(statement);
+const hasNoRunReasonAlternative = (statement) => {
+  const reason = /\brecords? why none does\b/i.exec(statement);
+  if (!reason) return false;
+  const before = statement.slice(0, reason.index);
+  return /(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\s+(?:(?:that|which)\s+)?(?:covers?|tests?)\s+(?:that|the exact)\s+head\s*,?\s*(?:or|otherwise)\s*$/i.test(before) ||
+    /(?:that|the exact)\s+head\s+(?:is|was) covered by\s+(?:(?:a|an|the)\s+)?(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\s*,?\s*(?:or|otherwise)\s*$/i.test(before);
+};
+
 
 describe('delivery checkpoint instructions', () => {
   it('sends the repository rules to the checkpoint', () => {
@@ -89,6 +97,24 @@ describe('delivery checkpoint instructions', () => {
     expect(hasQualifyingExactHeadRun('a full qualifying CI run is needed and a separate CI run covers that head')).toBe(false);
   });
 
+  it('keeps the no-run explanation as an alternative to a qualifying run', () => {
+    expect(
+      hasNoRunReasonAlternative(
+        'The full qualifying CI run covers that head, or records why none does.'
+      )
+    ).toBe(true);
+    expect(
+      hasNoRunReasonAlternative(
+        'The full qualifying CI run covers that head, but records why none does.'
+      )
+    ).toBe(false);
+    expect(
+      hasNoRunReasonAlternative(
+        'The full qualifying CI run covers that head and records why none does.'
+      )
+    ).toBe(false);
+  });
+
   it('ties the ready transition to a qualifying exact-head CI run and records why none was triggered', () => {
     const readyStatement = statements(guide).find(
       (statement) => /exact head/i.test(statement) && /marks? it ready/i.test(statement)
@@ -98,6 +124,7 @@ describe('delivery checkpoint instructions', () => {
     expect(/records? why none does/i.test(readyStatement ?? '')).toBe(true);
     expect(/without waiting for (?:the )?result/i.test(readyStatement ?? '')).toBe(true);
     expect(hasQualifyingExactHeadRun(readyStatement ?? '')).toBe(true);
+    expect(hasNoRunReasonAlternative(readyStatement ?? '')).toBe(true);
   });
 
   it('never sends a worker straight from a recorded PR to new implementation', () => {
