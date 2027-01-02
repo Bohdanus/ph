@@ -3202,24 +3202,41 @@ test.describe('Text tool', () => {
     await commitDraft(page);
     await expect(draftOverlay(page), 'Apply did not commit the turned line').toHaveCount(0);
 
-    const inkBounds = async (name: string) => {
+    const canvasImage = async (name: string) => {
       const captureBox = await canvasBox(page);
       const capture = await captureCanvasScreenshot(page, captureBox, testInfo, name);
-      const image = await loadImageData(capture);
-      const ink = await scanPixelsForBounds(image, isRedInk);
-      expect(ink.found, `no red pixels on the canvas in ${name}`).toBe(true);
-      return imageBoundsToCss({ width: image.width, height: image.height }, captureBox, ink);
+      return { captureBox, image: await loadImageData(capture) };
     };
-    const committed = await inkBounds('turned-line');
-    // Turned a quarter, the line is about as tall as it was wide.
-    expect(committed.bottom - committed.top, JSON.stringify(committed)).toBeGreaterThan(overlay.width * 0.7);
+    type Captured = Awaited<ReturnType<typeof canvasImage>>;
+    const ink = async ({ image }: Captured) => scanPixelsForBounds(image, isRedInk);
+    const samePixels = (a: Captured, b: Captured) => Buffer.from(a.image.data).equals(Buffer.from(b.image.data));
 
-    // Reopening the layer and applying it unchanged moves nothing.
+    const committed = await canvasImage('turned-line');
+    const found = await ink(committed);
+    expect(found.found, 'no red pixels on the canvas').toBe(true);
+    const bounds = imageBoundsToCss(
+      { width: committed.image.width, height: committed.image.height },
+      committed.captureBox,
+      found
+    );
+    // Turned a quarter, the line is about as tall as it was wide.
+    expect(bounds.bottom - bounds.top, JSON.stringify(bounds)).toBeGreaterThan(overlay.width * 0.7);
+
+    // Reopening the layer and applying it unchanged changes no pixel and adds no layer.
+    const layerRows = page.getByTitle('Drag to reorder');
+    const layerCount = await layerRows.count();
     await page.mouse.click(overlay.x + overlay.width / 2, overlay.y + overlay.height / 2);
     await expect(draftOverlay(page), 'clicking the turned line did not reopen it').toHaveText('MMMMMMMMMM');
     await commitDraft(page);
     await expect(draftOverlay(page), 'Apply did not close the reopened line').toHaveCount(0);
-    expect(await inkBounds('turned-line-again')).toEqual(committed);
+    expect(samePixels(await canvasImage('turned-line-again'), committed)).toBe(true);
+    await expect(layerRows).toHaveCount(layerCount);
+
+    // Nor did it add a history step: one undo takes the whole line away, and redo brings the same pixels back.
+    await getUndoButton(page).click();
+    await expect.poll(async () => (await ink(await canvasImage('turned-line-undone'))).found).toBe(false);
+    await getRedoButton(page).click();
+    await expect.poll(async () => samePixels(await canvasImage('turned-line-redone'), committed)).toBe(true);
   });
 
   test('Apply preserves the committed text angle and resets the next placement to zero degrees', async ({ page }) => {

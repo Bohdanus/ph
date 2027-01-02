@@ -369,7 +369,7 @@ const Text: React.FC<{}> = () => {
     if (!isValidTextRect(measuredRect)) return;
     const frame = currentDocumentFrame ?? documentFrameFromSize(totalSize);
     const keptOrigin = pinnedRasterOrigin(activeTextLayer ?? undefined, measuredRect);
-    const localPos = sortedRectToPos(textRasterBox(measuredRect, commitArgs.angle ?? 0, keptOrigin));
+    const localPos = sortedRectToPos(textRasterBox(measuredRect, commitArgs.angle ?? 0, frame, keptOrigin));
     const pos = canCommitEmptyEdit && activeTextLayer ? activeTextLayer.pos : canvasToDocumentPos(localPos, frame);
     const { editingLayerId: _editingLayerId, ...persistedArgs } = commitArgs;
     void _editingLayerId;

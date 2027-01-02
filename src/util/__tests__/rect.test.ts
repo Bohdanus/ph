@@ -1187,10 +1187,11 @@ describe('calculateNewRect', () => {
 
   describe('the raster box of a text layer', () => {
     const line = { x1: 100, y1: 200, x2: 400, y2: 240 };
+    const page = { width: 800, height: 600 };
 
     it('is the box itself while it is upright', () => {
       for (const angle of [0, 360, -360]) {
-        expect(textRasterBox({ x1: 400.5, y1: 240, x2: 100.25, y2: 200 }, angle)).toEqual({
+        expect(textRasterBox({ x1: 400.5, y1: 240, x2: 100.25, y2: 200 }, angle, page)).toEqual({
           x1: 100.25,
           y1: 200,
           x2: 400.5,
@@ -1201,12 +1202,12 @@ describe('calculateNewRect', () => {
 
     it('stands up with a quarter turn, on the same centre and in whole pixels', () => {
       for (const angle of [90, -90, 270]) {
-        expect(textRasterBox(line, angle)).toEqual({ x1: 230, y1: 70, x2: 270, y2: 370 });
+        expect(textRasterBox(line, angle, page)).toEqual({ x1: 230, y1: 70, x2: 270, y2: 370 });
       }
     });
 
     it('holds every corner of a box turned between the quarters', () => {
-      const box = textRasterBox(line, 30);
+      const box = textRasterBox(line, 30, page);
 
       for (const corner of [
         { x: 100, y: 200 },
@@ -1223,7 +1224,17 @@ describe('calculateNewRect', () => {
     });
 
     it('keeps the corner a transform is measured from', () => {
-      expect(textRasterBox(line, 90, { x: 100, y: 200 })).toEqual({ x1: 100, y1: 200, x2: 270, y2: 370 });
+      expect(textRasterBox(line, 90, page, { x: 100, y: 200 })).toEqual({ x1: 100, y1: 200, x2: 270, y2: 370 });
+    });
+
+    it('leaves a box unturned when turning it would ask for more pixels than the document holds', () => {
+      const long = { x1: 0, y1: 200, x2: 10000, y2: 280 };
+
+      expect(textRasterBox(long, 45, page)).toEqual(long);
+      // A quarter turn asks for no more than the line itself.
+      expect(textRasterBox(long, 90, page)).toEqual({ x1: 4960, y1: -4760, x2: 5040, y2: 5240 });
+      // A document that large has room for it.
+      expect(textRasterBox(long, 45, { width: 8000, height: 8000 })).not.toEqual(long);
     });
   });
 

@@ -1148,7 +1148,7 @@ describe('useLayers text commit idempotency boundary', () => {
     expect(Object.values(result.current.store.layers).map((layer) => layer.id)).toEqual(['mock-layer-1']);
     // Turned, the layer holds the box as it is drawn, and the source keeps it unturned inside.
     const box = { ...(argsB as TextToolArgs).rect!, y2: 80.4 };
-    const raster = textRasterBox(box, 29);
+    const raster = textRasterBox(box, 29, { width: 800, height: 600 });
     expect(Object.values(result.current.store.layers)[0]?.source).toMatchObject({
       kind: 'tool',
       args: {
