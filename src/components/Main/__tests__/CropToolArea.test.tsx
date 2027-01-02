@@ -4,6 +4,7 @@ import type { UseRectProps } from '../../../hooks/useRect.ts';
 import { CropToolArea } from '../CropToolArea.tsx';
 import { SET_DOCUMENT_FRAME_ACTION } from '../../../util/constants.ts';
 import { drawLayersToCanvas } from '../../../contexts/layer-renderer.ts';
+import { forgetPaintedDocument } from '../../../contexts/painted-document.ts';
 
 const setToolArgsMock = vi.hoisted(() => vi.fn());
 const applyDocumentCropMock = vi.hoisted(() => vi.fn(() => true));
@@ -476,6 +477,57 @@ describe('CropToolArea', () => {
         width: '880px',
         height: '700px',
       });
+    });
+
+    it('does not copy a source that a failed recomposition left unrestored', () => {
+      const firstFrame = { x: 80, y: 100, width: 800, height: 600 };
+      storeState.documentFrame = firstFrame;
+      storeState.totalSize = { width: 800, height: 600 };
+      storeState.history = [
+        {
+          actionName: SET_DOCUMENT_FRAME_ACTION,
+          args: {
+            previousFrame: { x: 0, y: 0, width: 800, height: 600 },
+            nextFrame: firstFrame,
+          },
+        },
+      ];
+      storeState.historyIndex = 0;
+      const context = createGuideContext();
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(context as never);
+      vi.mocked(drawLayersToCanvas).mockReturnValue(true);
+      const { container, rerender } = render(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+      act(() => {
+        useRectProps.current!.onRepaint?.({ x1: 0, y1: 0, x2: 800, y2: 600 });
+      });
+
+      const preview = container.querySelector('[data-testid="crop-retained-pixels-preview"]') as HTMLCanvasElement;
+      const sourceCanvas = vi.mocked(drawLayersToCanvas).mock.calls[0]?.[0];
+      expect(sourceCanvas).toBeInstanceOf(HTMLCanvasElement);
+      expect(sourceCanvas).not.toBe(preview);
+      expect(context.drawImage).toHaveBeenCalledTimes(1);
+      expect(context.clearRect).toHaveBeenLastCalledWith(80, 100, 800, 600);
+
+      const smallerFrame = { x: 100, y: 120, width: 780, height: 580 };
+      storeState.documentFrame = smallerFrame;
+      storeState.totalSize = { width: 780, height: 580 };
+      storeState.history = [
+        ...storeState.history,
+        {
+          actionName: SET_DOCUMENT_FRAME_ACTION,
+          args: { previousFrame: firstFrame, nextFrame: smallerFrame },
+        },
+      ];
+      storeState.historyIndex = 1;
+      // What the renderer does when it cannot put the old pixels back: the target stays forgotten.
+      vi.mocked(drawLayersToCanvas).mockImplementation((canvas) => {
+        forgetPaintedDocument(canvas);
+        return false;
+      });
+      rerender(<CropToolArea className="test" overlayCtxRef={overlayCtxRef} />);
+
+      expect(context.drawImage).toHaveBeenCalledTimes(1);
+      expect(preview.style.visibility).toBe('hidden');
     });
 
     it('releases the retained source backing store when the crop no longer has hidden pixels', () => {
