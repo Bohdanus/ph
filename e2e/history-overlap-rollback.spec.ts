@@ -157,7 +157,7 @@ async function expectAccepted(page: Page, cursor: number, rows: number, colour: 
   await expect(getRedoButton(page), step).toBeEnabled({ enabled: cursor < rows - 1 });
 }
 
-/** Two animation frames, so that anything a key press scheduled has had its chance to run. */
+/** Two animation frames: what a key press queued for a microtask or the next frame has run. Later work is not seen. */
 const twoFrames = (page: Page) =>
   page.evaluate(
     () =>
@@ -457,6 +457,9 @@ test.describe('history navigation held in the compositor, seeded opening state',
     await twoFrames(page);
     expect(await snapshot(page)).toEqual(held);
 
+    // Still one composition. The second press was refused: nothing starts when the first one settles. A runtime that
+    // holds the press and starts it after the drain (PEWORK-2020) needs the rest of this test changed.
+    expect(await parked(page)).toEqual(['compose']);
     await failNextDraw(page);
     await hold(page, false);
     await release(page, 'compose', 'all');
@@ -525,7 +528,9 @@ test.describe('history navigation held in the compositor, seeded opening state',
     await release(page, 'compose', 'all');
     await expect.poll(() => parked(page)).toEqual([]);
     await twoFrames(page);
-    // Transitional: the press was refused. PEWORK-2020 instead starts it once after the drain; not asserted here.
+    // This pins a refusal. A runtime that holds the press and starts it once after the drain (PEWORK-2020) would be at
+    // cursor 1 here, and needs the rest of this test changed. The older check that a presentation landing during a held
+    // Redo keeps the rollback pixels drawable is gone: under first-wins no Redo is held then.
     await expectAccepted(page, 0, 2, RED, 'after the earlier composition drained');
     await failNextDraw(page);
     await page.keyboard.press('ControlOrMeta+Shift+z');
