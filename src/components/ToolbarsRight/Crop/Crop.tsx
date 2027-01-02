@@ -37,10 +37,75 @@ const overlayLabels: Record<CropOverlayType, string> = {
   goldenSpiral: 'Golden Spiral',
 };
 
+/**
+ * The grid count, kept as typed while it is not a whole number in range, so it can be cleared and retyped (PEWORK-2303).
+ * Blur and Enter settle it by rounding and clamping; Escape closes Settings and drops it.
+ */
+function GridDivisionsInput({
+  divisions,
+  documentId,
+  revision,
+  onDivisions,
+}: {
+  divisions: number;
+  documentId: string;
+  /** `toolArgsSourceRevision`: moves when the args are loaded from somewhere other than this bar. */
+  revision: number;
+  onDivisions: (next: number) => void;
+}) {
+  const [draft, setDraft] = useState<{ text: string; divisions: number; documentId: string; revision: number } | null>(
+    null
+  );
+  // Read by the blur that closing Settings causes, before the render that would drop the draft.
+  const draftRef = useRef(draft);
+  const isCurrent = (entry: typeof draft) =>
+    entry?.divisions === divisions && entry.documentId === documentId && entry.revision === revision;
+  const keep = (next: typeof draft) => {
+    draftRef.current = next;
+    setDraft(next);
+  };
+  // Dropped, not only ignored, so the text cannot come back if the accepted count later returns.
+  if (draft && !isCurrent(draft)) setDraft(null);
+  const settle = () => {
+    // The state says whether a drop has happened, the ref whether Escape has: neither alone covers both.
+    const pending = draft && draftRef.current;
+    keep(null);
+    if (!pending || !isCurrent(pending) || pending.text === '') return;
+    const value = Math.round(Number(pending.text));
+    const next = Math.max(GRID_DIVISIONS_MIN, Math.min(GRID_DIVISIONS_MAX, value));
+    if (Number.isFinite(value) && next !== divisions) onDivisions(next);
+  };
+
+  return (
+    <input
+      id="crop-grid-divisions"
+      type="number"
+      min={GRID_DIVISIONS_MIN}
+      max={GRID_DIVISIONS_MAX}
+      step={1}
+      data-own-enter
+      value={draft && isCurrent(draft) ? draft.text : divisions}
+      onChange={(event) => {
+        const text = event.target.value;
+        const value = text === '' ? Number.NaN : Number(text);
+        const valid = Number.isInteger(value) && value >= GRID_DIVISIONS_MIN && value <= GRID_DIVISIONS_MAX;
+        keep({ text, divisions: valid ? value : divisions, documentId, revision });
+        if (valid && value !== divisions) onDivisions(value);
+      }}
+      onBlur={settle}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') settle();
+        if (event.key === 'Escape') keep(null);
+      }}
+      className="w-16 rounded border border-gray-300 bg-white px-2 py-1 dark:border-gray-600 dark:bg-gray-800"
+    />
+  );
+}
+
 const Crop: React.FC<{}> = () => {
   const [{ totalSize, documentFrame, layers, documentId, historyIndex }] = useStore();
   const { applyDocumentCrop } = useLayers();
-  const { toolArgs, setToolArgs } = useCurrentTool();
+  const { toolArgs, setToolArgs, toolArgsSourceRevision } = useCurrentTool();
 
   const args = toolArgs as CropToolArgs;
   const {
@@ -232,22 +297,11 @@ const Crop: React.FC<{}> = () => {
 
             <label className="flex items-center justify-between gap-3" htmlFor="crop-grid-divisions">
               <span>Grid divisions</span>
-              <input
-                id="crop-grid-divisions"
-                type="number"
-                min={GRID_DIVISIONS_MIN}
-                max={GRID_DIVISIONS_MAX}
-                step={1}
-                value={gridDivisions}
-                onChange={(event) => {
-                  const value = Number(event.target.value);
-                  if (Number.isFinite(value))
-                    onChange({
-                      ...args,
-                      gridDivisions: Math.max(GRID_DIVISIONS_MIN, Math.min(GRID_DIVISIONS_MAX, Math.round(value))),
-                    });
-                }}
-                className="w-16 rounded border border-gray-300 bg-white px-2 py-1 dark:border-gray-600 dark:bg-gray-800"
+              <GridDivisionsInput
+                divisions={gridDivisions}
+                documentId={documentId}
+                revision={toolArgsSourceRevision}
+                onDivisions={(next) => onChange({ ...args, gridDivisions: next })}
               />
             </label>
           </div>

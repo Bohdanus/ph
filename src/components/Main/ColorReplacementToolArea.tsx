@@ -1,6 +1,12 @@
 import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -141,6 +147,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   const gestureModeRef = useRef<'idle' | 'sample' | 'replace'>('idle');
   const gesturePointerIdRef = useRef<number | null>(null);
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const claimedGestureRef = useRef(false);
   const replaceGestureRef = useRef<{
     pointerId: number;
@@ -162,7 +169,8 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   const clearGesture = useCallback(() => {
     releasePointer();
     if (claimedGestureRef.current) {
-      releaseDocumentGesture('color-replacement', claimedPointerIdRef.current);
+      releaseDocumentGesture('color-replacement', claimedPointerIdRef.current, claimReceiptRef.current);
+      claimReceiptRef.current = null;
       claimedGestureRef.current = false;
       claimedPointerIdRef.current = null;
     }
@@ -346,7 +354,12 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
         clearGesture();
         return;
       }
-      if (!claimDocumentGesture('color-replacement', event.pointerId)) {
+      // Nothing to paint (PEWORK-2261): a held drag must not keep the document from Save or Undo.
+      if (Number.isFinite(args.alpha) && args.alpha <= 0) {
+        clearGesture();
+        return;
+      }
+      if (!claimDocumentGesture('color-replacement', event.pointerId, claimReceiptRef)) {
         releasePointer();
         clearGesture();
         return;
@@ -403,7 +416,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     if (gestureModeRef.current !== 'replace' || !gesture?.toolArgs.sampleColor) return;
     if (gesture.pointerId !== event.pointerId || gesturePointerIdRef.current !== event.pointerId) return;
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
-    if (!isReplacementGestureCurrent(gesture)) {
+    if (!holdsDocumentGesture(claimReceiptRef.current) || !isReplacementGestureCurrent(gesture)) {
       clearGesture();
       return;
     }
@@ -419,14 +432,15 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
     const gestureMode = gestureModeRef.current;
     const gesture = replaceGestureRef.current;
     const points = pointsRef.current;
+    // Asked before the cleanup below releases the claim. An eyedropper press claims nothing.
+    const revoked = gestureMode === 'replace' && !holdsDocumentGesture(claimReceiptRef.current);
     clearGesture();
-    if (gestureMode !== 'replace' || !gesture?.toolArgs.sampleColor || points.length === 0) return;
+    if (revoked || gestureMode !== 'replace' || !gesture?.toolArgs.sampleColor || points.length === 0) return;
     const current = store.getCurrentState();
     if (!isReplacementGestureCurrent(gesture, current)) return;
     const layer = current.layers[gesture.layerId];
     if (!layer) return;
     const gestureArgs = gesture.toolArgs;
-    if (Number.isFinite(gestureArgs.alpha) && gestureArgs.alpha <= 0) return;
 
     const coords = toLayerPoint(getLocalCoords(event), gesture.rasterBounds, gesture.documentFrame);
     const lastPoint = points[points.length - 1];

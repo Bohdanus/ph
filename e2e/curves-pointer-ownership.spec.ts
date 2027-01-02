@@ -103,4 +103,25 @@ test.describe('Curves pointer ownership', () => {
     await page.mouse.up();
     expect(await knots(page)).toEqual([ENDS[0], [20, 40], ENDS[1]]);
   });
+
+  test('a point removed from the keyboard ends the drag, so the release edits no other point', async ({ page }) => {
+    const at = await openCurves(page);
+    for (const x of [0.25, 0.75]) {
+      await page.mouse.click(at(x, 1 - x).x, at(x, 1 - x).y);
+    }
+    // Pressing the middle point focuses it, so the keys that follow reach it while the button stays down.
+    await startDrag(page, at(0.5, 0.5), at(0.5, 0.4));
+    await page.getByTestId('curve-knot').nth(1).press('Delete');
+    const left = await knots(page);
+    expect(left).toHaveLength(4);
+
+    const move = at(0.6, 0.2);
+    await page.mouse.move(move.x, move.y, { steps: 4 });
+    await page.mouse.up();
+    expect(await knots(page)).toEqual(left);
+
+    await startDrag(page, at(0.5, 0.4), at(0.5, 0.2));
+    await page.mouse.up();
+    expect(await knots(page)).toEqual([ENDS[0], [50, 20], left[2], ENDS[1]]);
+  });
 });

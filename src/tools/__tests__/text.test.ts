@@ -19,6 +19,7 @@ import {
   resolveTextKind,
   resolveTextStyle,
   clearTextRasterCache,
+  textRasterCacheHoldings,
   text,
   textWrapWidth,
   trackingPx,
@@ -1720,6 +1721,35 @@ describe('text processor', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  // Replay hands the creator the layer's whole position as `size`, so a moved text layer arrives with new x and y.
+  const at = (x: number, y: number) => ({ x, y, width: 300, height: 150 });
+
+  it('shares one raster between every position of the same extent', () => {
+    const [first] = text({ size: at(0, 0) })(baseArgs);
+    const moved = [at(17, -40), at(0.5, 0.25), { height: 150, y: 9, width: 300, x: 9 }, { width: 300, height: 150 }];
+
+    for (const size of moved) expect(text({ size })(baseArgs)[0]).toBe(first);
+
+    expect(RecordingOffscreenCanvas.instances).toHaveLength(1);
+    expect(textRasterCacheHoldings().filter((held) => typeof held === 'string')).toHaveLength(1);
+  });
+
+  it.each([
+    ['width', { size: { ...at(0, 0), width: 300.25 } }, {}],
+    ['height', { size: { ...at(0, 0), height: 150.25 } }, {}],
+    ['backing scale', { size: at(0, 0), backingScale: 2 }, {}],
+    ['text', { size: at(0, 0) }, { text: 'Gimp' }],
+    ['font size', { size: at(0, 0) }, { fontSize: 21 }],
+    ['text box', { size: at(0, 0) }, { rect: { x: 1, y: 2, width: 90, height: 40 } }],
+  ])('keeps a separate raster for a different %s', (_name, params, change) => {
+    const [first] = text({ size: at(0, 0) })(baseArgs);
+
+    const [other] = text(params)({ ...baseArgs, ...change } as typeof baseArgs);
+
+    expect(other).not.toBe(first);
+    expect(RecordingOffscreenCanvas.instances).toHaveLength(2);
   });
 
   it('allocates a creator canvas sized to the document and rasterizes the text', () => {

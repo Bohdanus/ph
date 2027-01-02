@@ -6,6 +6,7 @@ import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
 import { createPointerEvent } from '@/__tests__/fixtures/pointer.ts';
 import { createMockCanvasContext } from '../../test/setup.ts';
 import { ROTATE_HANDLE_OFFSET, useRect, type UseRectProps } from '../useRect.ts';
+import { rectCenter, rotatePointAround } from '../../util/rect.ts';
 
 /**
  * Interaction coverage for `useRect`.
@@ -1703,5 +1704,111 @@ describe('useRect when onChangeEnd does not accept the released rect', () => {
     const api = setup({ initialRect: RECT });
     dragElsewhere(api);
     expect(edges(api)).toEqual([null, 'inside']);
+  });
+});
+
+describe('useRect resizing a turned box (PEWORK-2212)', () => {
+  beforeEach(resetPointerMock);
+
+  type Box = { x1: number; y1: number; x2: number; y2: number };
+  /** Which side of the box a handle sits on, per axis. */
+  const HANDLES = [
+    ['top-left', -1, -1],
+    ['top-right', 1, -1],
+    ['bottom-left', -1, 1],
+    ['bottom-right', 1, 1],
+    ['left', -1, 0],
+    ['right', 1, 0],
+    ['top', 0, -1],
+    ['bottom', 0, 1],
+  ] as const;
+  const CASES = [90, 37, -37, 180].flatMap((angle) => HANDLES.map(([name, fx, fy]) => [angle, name, fx, fy] as const));
+
+  const onBox = (box: Box, fx: number, fy: number) => {
+    const centre = rectCenter(box);
+    return { x: centre.x + (fx * (box.x2 - box.x1)) / 2, y: centre.y + (fy * (box.y2 - box.y1)) / 2 };
+  };
+  /** Where that point of the box is on screen. */
+  const seen = (box: Box, fx: number, fy: number, angle: number) =>
+    rotatePointAround(onBox(box, fx, fy), rectCenter(box), angle);
+  const expectAt = (actual: { x: number; y: number }, expected: { x: number; y: number }) => {
+    expect(actual.x).toBeCloseTo(expected.x, 8);
+    expect(actual.y).toBeCloseTo(expected.y, 8);
+  };
+  /** Presses at `from`, moves to `to`, releases there; returns the box the owner was given. */
+  const drag = (api: ReturnType<typeof setup>, from: { x: number; y: number }, to: { x: number; y: number }): Box => {
+    startDrag(api, from);
+    act(() => api.result.current.pointerHandlers.onPointerMove(api.event(to.x, to.y)));
+    api.flushFrame();
+    act(() => api.result.current.pointerHandlers.onPointerUp(api.event(to.x, to.y)));
+    pointer.data.isMouseDown.current = false;
+    return vi.mocked(api.initialProps.onChangeEnd!).mock.lastCall![0] as Box;
+  };
+  /** A point 40 px further along x and 20 px along y, away from the box, in the box's own directions. */
+  const outward = (box: Box, fx: number, fy: number, angle: number) => {
+    const start = onBox(box, fx, fy);
+    return rotatePointAround({ x: start.x + fx * 40, y: start.y + fy * 20 }, rectCenter(box), angle);
+  };
+
+  it.each(CASES)('at %i°, the %s handle follows the pointer and the other side stays', (angle, _name, fx, fy) => {
+    const api = setup({ initialRect: RECT, rotation: angle, rotationEnabled: true });
+    const pointerAt = outward(RECT, fx, fy, angle);
+
+    const box = drag(api, seen(RECT, fx, fy, angle), pointerAt);
+
+    expectAt(seen(box, -fx, -fy, angle), seen(RECT, -fx, -fy, angle));
+    expectAt(seen(box, fx, fy, angle), pointerAt);
+  });
+
+  it('leaves the dragged box as it is for an owner whose origin must not move', () => {
+    const api = setup({ initialRect: RECT, rotation: 90, rotationEnabled: true, holdTurnedSides: false });
+
+    const box = drag(api, seen(RECT, 1, 1, 90), outward(RECT, 1, 1, 90));
+
+    expect({ x: box.x1, y: box.y1 }).toEqual({ x: RECT.x1, y: RECT.y1 });
+  });
+
+  it.each(CASES)('at %i°, the %s handle keeps the other side still at a fixed ratio', (angle, _name, fx, fy) => {
+    const api = setup({ initialRect: RECT, rotation: angle, rotationEnabled: true, aspectRatio: 4 / 3 });
+
+    const box = drag(api, seen(RECT, fx, fy, angle), outward(RECT, fx, fy, angle));
+
+    expect((box.x2 - box.x1) / (box.y2 - box.y1)).toBeCloseTo(4 / 3, 8);
+    expectAt(seen(box, -fx, -fy, angle), seen(RECT, -fx, -fy, angle));
+  });
+
+  it('keeps the other side still when the handle is dragged past it, and again on the next drag', () => {
+    const api = setup({ initialRect: RECT, rotation: 90, rotationEnabled: true });
+    const past = rotatePointAround({ x: RECT.x1 - 60, y: 175 }, rectCenter(RECT), 90);
+
+    const flipped = drag(api, seen(RECT, 1, 0, 90), past);
+    expectAt(seen(flipped, 1, 0, 90), seen(RECT, -1, 0, 90));
+    expectAt(seen(flipped, -1, 0, 90), past);
+
+    const again = drag(api, seen(flipped, 0, 1, 90), outward(flipped, 0, 1, 90));
+    expectAt(seen(again, 0, -1, 90), seen(flipped, 0, -1, 90));
+  });
+
+  it('gives back the same box for a press and release that did not move', () => {
+    const api = setup({ initialRect: RECT, rotation: 37, rotationEnabled: true });
+    const at = seen(RECT, 1, 1, 37);
+
+    const box = drag(api, at, at);
+
+    for (const key of ['x1', 'y1', 'x2', 'y2'] as const) expect(box[key]).toBeCloseTo(RECT[key], 8);
+  });
+
+  it('paints a turned box as it is, since clamping its own edges to the image would move it', () => {
+    const { ctx } = setup({ initialRect: { x1: -40, y1: 300, x2: 160, y2: 400 }, rotation: 90, rotationEnabled: true });
+
+    expect(ctx.strokeRect).toHaveBeenCalledWith(-100, -50, 200, 100);
+  });
+
+  it('moves a turned box dragged from inside by exactly the pointer travel', () => {
+    const api = setup({ initialRect: RECT, rotation: 37, rotationEnabled: true });
+
+    const box = drag(api, { x: 200, y: 175 }, { x: 230, y: 165 });
+
+    expect(box).toEqual({ x1: 130, y1: 90, x2: 330, y2: 240 });
   });
 });

@@ -5,11 +5,7 @@ import { type DocumentFrame, documentToCanvasPoint } from '../contexts/document-
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../util/canvas.ts';
 import { antsScales, DASH_LENGTH, GAP_LENGTH, LINE_WIDTH, SPEED } from './useAnts.ts';
 import { readSelectionDragPreview } from './selection-drag-preview.ts';
-import {
-  decodeRasterSelectionMask,
-  isRasterSelectionBoundaryPixel,
-  MAX_RASTER_SELECTION_PIXELS,
-} from '../util/selection-mask.ts';
+import { readRasterSelectionBoundary, MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
 import { pageView } from '../contexts/open-physical-scope.ts';
 import { retireCanvas } from '../contexts/retire-canvas.ts';
 
@@ -133,7 +129,7 @@ function retireOutlineCanvas(canvas: HTMLCanvasElement): boolean {
 
 function createOutlineAtScale(
   mask: RasterSelectionMask,
-  packed: Uint8Array,
+  readBoundary: (x: number, y: number) => boolean,
   scaleFactor: number,
   discard: (canvas: HTMLCanvasElement) => void
 ): SelectionRasterOutline | null {
@@ -179,7 +175,7 @@ function createOutlineAtScale(
           let hasBoundary = false;
           for (let sourceY = sourceYStart; sourceY < sourceYEnd && !hasBoundary; sourceY += 1) {
             for (let sourceX = sourceXStart; sourceX < sourceXEnd; sourceX += 1) {
-              if (isRasterSelectionBoundaryPixel(mask, packed, sourceX, sourceY)) {
+              if (readBoundary(sourceX, sourceY)) {
                 hasBoundary = true;
                 break;
               }
@@ -228,7 +224,10 @@ function shapePath(selection: Selection, frame: DocumentFrame): Path2D | null {
  * limits. Selection processors and hit tests always use the original packed mask. A failed attempt whose canvas cannot
  * be reset ends the search: nothing else is allocated while it is owed.
  */
-function buildSelectionOutline(mask: RasterSelectionMask, packed: Uint8Array): SelectionRasterOutline | null {
+function buildSelectionOutline(
+  mask: RasterSelectionMask,
+  readBoundary: (x: number, y: number) => boolean
+): SelectionRasterOutline | null {
   let owed = false;
   const discard = (canvas: HTMLCanvasElement) => {
     if (!retireOutlineCanvas(canvas)) owed = true;
@@ -244,7 +243,7 @@ function buildSelectionOutline(mask: RasterSelectionMask, packed: Uint8Array): S
     ) {
       continue;
     }
-    const outline = createOutlineAtScale(mask, packed, scaleFactor, discard);
+    const outline = createOutlineAtScale(mask, readBoundary, scaleFactor, discard);
     if (outline) return outline;
     if (owed) break;
   }
@@ -255,17 +254,18 @@ function buildSelectionOutline(mask: RasterSelectionMask, packed: Uint8Array): S
 
 /** Create the bounded edge image used by the animated raster-mask overlay. */
 export function createSelectionRasterOutlineCanvas(mask: RasterSelectionMask): SelectionRasterOutline | null {
-  const packed = decodeRasterSelectionMask(mask);
+  const readBoundary = readRasterSelectionBoundary(mask);
+  if (!readBoundary || typeof document === 'undefined') return null;
+
   const cachedEntries = selectionOutlineCache.get(mask.data);
   const cached = cachedEntries?.find((entry) => entry.width === mask.width && entry.height === mask.height);
-  if (packed && cached && cachedEntries) {
+  if (cached && cachedEntries) {
     selectionOutlineCache.delete(mask.data);
     selectionOutlineCache.set(mask.data, cachedEntries);
     return cached.outline;
   }
-  if (!packed || typeof document === 'undefined') return null;
 
-  const outline = buildSelectionOutline(mask, packed);
+  const outline = buildSelectionOutline(mask, readBoundary);
   if (outline) cacheSelectionOutline(mask, outline);
   return outline;
 }
@@ -278,8 +278,8 @@ export function withTransientSelectionOutline(
   mask: RasterSelectionMask,
   draw: (outline: SelectionRasterOutline | null) => void
 ): void {
-  const packed = pageView().hasUnsettledMemory() ? null : decodeRasterSelectionMask(mask);
-  const outline = packed && typeof document !== 'undefined' ? buildSelectionOutline(mask, packed) : null;
+  const readBoundary = pageView().hasUnsettledMemory() ? null : readRasterSelectionBoundary(mask);
+  const outline = readBoundary && typeof document !== 'undefined' ? buildSelectionOutline(mask, readBoundary) : null;
   try {
     draw(outline);
   } finally {

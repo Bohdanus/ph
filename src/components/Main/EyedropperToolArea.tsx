@@ -2,6 +2,8 @@ import { useRef, type PointerEvent, type RefObject } from 'react';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
+import { DEFAULT_VIEW_STATE, effectiveViewZoom } from '../../contexts/view-state.ts';
+import { COLOR_SAMPLER_HIT_RADIUS } from '../../tools/colorSampler.ts';
 import type { EyedropperToolArgs } from '../../tools/eyedropper.ts';
 import { readColorSampler } from '../../tools/color-sampler-readback.ts';
 import {
@@ -72,7 +74,7 @@ const shiftClickPlacesSampler = (event: PointerEvent<HTMLDivElement>): boolean =
  */
 export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
   const [store, dispatch] = useStore();
-  const { containerRef, totalSize, documentId, documentRevision, documentFrame } = store;
+  const { containerRef, totalSize, documentId, documentRevision, documentFrame, viewState } = store;
   const { toolArgs } = useCurrentTool();
   /** The press, with the photo it began on: a later move or release is never about another one. */
   const dragRef = useRef<{
@@ -86,7 +88,7 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
 
   // The hook owns the pointer: the first one wins, and only its primary release ends the press. This
   // component keeps what that press means.
-  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer, dimensionsRef } =
     usePointerPosition({
       ref: containerRef,
       imageSize: totalSize,
@@ -131,7 +133,9 @@ export const EyedropperToolArea = ({ className }: EyedropperToolAreaProps) => {
         height: documentFrame.height,
       });
     }
-    const hit = shiftClick ? colorSamplerAt(canvasSeed) : null;
+    // The same screen-sized grab area as the Color Sampler's own press.
+    const pressScale = dimensionsRef.current.scale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE);
+    const hit = shiftClick ? colorSamplerAt(canvasSeed, COLOR_SAMPLER_HIT_RADIUS / pressScale) : null;
     if (hit && event.altKey) {
       // Marker deletion does not read pixels, so it remains available while the previous canvas
       // is visible during replay.

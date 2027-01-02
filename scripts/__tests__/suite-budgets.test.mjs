@@ -98,6 +98,7 @@ const BUDGETED = [
   'ci-bisect-hardening.test.mjs',
   'ci-evidence-collector.test.mjs',
   'ci-bisect.test.mjs',
+  'ci-draft-defer.test.mjs',
   'ci-pinned-citation-range.test.mjs',
   'ci-push-guard.test.mjs',
   'ci-issue-detect.test.mjs',

@@ -47,6 +47,8 @@ const storeState = {
   containerRef: { current: document.createElement('div') },
   totalSize: { width: 800, height: 600 },
   documentId: 'document-a',
+  documentRevision: 0,
+  getCurrentState: () => storeState,
   documentFrame: { x: 0, y: 0, width: 800, height: 600 },
   viewState: { zoom: 1, fitScaleCompensation: 1, rotation: 0, panX: 0, panY: 0, fitToScreen: true },
 };

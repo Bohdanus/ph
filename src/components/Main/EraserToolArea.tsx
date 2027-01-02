@@ -1,7 +1,13 @@
 import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { ERASER_FLOW_DEFAULT, type EraserToolArgs } from '../../tools/eraser.ts';
+import { useGesturePreview } from '../../hooks/useGesturePreview.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -69,6 +75,8 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
    * claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
+  const gesturePreview = useGesturePreview();
   const anchorBeforeGestureRef = useRef<Point | null>(null);
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
   const gestureLayerIdRef = useRef<typeof activeLayerId>(null);
@@ -90,6 +98,10 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
 
   // The Background takes the stroke too, but as paint in the background colour: it stays opaque.
   const isEnabled = Boolean(activeLayerId && activeLayer);
+
+  // Brush and Pencil at 0% opacity change no pixel, so they start no gesture and read no raster. Block ignores opacity.
+  const erasesNothing =
+    args.toolName === 'eraser' && (args.mode === 'brush' || args.mode === 'pencil') && args.alpha === 0;
 
   /**
    * The processor addresses the PRESENTED LAYER's own raster, whose pixel (0, 0) is the origin of
@@ -139,19 +151,22 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     frameRequested.current = null;
     if (!isEnabled || pointsRef.current.length === 0) return;
 
-    tempUpdateLayer({
-      id: activeLayerId!,
-      toolArgs: argsWithSelection(pointsRef.current),
-    });
+    gesturePreview.write(() =>
+      tempUpdateLayer({
+        id: activeLayerId!,
+        toolArgs: argsWithSelection(pointsRef.current),
+      })
+    );
   };
 
   const releaseDocumentClaim = useCallback(() => {
-    releaseDocumentGesture('eraser-stroke', claimedPointerIdRef.current);
+    releaseDocumentGesture('eraser-stroke', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }, []);
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (args.toolName !== 'eraser') return;
+    if (args.toolName !== 'eraser' || erasesNothing) return;
     if (!isPointerDownValid(event)) return;
 
     // The stroke commits from `handlePointerUp` through `updateLayerByTool`, so the
@@ -161,19 +176,20 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // `entries.slice(0, cursor + 1)` truncates the redo tail with no other symptom.
     // Claimed after `isPointerDownValid`, so a refused press claims nothing, and only
     // when the claim succeeded, so a loser never records an id it does not own.
-    if (!claimDocumentGesture('eraser-stroke', event.pointerId)) {
+    if (!claimDocumentGesture('eraser-stroke', event.pointerId, claimReceiptRef)) {
       releasePointer();
       return;
     }
     // Read only under the claim, so a refused press scans nothing. A layer that cannot be told apart gets no stroke.
     const backing = isEnabled ? readBacking(activeLayer!, history) : 'ordinary';
     if (backing === 'unknown') {
-      releaseDocumentGesture('eraser-stroke', event.pointerId);
+      releaseDocumentGesture('eraser-stroke', event.pointerId, claimReceiptRef.current);
       releasePointer();
       return;
     }
     const backgroundPaint = backing === 'background' ? store.backgroundColor : undefined;
     claimedPointerIdRef.current = event.pointerId;
+    gesturePreview.forget();
     gestureLayerIdRef.current = activeLayerId;
     gestureDocumentRef.current = gestureDocument;
     anchorBeforeGestureRef.current = anchorRef.current ? { ...anchorRef.current } : null;
@@ -214,17 +230,30 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (lineCommittedRef.current) return;
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      cancelActiveGesture();
+      return;
+    }
 
     pointsRef.current.push(getLocalCoords(event));
 
     if (frameRequested.current !== null) return;
 
-    frameRequested.current = requestAnimationFrame(flushDrawingFrame);
+    frameRequested.current = requestAnimationFrame(() => {
+      if (holdsDocumentGesture(claimReceiptRef.current)) flushDrawingFrame();
+      else cancelActiveGesture();
+    });
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (args.toolName !== 'eraser') return;
     if (!isPointerUpValid(event)) return;
+
+    // A gesture whose claim was taken from it commits nothing: asked before the release below, which ends the claim.
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      cancelActiveGesture();
+      return;
+    }
 
     // First, and inside the branch: a release the validator refuses — a foreign pointer — must not
     // hand the document back on the first pointer's behalf, and this runs before every early return
@@ -278,6 +307,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
 
   const cancelActiveGesture = useCallback(() => {
     if (claimedPointerIdRef.current === null) return;
+    const mayDropPreview = gesturePreview.mayDrop(claimReceiptRef.current);
     releasePointer();
     releaseDocumentClaim();
     if (frameRequested.current !== null) {
@@ -290,7 +320,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     if (!wasAlreadyCommitted) {
       anchorRef.current = anchorBeforeGestureRef.current ? { ...anchorBeforeGestureRef.current } : null;
       const previewLayerId = previewLayerIdRef.current;
-      if (previewLayerId) cancelLayerPreview(previewLayerId);
+      if (previewLayerId && mayDropPreview) cancelLayerPreview(previewLayerId);
     }
 
     pointsRef.current = [];
@@ -298,7 +328,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     anchorBeforeGestureRef.current = null;
     previewLayerIdRef.current = null;
     gestureLayerIdRef.current = null;
-  }, [releaseDocumentClaim, releasePointer, cancelLayerPreview]);
+  }, [releaseDocumentClaim, releasePointer, cancelLayerPreview, gesturePreview]);
 
   useLayoutEffect(() => {
     // Every preview and the eventual raster replacement must address the same
@@ -314,6 +344,11 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     }
     cancelActiveGesture();
   }, [activeLayerId, gestureDocument, cancelActiveGesture]);
+
+  // Opacity reaching 0% during a drag abandons that stroke; raising it again does not bring the press back.
+  useLayoutEffect(() => {
+    if (erasesNothing && !lineCommittedRef.current) cancelActiveGesture();
+  }, [erasesNothing, cancelActiveGesture]);
 
   // A Shift-click line starts at a press in this document; another document's point means nothing in it.
   // Declared after the cancel above, which puts the old anchor back.
@@ -332,6 +367,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // An unmount between claim and commit is an abort like any other. Paired with the provider-level
     // `resetDocumentGestures`, this is what bounds a leaked claim to the mount that leaked it.
     return () => {
+      const mayDropPreview = gesturePreview.mayDrop(claimReceiptRef.current);
       releaseDocumentClaim();
       selectionSnapshotRef.current = undefined;
 
@@ -342,14 +378,14 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
         frameRequested.current = null;
       }
       const previewLayerId = previewLayerIdRef.current;
-      if (previewLayerId) cancelLayerPreviewRef.current(previewLayerId);
+      if (previewLayerId && mayDropPreview) cancelLayerPreviewRef.current(previewLayerId);
       previewLayerIdRef.current = null;
       anchorBeforeGestureRef.current = null;
       pointsRef.current = [];
       lineCommittedRef.current = false;
       gestureLayerIdRef.current = null;
     };
-  }, [releaseDocumentClaim]);
+  }, [gesturePreview, releaseDocumentClaim]);
 
   return (
     <div

@@ -1,17 +1,14 @@
 #!/usr/bin/env sh
-# The full app unit suite and isolated flood-fill scaling guard, once per push.
+# The push hook. It runs no full test suite: the full unit, browser and performance
+# suites run in hosted CI on the pushed SHA.
 #
-# It is here rather than in `gate:commit` because the commit gate runs no app
-# test at all. The full unit suite runs first; the timing-sensitive flood-fill
-# scaling cases run afterwards with one Vitest worker so the broader parallel
-# suite cannot distort their measurement. Both scripts are available on demand.
+# scripts/gate-push.mjs decides what runs: any push runs the quick registration and
+# census guards, and a push that updates `main` also runs typecheck, build and the
+# named smoke tests. `main` of origin and mirror is published only through
+# scripts/publish-main.mjs, which runs that gate once before the first push.
 #
-# `tsc` and `build` are deliberately NOT repeated here. An earlier version
-# re-ran all of `gate:commit` and bought nothing with it: a rebase or a
-# `--no-verify` commit that broke the build is caught by the `ci` job in about a
-# minute, and re-running several seconds of deterministic checks to protect a
-# shorter suite run is how a gate ends up `--no-verify`'d along with everything
-# else.
+# `gate:commit` is deliberately not repeated here: re-running its checks on every
+# push is how a gate ends up `--no-verify`'d along with everything else.
 set -e
 
 # PEWORK-268 / PEDEC-30: a push that updates refs/heads/main is a publication. Its gate must hold the heavy
@@ -42,8 +39,8 @@ export PH_PUSHED_SHAS
 
 node scripts/stale-branch-files.mjs
 
-# PEWORK-410: `main` of origin and mirror is published only by `scripts/publish-main.mjs`, which runs the full
-# gate once before the first push. Each of its two legs proves that here; any other push to those refs is
+# PEWORK-410: `main` of origin and mirror is published only by `scripts/publish-main.mjs`, which runs the main
+# push gate once before the first push. Each of its two legs proves that here; any other push to those refs is
 # refused before the gate, so nothing reaches one remote alone. Exit 3 means "not a publication": a `main`
 # of some other remote, which goes on as before.
 if [ -n "$PH_HEAVY_REQUIRE_PROTECTION" ]; then
@@ -59,9 +56,9 @@ if [ -n "$PH_HEAVY_REQUIRE_PROTECTION" ]; then
 	esac
 fi
 
-# A push whose every commit has a tree the full gate already passed on this machine (the mirror push right
-# after the origin push of the same commit) reuses that pass instead of re-running the suite. Anything
-# unproven runs the gate below, as before; PH_PUSH_GATE_FORCE=1 always does. See
+# A push whose every commit has a tree that the same gate already passed recently on this machine reuses
+# that pass instead of running the gate again. Anything unproven runs the gate below, as before;
+# PH_PUSH_GATE_FORCE=1 always does. See
 # scripts/lib/push-gate-stamp.mjs.
 # shellcheck disable=SC2086
 if node scripts/push-gate-stamp.mjs check $PH_PUSHED_SHAS; then

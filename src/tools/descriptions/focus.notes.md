@@ -317,8 +317,8 @@ the Sharpen's `appNotes` for that reason. The same page is also the second sourc
 should use it" — which closes half of what `## Unverified` 5 used to cover for the other control.
 
 The kernel is a two-pass separable **box** blur subtracted from the source
-(`src/tools/sharpen.ts` — `horizontalBoxPass()` is the horizontal pass, and `sharpen()`'s `factor`
-is the `amount / 100` multiplier), and `horizontalBoxPass()`'s JSDoc says "THE KERNEL IS A BOX, NOT
+(`src/tools/sharpen.ts` — `horizontalBoxRow()` is the horizontal pass, and `sharpen()`'s `factor`
+is the `amount / 100` multiplier), and `horizontalBoxRow()`'s JSDoc says "THE KERNEL IS A BOX, NOT
 A GAUSSIAN, AND THAT IS THE POINT" in caps.
 That is where this implementation is furthest from the tool it claims to be, **but not for the
 reason a first reading suggests.** It is tempting to write that "a box kernel is the one thing this

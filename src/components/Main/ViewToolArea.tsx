@@ -26,6 +26,9 @@ function shortestAngleDelta(fromDegrees: number, toDegrees: number): number {
   return delta;
 }
 
+/** A press that has moved this far, in CSS pixels, is a drag and no longer a click. */
+const DRAG_THRESHOLD_PX = 4;
+
 type ViewGesture = {
   pointerId: number;
   /** The mode this gesture began in. Its geometry means nothing under another mode. */
@@ -41,6 +44,8 @@ type ViewGesture = {
   minimumZoom: number;
   alternate: boolean;
   scrubbyZoomEnabled: boolean;
+  /** Set by the first scrubby-zoom move past the threshold, and never cleared. */
+  scrubStarted: boolean;
   lastPointerX: number;
   lastPointerY: number;
   currentX: number;
@@ -237,6 +242,7 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       minimumZoom,
       alternate: event.altKey,
       scrubbyZoomEnabled: currentViewState.scrubbyZoomEnabled !== false,
+      scrubStarted: false,
       lastPointerX: event.clientX,
       lastPointerY: event.clientY,
       currentX: event.clientX,
@@ -281,6 +287,9 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       setZoomMarquee(marqueeForGesture(gesture, event.currentTarget));
       return;
     }
+    // A press becomes a scrub once it has moved this far, and stays one: coming back to the start is not a click.
+    if (!gesture.scrubStarted && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+    gesture.scrubStarted = true;
     const factor = Math.pow(2, dx / 160);
     const currentState = viewStateRef.current;
     const startZoom = relativeZoomAtMagnification(gesture.startMagnification, currentState.fitScaleCompensation);
@@ -330,7 +339,7 @@ export function ViewToolArea({ className, mode }: { className?: string; mode: Vi
       return;
     }
 
-    if (distance >= 4 && gesture.scrubbyZoomEnabled) {
+    if (gesture.scrubbyZoomEnabled && (gesture.scrubStarted || distance >= DRAG_THRESHOLD_PX)) {
       // Pointer-up can be the final sampled position for scrubby zoom.
       onPointerMove(event);
       finish(event);

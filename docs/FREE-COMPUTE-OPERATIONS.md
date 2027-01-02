@@ -214,7 +214,8 @@ node scripts/free-model-pool.mjs --openrouter-quota
 
 The runner refreshes OpenRouter's public catalog and requires exact-zero pricing. It probes
 `GET /api/v1/key` only when routing reaches the first OpenRouter inference route, then uses the live
-`used`, `limit`, and `remaining` counters. OpenRouter notes the tier counter is not enforced for every
+`used`, `limit`, and `remaining` counters. The quota probe cannot be disabled: the search CLIs accept
+`--probe-openrouter-quota` for compatibility only. OpenRouter notes the tier counter is not enforced for every
 account or endpoint and does not gate BYOK; this runner conservatively stops when its live counter
 reports zero. If remaining is zero, it stores the UTC date when that quota probe started; if an
 inference error carries the exact `openrouter_free_tier_daily` limit source, it stores the UTC date

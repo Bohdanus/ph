@@ -15,7 +15,7 @@ GPT Dots is the coordinator chat and routine routing surface; this Supabase work
 - For inserts, use an existing unique operation key or constraint; do not add schema under this workflow. When using an operation-key column, generate a fresh random key per logical operation and preserve it across retries; it is an idempotency handle, not authorization. Never overwrite on conflict. Treat a conflict as non-success unless the full canonical request and an immutable receipt/event prove an exact replay; a mutable current row alone is not replay proof. Compare free text by exact validated UTF-8 bytes. For JSON or structured inputs, reject duplicate keys and use an explicitly defined canonical form; if none exists, do not treat a conflict as an exact replay. If the schema cannot verify an exact replay, stop. If no operation key exists, do not blindly retry an insert with an unknown outcome.
 - Before commit, read back the full relevant row and exact expected event set. On an error, wrong row count, missing or unexpected event, or mismatched readback, roll back and report; never widen a predicate. For an unknown commit outcome, reconcile the exact operation key, full row and event on the authoritative primary; if any are missing or uncertain, stop for operator help.
 - Follow the documented transition and lease rules, and never alter another agent's claim, attempt or ACK. Dispatch admission may require protected receipts for retries or resumptions; follow [the rollout rules](DISPATCH-ADMISSION-ROLLOUT.md). Never create or bypass receipts through shared SQL. Recheck conflicts before retrying. Coordination access does not authorize schema, grant, RLS or production-provisioning changes.
-- Record evidence and remaining work. Mark Done only after applicable review, publication and CI.
+- Record evidence and remaining work. Mark implementation Done as [Completion](../AGENTS.md#completion) says: a reviewed exact candidate and focused checks. Record publication and CI separately, and do not treat Done as published.
 
 ## Database access boundary
 
@@ -343,7 +343,7 @@ A card that passes still needs an overlap check (`git log` on its files, other a
 
 ## Implementation and publication
 
-- Work in a task worktree. Bring current canonical `origin/main` into the candidate, review the combined tree, and use the repository's pinned `main:landing` procedure.
+- Work in a task worktree. Bring current canonical `origin/main` into the candidate and review the combined tree. Then take the [delivery route](ORCHESTRATION.md#choosing-the-delivery-route) the change needs: the pinned `main:landing` procedure for a small confident change, or a pull request with hosted checks for a larger or risky one.
 - Report local landing, origin publication, mirror synchronization, and CI separately. Origin remains canonical; mirror is secondary and follows origin so Sonnet has current collaboration context.
 - Never infer completion from a Supabase status, model response, or message alone. Verify the commit, reviewed tree, remote refs, and applicable gates independently.
 

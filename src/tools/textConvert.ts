@@ -22,7 +22,7 @@ import type { AffineTransform } from '../contexts/affine-transform.ts';
 import type { Ctx2D, RectXY, Size } from '../contexts/general-types.ts';
 import type { RasterCommandRefusal, RasterCommandRefusalCode } from '../hooks/raster-command-refusal.ts';
 import { TEXT_PADDING } from '../util/constants.ts';
-import { calculateNewRect, rectCenter, rotatePointAround } from '../util/rect.ts';
+import { calculateNewRect, keepTurnedBoxStill } from '../util/rect.ts';
 
 export type TextConversion =
   Readonly<{ ok: true; args: TextToolArgs }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }>;
@@ -48,16 +48,6 @@ function anchoredBox(rect: RectXY, width: number, height: number, align: TextToo
   // The spare wrap width must not push a box that touches the canvas edge past it.
   const x1 = anchored < 0 && anchored > -SAME_EDGE ? 0 : anchored;
   return { x1, y1: rect.y1, x2: x1 + width, y2: rect.y1 + height };
-}
-
-/** Text turns about its box's centre, so a box that changes size has to move to keep the ink still. */
-function keepRotatedInk(before: RectXY, after: RectXY, angle: number): RectXY {
-  if (!angle) return after;
-  const center = rectCenter(before);
-  const turned = rotatePointAround(center, rectCenter(after), angle);
-  const dx = center.x - turned.x;
-  const dy = center.y - turned.y;
-  return { x1: after.x1 + dx, y1: after.y1 + dy, x2: after.x2 + dx, y2: after.y2 + dy };
 }
 
 /**
@@ -101,7 +91,7 @@ export function convertTextKind(
     box = anchoredBox(rect, width, height, style.align);
   }
 
-  box = keepRotatedInk(rect, box, args.angle ?? 0);
+  box = keepTurnedBoxStill(rect, box, args.angle ?? 0);
 
   const linear = { ...transform, e: 0, f: 0 };
   if (!isIdentityAffineTransform(linear) && (differs(box.x1, rect.x1) || differs(box.y1, rect.y1))) {
@@ -112,9 +102,9 @@ export function convertTextKind(
   }
 
   converted = { ...converted, rect: box };
-  // The box has to be one the next commit keeps: paragraph boxes are clamped to the canvas, and a
-  // point box cannot start outside it.
-  const settled = calculateNewRect(converted, canvasRef, imageSize);
+  // The box has to be one the next commit keeps: an unturned paragraph box is clamped to the canvas, and an
+  // unturned point box cannot start outside it.
+  const settled = calculateNewRect(converted, canvasRef, imageSize, !isIdentityAffineTransform(linear));
   if (
     !settled ||
     differs(settled.x1, box.x1) ||

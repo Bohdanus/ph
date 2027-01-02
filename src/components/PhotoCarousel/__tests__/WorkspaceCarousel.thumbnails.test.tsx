@@ -6,6 +6,7 @@ import { WorkspaceProvider, useEditorWorkspace, type EditorWorkspace } from '../
 import { documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import { setExportMemoryPolicy } from '../../../contexts/export-memory-gate.ts';
 import { drawLayersToCanvas } from '../../../contexts/layer-renderer.ts';
+import { pageView } from '../../../contexts/open-physical-scope.ts';
 import { markPaintedDocument, paintedDocument } from '../../../contexts/painted-document.ts';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { WorkspaceMemoryLedger } from '../../../engine/memory/architecture-workspace-memory-ledger.ts';
@@ -701,6 +702,25 @@ describe('workspace carousel thumbnails', () => {
     await pastDebounce();
     expect(encodes).toBe(0);
     expect(urls.size).toBe(0);
+  });
+
+  it('waits while the page is held, and shows the newest paint once it lets go', async () => {
+    mount();
+    await open('doc-a', 'red');
+    await add('doc-b', 'blue');
+    const before = encodes;
+    const letGo = pageView().holdHeavy('export')!;
+    await edit('green');
+    await edit('cyan');
+    await pastDebounce();
+    expect(encodes).toBe(before);
+    expect(tiles()).toEqual(['red 256x128', 'blue 256x128']);
+
+    await act(async () => letGo());
+    await pastDebounce();
+
+    expect(tiles()).toEqual(['red 256x128', 'cyan 256x128']);
+    expect(encodes).toBe(before + 1);
   });
 
   it('keeps each picture through quick A, B, A clicks', async () => {

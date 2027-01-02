@@ -6,8 +6,11 @@ import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { clearSelectionDragPreview, publishSelectionDragPreview } from '../../hooks/selection-drag-preview.ts';
 import {
   claimDocumentGesture,
+  holdsDocumentGesture,
+  isDocumentGestureOpen,
   releaseDocumentGesture,
   type DocumentGestureKind,
+  type DocumentGestureReceipt,
 } from '../../hooks/document-gesture.ts';
 import type { Point, Selection } from '../../contexts/general-types.ts';
 import {
@@ -95,14 +98,18 @@ function rectCorners(rect: { x1: number; y1: number; x2: number; y2: number }): 
 }
 
 export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: SingleRowColumnMarqueeToolAreaProps) => {
-  const [{ toolName, containerRef, selections, totalSize, documentFrame: currentFrame, activeSelectionId }, dispatch] =
-    useStore();
+  const [
+    { toolName, containerRef, selections, totalSize, documentFrame: currentFrame, activeSelectionId, getCurrentState },
+    dispatch,
+  ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { commitSelection } = useSelectionHistory();
 
   const isColumn = toolName === 'single-column-marquee';
   const dragRef = useRef<MarqueeDrag | null>(null);
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
+  const ownDraftRef = useRef<unknown>(undefined);
   /** The kind the OPEN claim was taken under, so the release cannot name a different one. */
   const claimedKindRef = useRef<DocumentGestureKind | null>(null);
   const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
@@ -299,9 +306,10 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
    */
   const releaseDocumentClaim = useCallback(() => {
     const kind = claimedKindRef.current ?? (isColumn ? 'single-column-marquee' : 'single-row-marquee');
-    releaseDocumentGesture(kind, claimedPointerIdRef.current);
+    releaseDocumentGesture(kind, claimedPointerIdRef.current, claimReceiptRef.current);
     claimedKindRef.current = null;
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }, [isColumn]);
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -319,7 +327,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // release either way and a shortcut pressed in between would clear or mutate the
     // document the pending commit then truncates.
     const gestureKind: DocumentGestureKind = isColumn ? 'single-column-marquee' : 'single-row-marquee';
-    if (!claimDocumentGesture(gestureKind, pointerId)) {
+    if (!claimDocumentGesture(gestureKind, pointerId, claimReceiptRef)) {
       // A refused claim starts no drag and publishes no preview. The hook already tracked this
       // pointer on the way in, so hand it back or every later press is refused.
       releasePointer();
@@ -346,12 +354,18 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
         sourceTool: isColumn ? SINGLE_COLUMN_MARQUEE_SOURCE_TOOL : SINGLE_ROW_MARQUEE_SOURCE_TOOL,
       },
     });
+    ownDraftRef.current = getCurrentState().selectionDraft;
   };
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
     if (!isPointerMoveValid(event)) return;
+    // A claim taken from this drag ends it here: nothing more is previewed, and nothing will commit.
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortDrag(event);
+      return;
+    }
 
     const localPoint = getLocalCoords(event);
 
@@ -385,7 +399,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // the dash offset held, so the ants freeze rather than crawl away from the pointer
     // (`useSelectionAnts.ts:163`-`:191`). Publishing exactly what the overlay used to draw is
     // what keeps one selection to one outline.
-    publishSelectionDragPreview({ kind: 'follow', selection: preview });
+    publishSelectionDragPreview({ kind: 'follow', selection: preview }, drag);
     redrawOverlay();
   };
 
@@ -393,6 +407,10 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     const drag = dragRef.current;
     if (!drag || drag.pointerId !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
     if (!isPointerUpValid(event)) return;
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortDrag(event);
+      return;
+    }
 
     // The release can be the only report of where the pointer ended: no pointermove has to precede it.
     const released = getLocalCoords(event);
@@ -407,7 +425,7 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // Unconditional, and here before either arm can return: the create arm never publishes, so
     // the slot may already be empty, and clearing it anyway is what lets the route that did
     // publish be written without asking which arm ran.
-    clearSelectionDragPreview();
+    clearSelectionDragPreview(drag);
 
     // FIRST, before anything can return — see the note on `releaseDocumentClaim`.
     releaseDocumentClaim();
@@ -459,12 +477,14 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     // every later press was refused by `isPointerDownValid`'s first-pointer-wins check.
     releasePointer();
     releaseDocumentClaim();
-    clearSelectionDragPreview();
+    clearSelectionDragPreview(drag);
     // What the repaint still has to do is drop the create arm's band. The snap-back an
     // abandoned MOVE gets is not drawn here: the store still shows the un-moved selection, and
     // the ants canvas picks that geometry up again the moment the preview above is gone.
     redrawOverlay();
-    if (drag.mode === 'create') {
+    // Once another gesture holds the document, only the draft this drag opened is still its own to cancel.
+    const successorDraft = isDocumentGestureOpen() && getCurrentState().selectionDraft !== ownDraftRef.current;
+    if (drag.mode === 'create' && !successorDraft) {
       dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
     }
   };
@@ -479,13 +499,13 @@ export const SingleRowColumnMarqueeToolArea = ({ className, overlayCtxRef }: Sin
     return () => {
       // An unmount mid-gesture is an abort like any other: the running drag is dropped
       // through the same primitive, so a gesture that ends here can never commit.
-      takeDrag();
+      const drag = takeDrag();
       releaseDocumentClaim();
       // The route easiest to miss, because nothing about an unmount looks like a gesture. The
       // preview slot is a module-level variable that outlives this mount, so an entry left
       // behind would freeze the ants on a selection that no longer exists for every later tool
-      // — `selection-drag-preview.ts:56`-`:64`.
-      clearSelectionDragPreview();
+      // — `selection-drag-preview.ts`.
+      clearSelectionDragPreview(drag);
       if (ctx) {
         clearCanvasBackingStore(ctx);
       }

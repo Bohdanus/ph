@@ -381,18 +381,22 @@ cd /Users/bkalynovskyi/ph/.kilo/worktrees/<name>
 npm ci                    # only if an asset failed to load
 npm run tsc               # the ONLY trustworthy typecheck
 npm run build
-npm run test              # pool: 'vmThreads', maxWorkers: 4
-npm run test:e2e          # headless; starts its own dev server on its own port
+npx vitest --run <test files of the changed code>   # up to 24 files need no suite slot
+npm run test:e2e -- <specs that cover the change>   # headless; only for a change seen in a browser
 ```
+
+This is the gate for the small, confident local route. A larger or risky branch is not
+harvested this way: push it and open a pull request, and let hosted CI run the full suites
+(see "Choosing the delivery route" in `docs/ORCHESTRATION.md`).
 
 - **`npm run tsc` is not `npx tsc --noEmit`.** `tsc -b` covers
   `tsconfig.app/node/e2e.json` and therefore the specs and test files. The
   `--noEmit` form resolves the root solution stub and type-checks ZERO files; it does
   not fall back to the app config, and `tsconfig.app.json` has no `exclude`, so it
   pulls `src/**/__tests__` in anyway.
-- **`npm run test:e2e` only where the change is observable in a browser.** A
-  change to a script or a stylesheet does not need a seven-minute suite; a change
-  to a tool, a panel, or anything with pixels does. Say which you ran and why.
+- **Browser specs only where the change is observable in a browser, and only those
+  that cover it.** A change to a tool, a panel, or anything with pixels needs its
+  specs; a change to a script does not. Say which you ran and why.
 - **Never open a browser window.** Not `--headed`, not `--ui`, not `--debug`, not
   `PLAYWRIGHT_ALLOW_HEADED`, not `show-report`/`show-trace`/`codegen`. A headed run
   fails a _disjoint_ set of tests, so a failure that "goes away headed" is not

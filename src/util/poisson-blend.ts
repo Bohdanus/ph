@@ -83,9 +83,10 @@ const solveChannel = (
 ): { solution: Float64Array; converged: boolean } => {
   const count = members.length;
   const x = new Float64Array(count).fill(start);
-  const z = new Float64Array(count);
   const p = new Float64Array(count);
-  const ap = new Float64Array(count);
+  // One plane for both halves of a step: the product A p, then, once each value of it has been read, the
+  // preconditioned residual r / degree. The next product overwrites every slot.
+  const scratch = new Float64Array(count);
 
   // r = b - A x0 for the constant start value: A x0 at a node is start * (its border-neighbour count).
   if (start !== 0) {
@@ -103,9 +104,8 @@ const solveChannel = (
   let rz = 0;
   let residual = 0;
   for (let i = 0; i < count; i += 1) {
-    z[i] = r[i] / degree[members[i]];
-    p[i] = z[i];
-    rz += r[i] * z[i];
+    p[i] = r[i] / degree[members[i]];
+    rz += r[i] * p[i];
     residual = Math.max(residual, Math.abs(r[i]));
   }
   if (residual <= tolerance) return { solution: x, converged: true };
@@ -119,7 +119,7 @@ const solveChannel = (
       if (inside[local + 1]) value -= p[index[local + 1]];
       if (inside[local - boxWidth]) value -= p[index[local - boxWidth]];
       if (inside[local + boxWidth]) value -= p[index[local + boxWidth]];
-      ap[i] = value;
+      scratch[i] = value;
       pap += p[i] * value;
     }
     if (!(pap > 0)) return { solution: x, converged: false };
@@ -128,15 +128,15 @@ const solveChannel = (
     let rzNext = 0;
     for (let i = 0; i < count; i += 1) {
       x[i] += alpha * p[i];
-      r[i] -= alpha * ap[i];
-      z[i] = r[i] / degree[members[i]];
-      rzNext += r[i] * z[i];
+      r[i] -= alpha * scratch[i];
+      scratch[i] = r[i] / degree[members[i]];
+      rzNext += r[i] * scratch[i];
       residual = Math.max(residual, Math.abs(r[i]));
     }
     if (residual <= tolerance) return { solution: x, converged: true };
     const beta = rzNext / rz;
     rz = rzNext;
-    for (let i = 0; i < count; i += 1) p[i] = z[i] + beta * p[i];
+    for (let i = 0; i < count; i += 1) p[i] = scratch[i] + beta * p[i];
   }
   return { solution: x, converged: false };
 };

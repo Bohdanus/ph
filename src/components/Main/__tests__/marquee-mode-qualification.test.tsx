@@ -295,6 +295,94 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe('secondary presses do not open a rectangle selection draft (PEWORK-2233)', () => {
+  const secondary = (target: HTMLDivElement, type: 'pointerDown' | 'pointerUp', button: number) => {
+    fireEvent[type](target, {
+      clientX: 4 * SCALE,
+      clientY: 4 * SCALE,
+      pointerId: 99,
+      pointerType: 'mouse',
+      button,
+      buttons: type === 'pointerUp' ? 0 : button === 2 ? 2 : 4,
+    });
+  };
+
+  it.each([
+    [1, false],
+    [2, false],
+    [1, true],
+    [2, true],
+  ] as const)(
+    'ignores button %i with committed selection=%s, then accepts a fresh primary drag',
+    (button, committed) => {
+      const h = setup('rectangle');
+      if (committed) h.drag([2, 2], [6, 6]);
+      const before = h.now();
+      const previousRows = committed ? A : empty;
+      expect(before.selectionDraft.status).toBe('idle');
+      vi.mocked(h.target.setPointerCapture).mockClear();
+      vi.mocked(h.target.releasePointerCapture).mockClear();
+
+      const assertUnchanged = () => {
+        const current = h.now();
+        expect(current.selectionDraft).toBe(before.selectionDraft);
+        expect(current.selectionDraft.status).toBe('idle');
+        expect(current.activeSelectionId).toBe(before.activeSelectionId);
+        expect(current.selections).toBe(before.selections);
+        expect(effective(current)).toEqual(previousRows);
+        expect(current.history).toBe(before.history);
+        expect(current.historyIndex).toBe(before.historyIndex);
+        expect(current.documentRevision).toBe(before.documentRevision);
+        expect(current.hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+        expect(readDocumentGesture()).toBeNull();
+        expect(readSelectionDragPreview()).toBeNull();
+        expect(h.target.setPointerCapture).not.toHaveBeenCalled();
+        expect(h.target.releasePointerCapture).not.toHaveBeenCalled();
+        h.unchanged();
+      };
+
+      secondary(h.target, 'pointerDown', button);
+      assertUnchanged();
+      secondary(h.target, 'pointerUp', button);
+      assertUnchanged();
+
+      if (committed) {
+        h.drag([4, 4], [6, 6], { shiftKey: true });
+        expect(h.now().activeSelectionId).toBe(before.activeSelectionId);
+        expect(effective(h.now())).toEqual(B);
+        assertReplay(h.now(), [empty, A, B]);
+      } else {
+        h.drag([2, 2], [6, 6]);
+        expect(effective(h.now())).toEqual(A);
+        assertReplay(h.now(), [empty, A]);
+      }
+      expect(h.now().history).toHaveLength(before.history.length + 1);
+      expect(h.now().selectionDraft.status).toBe('idle');
+      expect(readDocumentGesture()).toBeNull();
+      expect(readSelectionDragPreview()).toBeNull();
+      h.unchanged();
+    }
+  );
+
+  it.each([1, 2])('does not replace or cancel a pre-existing unrelated draft on button %i', (button) => {
+    const h = setup('rectangle');
+    act(() => latest[1]({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: 'freehand-lasso' } }));
+    const before = h.now();
+    expect(before.selectionDraft).toEqual({ status: 'draft', sourceTool: 'freehand-lasso' });
+    secondary(h.target, 'pointerDown', button);
+    expect(h.now().selectionDraft).toBe(before.selectionDraft);
+    secondary(h.target, 'pointerUp', button);
+    expect(h.now().selectionDraft).toBe(before.selectionDraft);
+    expect(h.now().history).toBe(before.history);
+    expect(h.now().historyIndex).toBe(before.historyIndex);
+    expect(h.now().activeSelectionId).toBe(before.activeSelectionId);
+    expect(readDocumentGesture()).toBeNull();
+    expect(readSelectionDragPreview()).toBeNull();
+    expect(h.target.setPointerCapture).not.toHaveBeenCalled();
+    h.unchanged();
+  });
+});
+
 describe('mounted current rectangle behavior at the real History boundary', () => {
   it('creates A then an overlapping B from outside: one edit per release, active B (not union), exact replay and no raster writes', () => {
     const h = setup('rectangle');

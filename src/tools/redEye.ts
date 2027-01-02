@@ -116,9 +116,19 @@ export const correctRedEyePixels = (
 
   if (seed < 0) return { status: 'unchanged', pixelsChanged: 0 };
 
-  const queue = [seed];
-  const region = new Set<number>([seed]);
-  for (let index = 0; index < queue.length; index++) {
+  // The flood stays inside the circle, so one visited bit per pixel of its square and a queue no longer than that
+  // square or the cap hold it. The queue keeps image pixel indices, in the order they were found.
+  const left = Math.max(0, centerX - radius);
+  const top = Math.max(0, centerY - radius);
+  const span = Math.min(width - 1, centerX + radius) - left + 1;
+  const area = span * (Math.min(height - 1, centerY + radius) - top + 1);
+  const visited = new Uint8Array(Math.ceil(area / 8));
+  const queue = new Int32Array(Math.min(area, RED_EYE_MAX_PIXELS));
+  let count = 0;
+  const seedBit = (Math.floor(seed / width) - top) * span + ((seed % width) - left);
+  visited[seedBit >> 3] = 1 << (seedBit & 7);
+  queue[count++] = seed;
+  for (let index = 0; index < count; index++) {
     const pixel = queue[index];
     const x = pixel % width;
     const y = Math.floor(pixel / width);
@@ -139,10 +149,11 @@ export const correctRedEyePixels = (
         }
 
         const next = nextY * width + nextX;
-        if (region.has(next) || !isRedEyePixel(data, next * 4)) continue;
-        if (region.size >= RED_EYE_MAX_PIXELS) return { status: 'too-large', pixelsChanged: 0 };
-        region.add(next);
-        queue.push(next);
+        const bit = (nextY - top) * span + (nextX - left);
+        if (visited[bit >> 3] & (1 << (bit & 7)) || !isRedEyePixel(data, next * 4)) continue;
+        if (count >= RED_EYE_MAX_PIXELS) return { status: 'too-large', pixelsChanged: 0 };
+        visited[bit >> 3] |= 1 << (bit & 7);
+        queue[count++] = next;
       }
     }
   }
@@ -150,8 +161,8 @@ export const correctRedEyePixels = (
   const darken = clampPercent(darkenAmount) / 100;
   let pixelsChanged = 0;
 
-  for (const pixel of region) {
-    const offset = pixel * 4;
+  for (let index = 0; index < count; index++) {
+    const offset = queue[index] * 4;
     const red = data[offset];
     const green = data[offset + 1];
     const blue = data[offset + 2];

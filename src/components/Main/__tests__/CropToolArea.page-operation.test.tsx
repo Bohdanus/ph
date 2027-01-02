@@ -22,6 +22,7 @@ import {
   readDocumentGesture,
   releaseDocumentGesture,
   resetDocumentGestures,
+  holdsDocumentGesture,
 } from '../../../hooks/document-gesture.ts';
 import { CropToolArea } from '../CropToolArea.tsx';
 
@@ -303,5 +304,25 @@ describe('Crop Escape when no command holds the page', () => {
 
     expect(setToolArgsMock).toHaveBeenCalledTimes(1);
     expect(event.defaultPrevented).toBe(true);
+  });
+});
+
+describe('a Crop drag whose claim was taken from it', () => {
+  it.each([
+    ['move', (area: HTMLElement) => fireEvent.pointerMove(area, { pointerId: 7 })],
+    ['release', (area: HTMLElement) => fireEvent.pointerUp(area, { button: 0, pointerId: 7 })],
+  ])('answers its %s as a cancellation and leaves the successor alone', (_name, report) => {
+    const { area } = mount();
+    fireEvent.pointerDown(area, { button: 0, pointerId: 7 });
+    resetDocumentGestures();
+    const successor = { current: null };
+    claimDocumentGesture('crop-box', 7, successor);
+
+    report(area);
+
+    expect(handlers.onPointerMove).not.toHaveBeenCalled();
+    expect(handlers.onPointerUp).not.toHaveBeenCalled();
+    expect(handlers.onPointerCancel).toHaveBeenCalledTimes(1);
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
   });
 });

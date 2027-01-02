@@ -34,7 +34,7 @@ const randomMask = (n: number, seed: number): Uint8Array => {
 };
 
 /** Literal 2D definition: gather the clamped (2r+1)^2 window per pixel, no sliding sums. */
-const oracle = (image: BoxBlurImage, r: number, mask?: Uint8Array): Uint8ClampedArray => {
+const oracle = (image: BoxBlurImage, r: number, mask?: Uint8Array | Uint8ClampedArray): Uint8ClampedArray => {
   const { width, height, data } = image;
   const out = new Uint8ClampedArray(data.length);
   const n = (2 * r + 1) ** 2;
@@ -195,7 +195,7 @@ const measure = (image: BoxBlurImage, radius: number, mask?: Uint8Array) => {
 };
 
 /** Source pixel bytes read (numeric index reads) while blurring: a deterministic work counter. */
-const countSourceReads = (image: BoxBlurImage, radius: number): number => {
+const countSourceReads = (image: BoxBlurImage, radius: number, mask?: Uint8Array): number => {
   let reads = 0;
   const proxied = new Proxy(image.data, {
     get(target, prop) {
@@ -204,11 +204,11 @@ const countSourceReads = (image: BoxBlurImage, radius: number): number => {
       return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
     },
   });
-  boxBlur({ width: image.width, height: image.height, data: proxied }, radius);
+  boxBlur({ width: image.width, height: image.height, data: proxied }, radius, mask);
   return reads;
 };
 
-/** All alpha >= 1 so no window is transparent and the output stage reads exactly 4 bytes per pixel. */
+/** All alpha >= 1 so no window needs the hidden-colour fallback. */
 const opaqueish = (width: number, height: number, seed: number): BoxBlurImage => {
   const image = randomImage(width, height, seed, 0);
   for (let i = 3; i < image.data.length; i += 4) image.data[i] = Math.max(1, image.data[i]);
@@ -307,6 +307,49 @@ describe('boxBlur bounded scratch: byte-exact pixel oracle', () => {
     same(boxBlur(image, 7).data, data);
   });
 
+  it.each([Uint8Array, Uint8ClampedArray])(
+    'preserves exact mask endpoints, fractional rounding and hidden colours (%s)',
+    (Mask) => {
+      const weights = [0, 1, 127, 128, 254, 255];
+      const mask = new Mask(weights);
+      const data = new Uint8ClampedArray([
+        20, 200, 66, 0, 250, 10, 3, 1, 80, 52, 180, 0, 135, 49, 201, 127, 11, 241, 97, 255, 222, 44, 99, 0,
+      ]);
+      const image = { width: 3, height: 2, data };
+      const before = data.slice();
+      for (const radius of [1, 4, BOX_BLUR_MAX_RADIUS]) {
+        const result = boxBlur(image, radius, mask);
+        same(result.data, oracle(image, radius, mask));
+        expect(result.data.buffer).not.toBe(data.buffer);
+        expect(result.data.buffer).not.toBe(mask.buffer);
+        same(result.data.slice(0, 4), before.slice(0, 4));
+        same(result.data.slice(20), boxBlur(image, radius).data.slice(20));
+      }
+      same(data, before);
+      expect(Array.from(mask)).toEqual(weights);
+
+      // Every window has alpha sum zero. In the next case the positive sum rounds to zero.
+      for (let i = 3; i < data.length; i += 4) data[i] = 0;
+      same(boxBlur(image, 1, mask).data, data);
+      data[7] = 1;
+      const blurred = boxBlur(image, 4);
+      expect(blurred.data[7]).toBe(0);
+      same(boxBlur(image, 4, mask).data, oracle(image, 4, mask));
+    }
+  );
+
+  it('does not mutate source or mask even when they share the same backing', () => {
+    const data = new Uint8ClampedArray([10, 255, 0, 1, 127, 128, 254, 255, 9, 2, 7, 0]);
+    const image = { width: 3, height: 1, data };
+    const mask = new Uint8Array(data.buffer, 4, 3);
+    const before = data.slice();
+    const result = boxBlur(image, 2, mask);
+    same(result.data, oracle(image, 2, mask));
+    expect(result.data.buffer).not.toBe(data.buffer);
+    same(data, before);
+    expect(Array.from(mask)).toEqual([127, 128, 254]);
+  });
+
   it('rejects the same inputs as before', () => {
     expect(() => boxBlur(randomImage(2, 2, 1), 0)).toThrow(RangeError);
     expect(() => boxBlur(randomImage(2, 2, 1), BOX_BLUR_MAX_RADIUS + 1)).toThrow(RangeError);
@@ -391,9 +434,14 @@ describe('boxBlur bounded scratch: work counts', () => {
     [9, 7, 100],
     [20, 30, 4],
     [6, 40, 100],
-  ])('%ix%i radius %i: source reads = row generations x per-row reads + output blend reads', (w, h, r) => {
-    const reads = countSourceReads(opaqueish(w, h, w + h + r), r);
-    expect(reads).toBe(rowGenerations(h, r) * readsPerRowGeneration(w, r) + 4 * w * h);
+  ])('%ix%i radius %i: source reads = row generations x per-row reads for an unmasked opaque image', (w, h, r) => {
+    const image = opaqueish(w, h, w + h + r);
+    const baseReads = rowGenerations(h, r) * readsPerRowGeneration(w, r);
+    expect(countSourceReads(image, r)).toBe(baseReads);
+    expect(countSourceReads(image, r, new Uint8Array(w * h).fill(255))).toBe(baseReads);
+    const mask = new Uint8Array(w * h).map((_, i) => (i % 3 === 0 ? 255 : i % 3 === 1 ? 0 : 128));
+    const blendedPixels = mask.reduce((count, m) => count + (m === 255 ? 0 : 1), 0);
+    expect(countSourceReads(image, r, mask)).toBe(baseReads + 4 * blendedPixels);
   });
 
   it('work is linear in H (each row is generated at most twice) and independent of radius past the image', () => {
@@ -404,7 +452,7 @@ describe('boxBlur bounded scratch: work counts', () => {
     // Doubling H adds one row's worth of work per row, nothing multiplied by r.
     const reads = (h: number) => countSourceReads(opaqueish(w, h, 3), 60);
     const perRow = reads(201) - reads(200);
-    expect(perRow).toBe(2 * readsPerRowGeneration(w, 60) + 4 * w);
+    expect(perRow).toBe(2 * readsPerRowGeneration(w, 60));
     expect(reads(400) - reads(200)).toBe(200 * perRow);
   });
 
@@ -412,7 +460,7 @@ describe('boxBlur bounded scratch: work counts', () => {
     const w = 64;
     const h = 64;
     const reads = countSourceReads(opaqueish(w, h, 8), BOX_BLUR_MAX_RADIUS);
-    // ~3H row generations of ~12W reads plus 4WH output reads: ~40*W*H (measured 39.3; the bound leaves headroom). A per-pixel (2r+1)^2 window would
+    // At most ~3H row generations of ~12W reads; the bound leaves headroom. A per-pixel (2r+1)^2 window would
     // read ~4*W*H*201 here.
     expect(reads).toBeLessThan(64 * w * h);
   });

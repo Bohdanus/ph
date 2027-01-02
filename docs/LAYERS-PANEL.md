@@ -806,8 +806,7 @@ From Background`, or clicking its padlock. (Adobe, primary.)
   the layer store refused: beside a disabled Apply in the Curves and Filter Gallery options bars,
   under the disabled `Image ▸ Adjustments ▸ Invert` item, and in the footer for `Ctrl+I`
   (`src/hooks/raster-command-refusal.ts`).
-- `GAP` — there is no `isBackground` concept or Photoshop Background-layer opacity rule, and
-  multi-layer conversion remains intentionally refused.
+- `GAP` — there is no `isBackground` concept or Photoshop Background-layer opacity rule.
 
 ---
 

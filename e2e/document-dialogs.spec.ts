@@ -842,6 +842,15 @@ test.describe('New Image dialog', () => {
     await expect(page.getByTestId('new-image-width-input')).toHaveValue('1200');
     await expect(page.getByTestId('new-image-height-input')).toHaveValue('1800');
 
+    // A cleared resolution keeps the sizes on show, and `1e2` typed key by key is 100, not 1.
+    const dpi = page.getByTestId('new-image-dpi-input');
+    await dpi.fill('');
+    await expect(page.getByTestId('new-image-dialog-submit-button')).toBeDisabled();
+    await expect(page.getByTestId('new-image-width-input')).toHaveValue('1200');
+    await dpi.pressSequentially('1e2');
+    await expect(page.getByTestId('new-image-width-input')).toHaveValue('400');
+    await expect(page.getByTestId('new-image-height-input')).toHaveValue('600');
+
     await page.getByTestId('new-image-preset-select').selectOption('custom');
     await expect(page.getByTestId('new-image-dpi-input'), 'a pixel document has no DPI').toHaveCount(0);
     // Custom is where the fields are free, and picking a preset then editing one of them
@@ -852,54 +861,30 @@ test.describe('New Image dialog', () => {
     await expect(page.getByTestId('new-image-preset-select')).toHaveValue('custom');
   });
 
-  test('a width outside the accepted range is refused by the browser, not by a message', async ({ page }) => {
+  test('a size that is not a whole number in range stays as typed and cannot be submitted', async ({ page }) => {
     await page.goto('/');
     await expect(getWorkspaceCanvas(page)).toBeVisible();
     await openNewImageDialog(page);
+    const dialog = page.getByTestId('new-image-dialog');
     const width = page.getByTestId('new-image-width-input');
     const submit = page.getByTestId('new-image-dialog-submit-button');
 
-    // The WIDTH FIELD clamps nothing itself: `min`, `max` and `required` on the input are
-    // the whole of its validation, and only a browser enforces those. The dialog does
-    // clamp elsewhere — the preset and DPI paths both go through
-    // `Math.min(10000, Math.max(1, w))` — but neither is on this path, which is why
-    // typing past the bound is refused rather than quietly capped. This has to be a
-    // browser test: jsdom exposes `validity`, so the property assertions here would pass
-    // under jsdom, but it does not BLOCK a form submit the way a browser does, and the
-    // refusal is the thing being pinned.
-    await width.fill('0');
-    await submit.click();
-    await expect(page.getByTestId('new-image-dialog'), 'the dialog stays open').toBeVisible();
-    await expect(width, 'the browser, not the app, is what refuses the value').toHaveJSProperty(
-      'validity.rangeUnderflow',
-      true
-    );
+    // A real number input: what it holds and what it reports differ from jsdom, most of all while half typed.
+    for (const refused of ['0', '10001', '800.5', '']) {
+      await width.fill(refused);
+      await expect(width).toHaveValue(refused);
+      await expect(submit).toBeDisabled();
+    }
+    // Enter is the other way to submit a form.
+    await width.press('Enter');
+    await expect(dialog).toBeVisible();
 
-    await width.fill('10001');
-    await submit.click();
-    await expect(page.getByTestId('new-image-dialog')).toBeVisible();
-    await expect(width).toHaveJSProperty('validity.rangeOverflow', true);
-
-    await width.fill('');
-    await submit.click();
-    await expect(page.getByTestId('new-image-dialog')).toBeVisible();
-    // Clearing the field does not leave it empty: `parseInt('') || 0` puts a literal 0
-    // back into a controlled input, so `required` can never be the rule that fires and
-    // `min` is the whole of the lower bound.
-    await expect(width).toHaveValue('0');
-    await expect(width).toHaveJSProperty('validity.rangeUnderflow', true);
-    await expect(width, 'the field is never empty, so `required` never fires').not.toHaveJSProperty(
-      'validity.valueMissing',
-      true
-    );
-
-    // A legal size goes through, which is what makes the two refusals above refusals
-    // rather than a dialog that simply never submits.
-    await width.fill('640');
+    await width.pressSequentially('1e3');
+    await expect(width).toHaveValue('1e3');
     await page.getByTestId('new-image-height-input').fill('480');
-    await submit.click();
-    await expect(page.getByTestId('new-image-dialog')).toHaveCount(0);
-    await expect(dimensionsReadout(page)).toContainText('Dimensions: 640 × 480 px');
+    await width.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(dimensionsReadout(page)).toContainText('Dimensions: 1000 × 480 px');
   });
 
   test('the footer readout follows the document the dialog created', async ({ page }) => {
