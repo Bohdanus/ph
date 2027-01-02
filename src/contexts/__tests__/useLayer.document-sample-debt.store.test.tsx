@@ -8,13 +8,14 @@ import type { ReactNode } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** How many composites were asked for, and whether the next one is refused for a reason that is not the page's debt. */
-const asked = vi.hoisted(() => ({ count: 0, refuse: false }));
+const asked = vi.hoisted(() => ({ count: 0, refuse: false, passive: [] as (boolean | undefined)[] }));
 vi.mock('../layer-renderer.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../layer-renderer.ts')>();
   return {
     ...actual,
     composeDocumentSample: (...input: Parameters<typeof actual.composeDocumentSample>) => {
       asked.count += 1;
+      asked.passive.push(input[2]?.passive);
       return asked.refuse ? null : actual.composeDocumentSample(...input);
     },
   };
@@ -111,6 +112,7 @@ beforeEach(() => {
   ready = true;
   asked.count = 0;
   asked.refuse = false;
+  asked.passive = [];
   resetOpenPhysicalScopeForTests();
   stubPixelOffscreenCanvas();
   installTrackedCanvas();
@@ -165,5 +167,25 @@ describe('a sampling stroke that asks for its composite while the page owes memo
     expect(await preview(editor, target)).not.toBe(true);
 
     expect(asked.count).toBe(1);
+  });
+
+  it('asks for the composite of a preview without starting a retry, and for that of a commit with one', async () => {
+    const { editor, target } = await openDocument();
+    ready = false;
+    openPhysicalScope().retire({}, () => ready);
+    const retry = vi.spyOn(openPhysicalScope(), 'retryUnsettledMemory');
+
+    expect(await preview(editor, target)).not.toBe(true);
+    expect(asked.passive).toEqual([true]);
+    expect(retry).not.toHaveBeenCalled();
+
+    await act(async () => {
+      try {
+        await editor.current.layers.updateLayerByTool({ id: target, toolArgs: clone() });
+      } catch {
+        // A commit that is refused for want of the composite may throw; what is pinned is how it asked.
+      }
+    });
+    expect(asked.passive).toEqual([true, false]);
   });
 });

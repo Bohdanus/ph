@@ -536,12 +536,18 @@ export function drawLayer(
  * up what the screen shows. The live preview and legacy history replay both call this, each with
  * the document as it was at stroke start; the durable path uses its own compositor over the
  * captured replay state (see `src/tools/documentSample.ts`). `null` without a 2D context, and `null` while the page owes
- * memory that one retry does not settle: the sample is a surface of its own and is never made beside that debt.
+ * memory that one retry does not settle: the sample is a surface of its own and is never made beside that debt. A `passive`
+ * caller (a preview, which asks on every pointer move) only looks at the debt and starts no retry of its own: the page's
+ * settlement events and the next mandatory paint drive the retry.
  */
-export function composeDocumentSample(layers: readonly Layer[], documentFrame: DocumentFrame): DocumentSample | null {
+export function composeDocumentSample(
+  layers: readonly Layer[],
+  documentFrame: DocumentFrame,
+  options?: { passive?: boolean }
+): DocumentSample | null {
   const size = documentFrameSize(documentFrame);
   // The sample is a surface of its own: none is made beside memory the page owes.
-  if (pageOwesMemory()) return null;
+  if (pageOwesMemory(options?.passive === true)) return null;
   const canvas = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
   let sampled = false;
   try {
@@ -577,8 +583,8 @@ type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;
  * paint or a sample allocates a surface of its own, so neither is begun beside memory the page owes: it is refused, and the
  * last accepted display is left as it was.
  */
-function pageOwesMemory(): boolean {
-  return pageView().retryUnsettledMemory();
+function pageOwesMemory(passive = false): boolean {
+  return passive ? pageView().hasUnsettledMemory() : pageView().retryUnsettledMemory();
 }
 
 /**
@@ -978,7 +984,8 @@ function prepareLayersPaintAttempt(
     return null;
   }
   // Nothing is reserved, staged or drawn beside memory the page owes: the last accepted display stays, an export is refused.
-  if (pageOwesMemory()) {
+  // A paint with a preview in it is optional and comes on every pointer move: it looks at the debt and starts no retry.
+  if (pageOwesMemory((previewLayerIds?.size ?? 0) > 0)) {
     if (telemetry) telemetry.outcome = 'admission-refused';
     return null;
   }
