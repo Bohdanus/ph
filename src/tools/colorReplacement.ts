@@ -499,6 +499,11 @@ const planColorReplacement = (
   const points = args.points ?? [];
   if (!sampleColor || points.length === 0) return null;
 
+  // A brush whose bounds miss the raster covers no pixel and so finds no seed: known before any plane the size of the
+  // raster is made. A point without bounds keeps the whole raster.
+  const reached = brushWindow(width, height, points, args.lineWidth, 0);
+  if (reached.width === 0 || reached.height === 0) return null;
+
   const contiguous = args.limits !== 'discontinuous';
   const radius = smoothnessRadius(args.smoothness);
   const window =
