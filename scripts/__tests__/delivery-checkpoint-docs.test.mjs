@@ -34,6 +34,9 @@ const hasNoRunReasonAlternative = (statement) => {
     /(?:that|the exact)\s+head\s+(?:is|was) covered by\s+(?:(?:a|an|the)\s+)?(?:(?:qualifying|qualified|full|required)\s+){1,2}(?:PR\s+)?CI\s+(?:run|trigger)\s*,?\s*(?:or|otherwise)\s*$/i.test(before);
 };
 
+const hasCustodyAuthority = (statement) =>
+  /\bwhoever holds (?:its|the) custody\b|\bauthori[sz]ed custodian\b|\bcustodian holding (?:its|the) custody\b/i.test(statement);
+
 
 describe('delivery checkpoint instructions', () => {
   it('sends the repository rules to the checkpoint', () => {
@@ -97,6 +100,11 @@ describe('delivery checkpoint instructions', () => {
     expect(hasQualifyingExactHeadRun('a full qualifying CI run is needed and a separate CI run covers that head')).toBe(false);
   });
 
+  it('requires the authorized custody holder to make the ready transition', () => {
+    expect(hasCustodyAuthority('whoever holds its custody marks it ready')).toBe(true);
+    expect(hasCustodyAuthority('the owner marks the exact head ready')).toBe(false);
+  });
+
   it('keeps the no-run explanation as an alternative to a qualifying run', () => {
     expect(
       hasNoRunReasonAlternative(
@@ -120,6 +128,7 @@ describe('delivery checkpoint instructions', () => {
       (statement) => /exact head/i.test(statement) && /marks? it ready/i.test(statement)
     );
     expect(Boolean(readyStatement)).toBe(true);
+    expect(hasCustodyAuthority(readyStatement ?? '')).toBe(true);
     expect(/confirm(?:s)?[^.!?]{0,40}\bCI\s+(?:run|trigger)\b/i.test(readyStatement ?? '')).toBe(true);
     expect(/records? why none does/i.test(readyStatement ?? '')).toBe(true);
     expect(/without waiting for (?:the )?result/i.test(readyStatement ?? '')).toBe(true);
