@@ -68,6 +68,49 @@ const sameManifest = (left, right) => {
 const latestReceipt = (state, ticket) =>
   state.receipts.filter((row) => row.ticket === ticket).sort((a, b) => b.id - a.id)[0] ?? null;
 
+const latestReceiptReadbacks = (state) =>
+  Object.fromEntries(
+    [...new Set(state.receipts.map((row) => row.ticket))].map((ticket) => [ticket, latestReceipt(state, ticket)])
+  );
+
+function exactReceiptReadback(observed, expected) {
+  return (
+    observed?.id === expected.id &&
+    observed.ticket === expected.ticket &&
+    observed.attempt === expected.attempt &&
+    observed.status === expected.status &&
+    observed.policy === expected.policy &&
+    observed.acceptedScopeId === expected.acceptedScopeId &&
+    observed.replacesReceiptId === expected.replacesReceiptId &&
+    observed.candidateSha === expected.candidateSha &&
+    observed.originMainSha === expected.originMainSha &&
+    observed.mirrorMainSha === expected.mirrorMainSha &&
+    observed.recordedBy === expected.recordedBy &&
+    observed.note === expected.note &&
+    sameManifest(observed.manifest, expected.manifest)
+  );
+}
+
+function isRevocationOfReceipt(observed, expected) {
+  return (
+    Number.isSafeInteger(observed?.id) &&
+    observed.id > expected.id &&
+    observed.ticket === expected.ticket &&
+    observed.attempt === expected.attempt &&
+    observed.status === 'revoked' &&
+    observed.policy == null &&
+    observed.acceptedScopeId == null &&
+    observed.replacesReceiptId === expected.id &&
+    observed.candidateSha == null &&
+    observed.originMainSha == null &&
+    observed.mirrorMainSha == null &&
+    observed.manifest == null &&
+    observed.recordedBy === expected.recordedBy &&
+    typeof observed.note === 'string' &&
+    observed.note.length > 0
+  );
+}
+
 const dependentMayStart = (state, ticket) => {
   const latest = latestReceipt(state, ticket);
   return latest?.status === 'published' && !state.quarantinedTickets.includes(ticket);
@@ -92,11 +135,18 @@ function appendRevocation(state, row, note) {
 
 /**
  * A non-published result cannot create a receipt, but it can still invalidate an older one. Preserve an existing
- * receipt only when both actual endpoint trees and ancestry sets were read, every exact required object remains, and
- * the receipt's candidate is still an ancestor of both endpoint tips. Unknown tips or ancestry quarantine the ticket;
- * known object or ancestry changes append a revocation.
+ * receipt only when a fresh exact latest-receipt readback, both actual endpoint trees and ancestry sets were read,
+ * every exact required object remains, and the receipt's candidate is still an ancestor of both endpoint tips.
+ * Unknown receipt, tip, or ancestry proof quarantines the ticket; known object or ancestry changes append a revocation.
  */
-function reconcileExistingReceipts(state, publisherResult, endpointTrees, endpointAncestors, revocationAcks) {
+function reconcileExistingReceipts(
+  state,
+  publisherResult,
+  endpointTrees,
+  endpointAncestors,
+  latestReceipts,
+  revocationAcks
+) {
   const originTip = publisherResult?.origin;
   const mirrorTip = publisherResult?.mirror;
   const originTree = SHA.test(originTip ?? '') ? endpointTrees[originTip] : null;
@@ -110,6 +160,17 @@ function reconcileExistingReceipts(state, publisherResult, endpointTrees, endpoi
 
   for (const row of state.receipts) {
     if (!currentIds.has(row.id) || row.status !== 'published') continue;
+    const observedLatest = latestReceipts?.[row.ticket];
+    if (!exactReceiptReadback(observedLatest, row)) {
+      if (isRevocationOfReceipt(observedLatest, row)) {
+        receipts.push(observedLatest);
+        nextReceiptId = Math.max(nextReceiptId, observedLatest.id + 1);
+        quarantinedTickets.delete(row.ticket);
+        continue;
+      }
+      quarantinedTickets.add(row.ticket);
+      continue;
+    }
     if (!originTree || !mirrorTree) {
       quarantinedTickets.add(row.ticket);
       continue;
@@ -237,7 +298,8 @@ function finishPublication(
   liveScope,
   endpointTrees,
   endpointAncestors,
-  revocationAcks = {}
+  revocationAcks = {},
+  latestReceipts = latestReceiptReadbacks(prepared?.state)
 ) {
   if (!prepared.ok) return { state: prepared.state, receipt: null, reason: prepared.reason };
   let state = reconcileExistingReceipts(
@@ -245,6 +307,7 @@ function finishPublication(
     publisherResult,
     endpointTrees,
     endpointAncestors,
+    latestReceipts,
     revocationAcks
   );
   const unchanged =
@@ -318,6 +381,7 @@ async function catchPublisherAndReconcile(state, publish, observeEndpoints, revo
       publisherResult,
       observation?.trees ?? {},
       observation?.ancestors ?? {},
+      observation?.latestReceipts ?? {},
       revocationAcks
     );
     return { state: reconciled, receipt: null, error, reason: 'publisher threw after endpoint state may have changed' };
@@ -459,6 +523,72 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
     expect(staged.state.quarantinedTickets).toEqual(['PEWORK-2']);
     expect(latestReceipt(staged.state, 'PEWORK-2')?.id).toBe(102);
     expect(dependentMayStart(staged.state, 'PEWORK-2')).toBe(false);
+  });
+
+  it('clears lost-revocation quarantine only when a fresh exact readback proves the old receipt remains latest', () => {
+    const state = initialState();
+    const candidate = candidateFor(state);
+    const refused = preparePublication(state, candidateFor(state, { revocationAcks: { 102: 'unknown' } }));
+    const originTip = candidate.sha;
+    const mirrorTip = candidate.beforeRefs.mirror;
+    const trees = {
+      [originTip]: { 'src/core.ts': entry('c'), 'src/feature.ts': entry('d') },
+      [mirrorTip]: { 'src/core.ts': entry('c'), 'src/feature.ts': entry('d') },
+    };
+    const ancestors = {
+      [originTip]: new Set(['d'.repeat(40)]),
+      [mirrorTip]: new Set(['d'.repeat(40)]),
+    };
+    const reconciled = reconcileExistingReceipts(
+      refused.state,
+      { origin: originTip, mirror: mirrorTip },
+      trees,
+      ancestors,
+      latestReceiptReadbacks(refused.state),
+      {}
+    );
+
+    expect(refused.ok).toBe(false);
+    expect(reconciled.quarantinedTickets).not.toContain('PEWORK-2');
+    expect(dependentMayStart(reconciled, 'PEWORK-2')).toBe(true);
+  });
+
+  it('keeps lost-revocation quarantine resolved only as a revoked receipt when exact readback shows the write committed', () => {
+    const state = initialState();
+    const candidate = candidateFor(state);
+    const refused = preparePublication(state, candidateFor(state, { revocationAcks: { 102: 'unknown' } }));
+    const committed = appendRevocation(
+      refused.state,
+      latestReceipt(refused.state, 'PEWORK-2'),
+      `required path object changed before publication ${candidate.sha}`
+    );
+    const readbacks = latestReceiptReadbacks(refused.state);
+    readbacks['PEWORK-2'] = committed;
+    const originTip = candidate.sha;
+    const mirrorTip = candidate.beforeRefs.mirror;
+    const trees = {
+      [originTip]: { 'src/core.ts': entry('c'), 'src/feature.ts': entry('d') },
+      [mirrorTip]: { 'src/core.ts': entry('c'), 'src/feature.ts': entry('d') },
+    };
+    const ancestors = {
+      [originTip]: new Set(['d'.repeat(40)]),
+      [mirrorTip]: new Set(['d'.repeat(40)]),
+    };
+    const reconciled = reconcileExistingReceipts(
+      refused.state,
+      { origin: originTip, mirror: mirrorTip },
+      trees,
+      ancestors,
+      readbacks,
+      {}
+    );
+
+    expect(latestReceipt(reconciled, 'PEWORK-2')).toMatchObject({
+      id: committed.id,
+      status: 'revoked',
+      replacesReceiptId: 102,
+    });
+    expect(dependentMayStart(reconciled, 'PEWORK-2')).toBe(false);
   });
 
   it('does not reissue affected proof after partial, unknown, deferred, or moved-ref publisher results', () => {
