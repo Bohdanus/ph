@@ -1052,7 +1052,11 @@ describe('PR intake command line after the handoff flags (independent review of 
     const imports = (source) => [...source.matchAll(/^import .* from '([^']+)';$/gm)].map((m) => m[1]);
     assert.deepEqual(imports(read('../lib/king-pr-handoff.mjs')), ['./king-pr-intake.mjs']);
     // The custody planner the same CLI runs is pure too.
-    assert.deepEqual(imports(read('../lib/king-pr-custody.mjs')), ['./king-pr-handoff.mjs', './king-pr-intake.mjs']);
+    assert.deepEqual(imports(read('../lib/king-pr-custody.mjs')), [
+      'node:crypto',
+      './king-pr-handoff.mjs',
+      './king-pr-intake.mjs',
+    ]);
     assert.deepEqual(imports(read('../king-pr-intake.mjs')).sort(), [
       './lib/entrypoint.mjs',
       './lib/king-card-size.mjs',

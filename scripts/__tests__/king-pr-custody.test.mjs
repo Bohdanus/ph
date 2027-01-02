@@ -322,9 +322,10 @@ describe('author to reviewer to next reviewer on the same PR', () => {
 
     // A second finding goes round the same card, and its attempt keeps counting.
     await find(TWO, 'PEMSG-2: preview lost on resize');
-    expect((await plan('review', THREE, { verdict: 'pass', receipt: 'looks fine' })).reasons).toEqual([
-      'unresolved-finding',
-    ]);
+    // Another reviewer's pass is recorded and does not outvote the finding.
+    await apply(await plan('review', THREE, { verdict: 'pass', receipt: 'looks fine' }));
+    expect(custodyEvidence(await cards())[0].review).toMatchObject({ verdict: 'changes', reviewer: TWO });
+    expect((await plan('ready', THREE)).reasons).toEqual(['unresolved-finding']);
     const second = await apply(await plan('claim', TWO));
     expect(second[0]).toMatchObject({ state: 'In progress', owner_agent_id: TWO, attempt: 2 });
     // The former writer's stale attempt settles nothing.
@@ -405,7 +406,7 @@ describe('refusals', () => {
     await find();
     const moved = { observed: observe({ baseSha: 'b'.repeat(40) }) };
     expect((await plan('claim', ONE, moved)).reasons).toEqual(['base-moved']);
-    expect((await plan('ready', ONE, moved)).reasons).toEqual(['review-missing']);
+    expect((await plan('ready', ONE, moved)).reasons).toEqual(['unresolved-finding']);
     await apply(await plan('review', TWO, { ...moved, verdict: 'changes', receipt: 'PEMSG-2: still leaks' }));
     const claimed = await apply(await plan('claim', TWO, moved));
     expect(claimed[0]).toMatchObject({ state: 'In progress', owner_agent_id: TWO });
@@ -421,7 +422,8 @@ describe('refusals', () => {
     push('one');
     await expireLease(child);
     await db.query("select * from transition_work_item_fenced($1, $2, 'In progress', 1)", [PARENT, AUTHOR]);
-    await apply(await plan('handoff', AUTHOR, handoffFields({ observed: observe({}, first) })));
+    const taken = { observed: observe({}, first), recovery: 'one silent; handing off what the branch holds' };
+    await apply(await plan('handoff', AUTHOR, handoffFields(taken)));
     expect(custodyEvidence(await cards())[0].handoff.deltaAuthors).toEqual([AUTHOR, ONE]);
     expect((await plan('review', ONE, { verdict: 'pass', receipt: 'mine' })).reasons).toEqual(['self-review']);
   });
@@ -452,8 +454,12 @@ describe('refusals', () => {
     expect((await rows(stale.sql))[0]).toMatchObject({ state: 'Proposed', attempt: 0 });
     await db.query("select * from transition_work_item_fenced($1, $2, 'Review', 1)", [PARENT, AUTHOR]);
 
+    // A custody card of another PR that holds one of the paths.
     const line = 'PR-Intake-Custody: ' + JSON.stringify({ paths: ['src/brush.ts'] });
-    await db.query('update work_items set body = body || $1 where code = $2', ['\n' + line, OTHER]);
+    await db.query('update work_items set body = body || $1 where code = $2', [
+      '\nPR-Intake-Key: bohdanus/ph#8:' + OTHER + '\n' + line,
+      OTHER,
+    ]);
     await authorHolds(OTHER, TWO);
     expect((await plan('claim', ONE)).reasons).toEqual(['overlapping-writer']);
     expect((await rows(stale.sql))[0]).toMatchObject({ state: 'Proposed', attempt: 0 });
@@ -521,6 +527,217 @@ describe('refusals', () => {
   });
 });
 
+/** Scope `b` of the same PR, under another parent. */
+async function handOffSecondScope(extra = {}) {
+  await authorHolds(OTHER, TWO);
+  await apply(
+    await plan('handoff', TWO, handoffFields({ scopeId: 'b', paths: ['src/other.ts'], ...extra }), { parent: OTHER })
+  );
+}
+const onB = (op, agent, fields = {}, options = {}) =>
+  plan(op, agent, { scopeId: 'b', ...fields }, { parent: OTHER, ...options });
+const passOn = async (planner, agent) => apply(await planner('review', agent, { verdict: 'pass', receipt: 'ok' }));
+
+describe('scopes of one PR share its branch', () => {
+  it('is not ready while another scope has a finding, no review, a hold, a writer or unfinished work', async () => {
+    await handOff();
+    await handOffSecondScope();
+    await passOn(onB, THREE);
+    expect((await onB('ready', THREE)).reasons).toEqual(['review-missing']);
+    await find();
+    expect((await onB('ready', THREE)).reasons).toEqual(['unresolved-finding']);
+
+    await passOn(plan, ONE);
+    await apply(await plan('ready', ONE, { hold: 'scope a waits for the root' }));
+    expect((await onB('ready', THREE)).reasons).toEqual(['intentionally-unready']);
+    // Only the scope that holds lifts it, and then both scopes are ready together.
+    await apply(await plan('ready', ONE));
+    expect((await onB('ready', ONE)).toggle).toBe('gh pr ready 7 -R Bohdanus/ph');
+    expect((await onB('ready', THREE)).reasons).toEqual(['another-custodian']);
+
+    await find(ONE, 'PEMSG-9: found after all');
+    await apply(await plan('claim', THREE));
+    expect((await onB('ready', THREE)).reasons).toEqual(['writer-active']);
+  });
+
+  it('is not ready while another scope was handed off unfinished', async () => {
+    await handOff({ readiness: 'incomplete' });
+    await handOffSecondScope();
+    await passOn(plan, ONE);
+    await passOn(onB, ONE);
+    expect((await onB('ready', ONE)).reasons).toEqual(['intentionally-unready']);
+  });
+
+  it('refuses a fixer approving their own commit through another scope', async () => {
+    const first = remoteHead();
+    await handOff();
+    await find();
+    await apply(await plan('claim', ONE));
+    sync('one');
+    commit('one', 'brush.txt', 'fixed');
+    push('one');
+    await apply(await plan('release', ONE, releaseFields(first)));
+    await handOffSecondScope();
+    for (const planner of [plan, onB]) {
+      expect((await planner('review', ONE, { verdict: 'pass', receipt: 'mine' })).reasons).toEqual(['self-review']);
+    }
+    expect((await onB('review', AUTHOR, { verdict: 'pass', receipt: 'mine' })).reasons).toEqual(['self-review']);
+  });
+
+  it('judges every scope at the newest head any of them was handed', async () => {
+    const first = remoteHead();
+    await handOff();
+    sync('two');
+    commit('two', 'other.ts', 'second scope');
+    push('two');
+    await handOffSecondScope({ observed: observe({}, first) });
+    // Scope a was not handed off again, and is reviewed, claimed and released at the head the PR has now.
+    await find();
+    const claimed = await apply(await plan('claim', THREE));
+    expect(claimed[0]).toMatchObject({ state: 'In progress', owner_agent_id: THREE });
+    expect((await plan('push', THREE, { attempt: 1 })).status).toBe('clear');
+    await apply(await plan('release', THREE, releaseFields(first, { pushedSha: undefined })));
+    const scopeA = (await cards()).filter((row) => !row.body.includes(OTHER + '/b'));
+    expect(custodyEvidence(scopeA)[0].handoff).toMatchObject({
+      headSha: remoteHead(),
+      writer: 'released',
+      deltaAuthors: [AUTHOR],
+    });
+  });
+});
+
+describe('review findings of the first candidate', () => {
+  const ready = async () => {
+    await handOff();
+    await passOn(plan, ONE);
+  };
+
+  it('does not write readiness over a verdict recorded since the plan', async () => {
+    await ready();
+    const stale = await plan('ready', TWO);
+    await find(THREE, 'PEMSG-5: real defect');
+    expect(await apply(stale)).toEqual([]);
+    expect((await plan('ready', TWO)).reasons).toEqual(['unresolved-finding']);
+  });
+
+  it('gives the custodian the line again on the retry, and not once anything changed', async () => {
+    await ready();
+    const first = await plan('ready', ONE);
+    await apply(first);
+    // The same request after a lost reply writes nothing twice and still answers.
+    expect((await rows(first.sql))[0].line).toBe(first.expect.line);
+    const retry = await plan('ready', ONE);
+    expect((await apply(retry))[0].line).toBe(retry.expect.line);
+    await find(THREE, 'PEMSG-6: late finding');
+    expect((await rows(retry.sql))[0].line).toBeNull();
+    expect((await rows(first.sql))[0].line).toBeNull();
+  });
+
+  it('is not ready while a parent has a writer again', async () => {
+    await ready();
+    const stale = await plan('ready', ONE);
+    await db.query("select * from transition_work_item_fenced($1, $2, 'In progress', 1)", [PARENT, AUTHOR]);
+    expect((await plan('ready', ONE)).reasons).toEqual(['writer-active']);
+    expect(await apply(stale)).toEqual([]);
+  });
+
+  it('does not let a repeated handoff from Review clear an expired claim without a recovery reason', async () => {
+    const child = await handOff();
+    await find();
+    await apply(await plan('claim', ONE));
+    await expireLease(child);
+    expect((await plan('handoff', AUTHOR, handoffFields())).reasons).toEqual(['custody-unknown']);
+    expect((await plan('claim', TWO)).reasons).toEqual(['custody-unknown']);
+    await apply(await plan('handoff', AUTHOR, handoffFields({ recovery: 'one silent; nothing pushed' })));
+    expect(custodyEvidence(await cards())[0].handoff.writer).toBe('released');
+  });
+
+  it('lets each reviewer withdraw their own finding', async () => {
+    await handOff();
+    await find(ONE, 'PEMSG-1');
+    await find(TWO, 'PEMSG-2');
+    await passOn(plan, ONE);
+    expect((await plan('ready', THREE)).reasons).toEqual(['unresolved-finding']);
+    await passOn(plan, TWO);
+    expect((await plan('claim', THREE)).reasons).toEqual(['no-confirmed-finding']);
+    expect(custodyEvidence(await cards())[0].review).toMatchObject({ verdict: 'pass', reviewer: TWO });
+    expect((await plan('ready', THREE)).toggle).toBeDefined();
+  });
+
+  it('lets the holder who lost the lease after a push recover it, and nobody else', async () => {
+    const first = remoteHead();
+    const child = await handOff();
+    await find();
+    await apply(await plan('claim', ONE));
+    sync('one');
+    const mine = commit('one', 'brush.txt', 'repair');
+    push('one');
+    // A holder may push again under the same claim by naming its earlier push.
+    expect((await plan('push', ONE, { attempt: 1, pushedSha: mine })).status).toBe('clear');
+    await expireLease(child);
+
+    const moved = { observed: observe({}, first), recovery: 'lease ran out during tests', pushedSha: mine };
+    expect((await plan('release', ONE, releaseFields(first))).reasons).toEqual(['not-the-writer']);
+    // The branch does not say who pushed, so nobody else can take a head past the claimed one.
+    expect((await plan('claim', TWO, moved)).reasons).toContain('head-moved');
+    for (const unproved of [
+      { pushedSha: undefined },
+      { pushedSha: 'a'.repeat(40) },
+      { observed: observe({ fastForward: false }) },
+      { recovery: undefined },
+    ]) {
+      expect((await plan('claim', ONE, { ...moved, ...unproved })).reasons).toContain('head-moved');
+    }
+    const again = await apply(await plan('claim', ONE, moved));
+    expect(again[0]).toMatchObject({ state: 'In progress', owner_agent_id: ONE, attempt: 2 });
+    await apply(await plan('release', ONE, releaseFields(first, { attempt: 2 })));
+    expect(custodyEvidence(await cards())[0].handoff).toMatchObject({ headSha: mine, deltaAuthors: [AUTHOR, ONE] });
+    expect((await plan('review', ONE, { verdict: 'pass', receipt: 'mine' })).reasons).toEqual(['self-review']);
+  });
+
+  it('is not stopped by a record line quoted or damaged on a card of another PR', async () => {
+    const quoted = 'PR-Intake-Custody: {...}  a writer gave this exact head and tree back';
+    await db.query('update work_items set body = body || $1 where code = $2', [
+      '\nPR-Intake-Key: bohdanus/ph#8:' + OTHER + '\n' + quoted,
+      OTHER,
+    ]);
+    await authorHolds(OTHER, TWO);
+    const child = await handOff();
+    await find();
+    const claimed = await apply(await plan('claim', ONE));
+    expect(claimed[0]).toMatchObject({ state: 'In progress', owner_agent_id: ONE });
+    expect(custodyEvidence(await cards()).map((row) => row.number)).toEqual([7]);
+    // On this PR's own card it fails closed.
+    await db.query('update work_items set body = body || $1 where code = $2', ['\n' + quoted, child]);
+    expect((await plan('push', ONE, { attempt: 1 })).reasons).toEqual(['record-unreadable']);
+    expect(custodyEvidence(await cards())).toEqual([]);
+  });
+
+  it('has a way past a finished intake card: its holder reopens it, or the scope takes a new id', async () => {
+    await db.query("insert into work_items(title, body) values ('[PR7-INTAKE] Review', $1)", [
+      'PR-Intake-Key: bohdanus/ph#7:' + PARENT,
+    ]);
+    const [ticket] = await childCode();
+    await authorHolds(ticket, ONE);
+    await db.query("select * from transition_work_item_fenced($1, $2, 'Review', 1)", [ticket, ONE]);
+    const refusal = await plan('handoff', AUTHOR, handoffFields());
+    expect(refusal.reasons).toEqual(['record-closed']);
+    expect(refusal.hint).toContain('new scopeId');
+
+    // A new scope id is a new key, and the finished card does not hold up its readiness.
+    await apply(await plan('handoff', AUTHOR, handoffFields({ scopeId: 'next' })));
+    await passOn((op, agent, fields) => plan(op, agent, { scopeId: 'next', ...fields }), ONE);
+    expect((await plan('ready', TWO, { scopeId: 'next' })).toggle).toBeDefined();
+
+    // Or the finished card's holder gives it back by two legal transitions.
+    await db.query("select * from transition_work_item_fenced($1, $2, 'In progress', 1)", [ticket, ONE]);
+    await db.query("select * from transition_work_item_fenced($1, $2, 'Proposed', 1)", [ticket, ONE]);
+    await db.query("select * from transition_work_item_fenced($1, $2, 'In progress', 1)", [PARENT, AUTHOR]);
+    await apply(await plan('handoff', AUTHOR, handoffFields()));
+    expect((await item(ticket)).body).toContain('PR-Intake-Custody: ');
+  });
+});
+
 describe('readiness of a reviewed draft', () => {
   const T0 = Date.parse('2027-01-02T10:00:00Z');
 
@@ -534,14 +751,13 @@ describe('readiness of a reviewed draft', () => {
     expect(first.toggle).toBe('gh pr ready 7 -R Bohdanus/ph');
     const [mine] = await apply(first);
     expect(mine.line).toBe(first.expect.line);
-    // The competing write does not land, so its readback tells the second worker not to toggle.
-    const [seen] = await apply(competing);
-    expect(seen.line).toBe(first.expect.line);
+    // The competing write does not land, and an empty readback tells the second worker not to toggle.
+    expect(await apply(competing)).toEqual([]);
     expect((await plan('ready', TWO, {}, { now: T0 + 59 * MINUTE })).reasons).toEqual(['another-custodian']);
     // Interrupted before the toggle: the same custodian gets it again without a second record.
     const retry = await plan('ready', ONE, {}, { now: T0 + MINUTE });
     expect(retry.toggle).toBe(first.toggle);
-    expect((await apply(retry))[0].custody).toContain('"head"');
+    expect((await apply(retry))[0].line).toBe(retry.expect.line);
     expect((await plan('ready', TWO, {}, { now: T0 + 61 * MINUTE })).toggle).toBe(first.toggle);
     // The toggle landed and the reply was lost: nothing to toggle or review again.
     const landed = await plan('ready', THREE, { observed: observe({ isDraft: false }) }, { now: T0 });

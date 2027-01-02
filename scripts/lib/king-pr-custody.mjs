@@ -9,6 +9,9 @@
 //   PR-Intake-Review: {...}   an independent verdict on that head against one base
 //   PR-Intake-Ready: {...}    who marks that head ready, or why it is held
 // They start with PR-Intake- so handoffCardsSql() already returns them.
+// Scopes of one PR share its branch, so the candidate is the newest record on any of its cards, everyone who authored
+// any of them is an author, and readiness needs every open scope reviewed. A verdict is each reviewer's latest one,
+// and one standing `changes` outweighs every pass.
 // Who may write comes from the card's state, owner and attempt, never from text. A record is a release only while
 // the card is Proposed and unowned at the record's attempt, so an expired lease is not a handoff.
 //
@@ -17,6 +20,7 @@
 // a verdict on the base observed now.
 // Nothing here checks that a prerequisite is published (PEWORK-2222), and a plain claim_work_item by name still
 // succeeds on these cards.
+import { createHash } from 'node:crypto';
 import { CODE, literal, SCOPE_ID, UUID } from './king-pr-handoff.mjs';
 import { REPOSITORY } from './king-pr-intake.mjs';
 
@@ -56,27 +60,18 @@ const pathList = (values, label) => {
 const overlaps = (a, b) =>
   a.some((x) => b.some((y) => x === y || x.startsWith(y.replace(/\/?$/, '/')) || y.startsWith(x.replace(/\/?$/, '/'))));
 
-function lastRecord(body, prefix) {
-  const line = body
-    .split('\n')
-    .filter((value) => value.startsWith(prefix))
-    .at(-1);
-  if (!line) return { line: null, record: null };
+/** The JSON object after `prefix`, or null for a line that only quotes the prefix or was damaged. */
+function parse(line, prefix) {
   try {
-    return { line, record: JSON.parse(line.slice(prefix.length)) };
+    const value = JSON.parse(line.slice(prefix.length));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch {
-    return invalid(prefix.slice(0, -2) + ' line');
+    return null;
   }
 }
 
-/** Everyone who took the writer after the last release. Any of them may have authored what the branch now holds. */
-function claimantsSinceRelease(body) {
-  const lines = body.split('\n');
-  return lines
-    .slice(lines.findLastIndex((line) => line.startsWith(CUSTODY)) + 1)
-    .filter((line) => line.startsWith(CLAIM))
-    .map((line) => lastRecord(line, CLAIM).record.agent);
-}
+const isRecord = (value) =>
+  Array.isArray(value.paths) && Array.isArray(value.deltaAuthors) && SHA.test(value.head) && CODE.test(value.parent);
 
 function card(raw) {
   if (!raw || !CODE.test(raw.code ?? '')) invalid('card');
@@ -85,21 +80,78 @@ function card(raw) {
   if (typeof body !== 'string') invalid('card body');
   // An expired lease that nobody has released yet is already no claim.
   const expired = ACTIVE.has(raw.state) && raw.live === false;
+  const lines = body.split('\n');
+  const found = (prefix, from = 0) =>
+    lines
+      .slice(from)
+      .filter((line) => line.startsWith(prefix))
+      .map((line) => ({ line, record: parse(line, prefix) }));
+  const custodies = found(CUSTODY);
+  // Claims since the last release: any of these agents may have authored what the branch now holds.
+  const claims = found(CLAIM, lines.findLastIndex((line) => line.startsWith(CUSTODY)) + 1);
+  const reviews = found(REVIEW);
+  const ready = found(READY);
+  const none = { line: null, record: null };
   return {
     code: raw.code,
     state: expired ? 'Proposed' : raw.state,
     owner: expired ? null : (raw.owner ?? null),
     attempt: count(raw.attempt, 'card attempt'),
-    body,
-    lines: new Set(body.split('\n')),
-    claimants: claimantsSinceRelease(body),
-    custody: lastRecord(body, CUSTODY),
-    review: lastRecord(body, REVIEW),
-    reviews: body
-      .split('\n')
-      .filter((line) => line.startsWith(REVIEW))
-      .map((line) => lastRecord(line, REVIEW).record),
-    ready: lastRecord(body, READY),
+    lines,
+    // Only a card with a key is a custody card: elsewhere a record line is prose.
+    keyed: lines.some((line) => line.startsWith('PR-Intake-Key: ')),
+    // Judged only for this PR's cards, so one damaged card does not stop every other PR.
+    unreadable:
+      [...custodies, ...claims, ...reviews, ...ready].some((entry) => !entry.record) ||
+      custodies.some((entry) => entry.record && !isRecord(entry.record)),
+    custody: custodies.at(-1) ?? none,
+    claims: claims.map((entry) => entry.record).filter(Boolean),
+    reviews: reviews.map((entry) => entry.record).filter(Boolean),
+    ready: ready.at(-1) ?? none,
+  };
+}
+
+/** Each reviewer's latest verdict on one head, oldest first. */
+function standing(entry, head) {
+  const latest = new Map();
+  for (const review of entry.reviews.filter((one) => one.head === head)) {
+    latest.delete(review.reviewer);
+    latest.set(review.reviewer, review);
+  }
+  const verdicts = [...latest.values()];
+  return {
+    changes: verdicts.filter((one) => one.verdict === 'changes'),
+    passes: verdicts.filter((one) => one.verdict === 'pass'),
+  };
+}
+
+/** Everyone who may have authored `head`: a claim made at that same head added nothing to it. */
+const authorsAt = (entries, head) =>
+  unique(
+    ...entries.map((entry) => [
+      ...(entry.custody.record?.deltaAuthors ?? []),
+      ...entry.claims.filter((claim) => claim.head !== head).map((claim) => claim.agent),
+    ])
+  );
+
+/** The PR's cards across its scopes: their parents and the newest head any of them was handed. */
+function pullRequestCards(cards, number) {
+  const prefix = prKeyPrefix(number);
+  const entries = cards.filter((entry) => entry.lines.some((line) => line.startsWith(prefix)));
+  const handed = entries.filter((entry) => entry.custody.record);
+  const newest = [...handed].sort((a, b) =>
+    `${a.custody.record.at} ${a.code}`.localeCompare(`${b.custody.record.at} ${b.code}`)
+  );
+  const codes = unique(handed.map((entry) => entry.custody.record.parent));
+  const parents = codes.map((code) => cards.find((entry) => entry.code === code));
+  return {
+    prefix,
+    entries,
+    handed,
+    candidate: newest.at(-1)?.custody.record,
+    codes,
+    parentMissing: parents.includes(undefined),
+    parentActive: parents.some((entry) => entry && ACTIVE.has(entry.state)),
   };
 }
 
@@ -117,18 +169,46 @@ const isLast = (prefix, line, column = 'body') =>
   `${lastSql(prefix, column)} is not distinct from ${line === null ? 'null' : literal(line)}`;
 const readback = (where) =>
   `select code, state, attempt, owner_agent_id, claimed_until, ${lastSql(CUSTODY, 'body')} as custody from work_items where ${where} order by id;`;
+const storedState = (alias) =>
+  `case when ${alias}.state in ('Claimed', 'In progress') and ${alias}.claimed_until <= now() then 'Proposed' else ${alias}.state end`;
+/** What the plan read of the PR's cards: code, state, attempt and every PR-Intake- line. Must match printsSql(). */
+const prints = (entries) =>
+  createHash('md5')
+    .update(
+      [...entries]
+        .sort((a, b) => (a.code < b.code ? -1 : 1))
+        .map(
+          (entry) =>
+            `${entry.code} ${entry.state} ${entry.attempt}\n` +
+            entry.lines.filter((line) => line.startsWith('PR-Intake-')).join('\n')
+        )
+        .join('\n'),
+      'utf8'
+    )
+    .digest('hex');
+/** True while the PR's cards are still exactly those. */
+const printsSql = (prefix, entries) =>
+  [
+    `(select md5(coalesce(string_agg(w.code || ' ' || ${storedState('w')} || ' ' || w.attempt || E'\\n' ||`,
+    `    coalesce((select string_agg(u.line, E'\\n' order by u.n) from unnest(string_to_array(w.body, E'\\n')) with ordinality u(line, n) where u.line like 'PR-Intake-%'), ''),`,
+    `    E'\\n' order by w.code collate "C"), '')) from work_items w where ${hasPrefixSql(prefix, 'w.body')}) = ${literal(prints(entries))}`,
+  ].join('\n');
+const noActiveParentSql = (codes) =>
+  `not exists (select 1 from work_items p where p.code in (${codes.map(literal).join(', ')}) and p.state in ('Claimed', 'In progress') and p.claimed_until > now())`;
 const append = (lines) => `body = body || E'\\n\\n' || ${literal(lines.join('\n'))}, updated_at = now()`;
 
-/** Read-only. The parent, every custody card of this PR and every claimed custody card, for the overlap check. */
+/** Read-only. Every card of this PR, their parents, and every claimed custody card, for the overlap check. */
 export function custodyCardsSql(number, parentCode) {
   if (!(Number.isSafeInteger(number) && number > 0)) invalid('PR number');
   match(CODE, parentCode, 'parent code');
+  const parents = `${prKeyPrefix(number)}(PEWORK-(?:R7|[0-9]+))`;
   return [
     'select code, state, attempt, owner_agent_id as owner, coalesce(claimed_until > now(), false) as live, body',
     'from work_items',
     `where code = ${literal(parentCode)}`,
     `  or ${hasPrefixSql(prKeyPrefix(number), 'body')}`,
-    `  or (state in ('Claimed', 'In progress') and ${hasPrefixSql(CUSTODY, 'body')})`,
+    `  or code in (select m[1] from work_items k, regexp_matches(k.body, ${literal(parents)}, 'g') m)`,
+    `  or (state in ('Claimed', 'In progress') and ${hasPrefixSql(CUSTODY, 'body')} and ${hasPrefixSql('PR-Intake-Key: ', 'body')})`,
     'order by id;',
   ].join('\n');
 }
@@ -136,15 +216,17 @@ export function custodyCardsSql(number, parentCode) {
 /** What the review queue (PEWORK-2250) reads as handoff and review facts: one row per PR with one custody card. */
 export function custodyEvidence(cards) {
   const byNumber = new Map();
-  for (const entry of cards.map(card)) {
+  for (const entry of cards.map(card).filter((one) => one.keyed)) {
     const { record } = entry.custody;
     if (record) byNumber.set(record.number, [...(byNumber.get(record.number) ?? []), entry]);
   }
   return [...byNumber]
-    .filter(([, entries]) => entries.length === 1)
+    .filter(([, entries]) => entries.length === 1 && !entries[0].unreadable)
     .map(([number, [entry]]) => {
       const { record } = entry.custody;
-      const review = entry.review.record;
+      const verdicts = standing(entry, record.head);
+      const authors = authorsAt([entry], record.head);
+      const review = verdicts.changes.at(-1) ?? verdicts.passes.filter((one) => !authors.includes(one.reviewer)).at(-1);
       return {
         number,
         handoff: {
@@ -154,7 +236,7 @@ export function custodyEvidence(cards) {
           deltaAuthors: record.deltaAuthors,
           scope: record.scope,
         },
-        ...(review?.head === record.head && {
+        ...(review && {
           review: {
             headSha: review.head,
             baseSha: review.base,
@@ -193,6 +275,11 @@ function differences(seen, record) {
 }
 
 const refused = (...reasons) => ({ status: 'refused', reasons });
+/** A finished card keeps its key, so say what the legal ways on are. */
+const closed = () => ({
+  ...refused('record-closed'),
+  hint: 'Use a new scopeId. A card in Review can instead be given back by its holder: In progress, then Proposed.',
+});
 const done = (code, expect) => ({ status: 'done', reasons: [], code, ...(expect && { expect }) });
 const planned = (code, expect, statements, extra = {}) => ({
   status: 'planned',
@@ -216,13 +303,17 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
   if (match(SHA, input.pushedSha, 'pushed head') !== seen.head) return refused('head-moved');
   if (!READINESS.has(input.readiness)) invalid('readiness');
   if (entry && ACTIVE.has(entry.state)) return refused('writer-active');
-  if (entry && entry.state !== 'Proposed') return refused('record-closed');
+  if (entry && entry.state !== 'Proposed') return closed();
 
   const previous = entry?.custody.record;
+  // An expired claim is not cleared by asking again: it takes the same explanation as a recovery claim.
+  const recovery = input.recovery === undefined ? null : text(input.recovery, 'recovery');
+  if (previous && !released(entry) && !recovery) return refused('custody-unknown');
   const moved = previous && (previous.head !== seen.head || previous.tree !== seen.tree);
   if (
     previous &&
     !moved &&
+    !recovery &&
     parent.state === 'Review' &&
     released(entry) &&
     previous.actor === agent &&
@@ -259,9 +350,10 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
     deltaAuthors: unique(
       previous?.deltaAuthors ?? [],
       !previous ? [agent] : [],
-      moved ? [agent, ...entry.claimants] : [],
+      moved ? [agent, ...entry.claims.map((claim) => claim.agent)] : [],
       uuids(input.coAuthors ?? [], 'co-authors')
     ),
+    ...(recovery && { recovery }),
     at: new Date(now).toISOString(),
   };
   const line = CUSTODY + JSON.stringify(record);
@@ -310,48 +402,61 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
   ]);
 }
 
-function claim({ input, agent, number, parent, entry, others }) {
+function claim({ input, agent, entry, pr, others }) {
   const seen = observation(input.observed);
-  const { record, line } = entry.custody;
   if (ACTIVE.has(entry.state)) {
     return entry.owner === agent
       ? done(entry.code, { state: entry.state, owner: agent, attempt: entry.attempt })
       : refused('writer-active');
   }
-  if (entry.state !== 'Proposed') return refused('record-closed');
-  const wrong = differences(seen, record);
-  if (wrong.length) return refused(...wrong);
-  // After a lost lease the recorded head is still preserved, but taking it over has to be said and explained.
+  if (entry.state !== 'Proposed') return closed();
+  // After a lost lease, taking the writer over has to be said and explained.
   const recovery = input.recovery === undefined ? null : text(input.recovery, 'recovery');
+  // The branch shows what was pushed, not who pushed it. Only the holder who lost the lease can vouch for a head
+  // past the one claimed, by naming the commit it pushed; anyone else would put an unknown author up for review.
+  const lapsed = entry.claims.at(-1);
+  const ownPush =
+    recovery !== null &&
+    !released(entry) &&
+    lapsed?.agent === agent &&
+    seen.head !== lapsed.head &&
+    input.pushedSha === seen.head &&
+    seen.fastForward;
+  const wrong = differences(seen, ownPush ? { ...pr.candidate, head: seen.head, tree: seen.tree } : pr.candidate);
+  if (wrong.length) return refused(...wrong);
   if (!released(entry) && !recovery) return refused('custody-unknown');
-  const review = entry.review.record;
-  if (!(review?.verdict === 'changes' && review.head === record.head)) return refused('no-confirmed-finding');
-  if (review.base !== seen.base) return refused('base-moved');
-  if (parent && ACTIVE.has(parent.state)) return refused('writer-active');
-  const samePr = prKeyPrefix(number);
+  const from = ownPush ? lapsed.head : pr.candidate.head;
+  const findings = standing(entry, from).changes;
+  if (!findings.length) return refused('no-confirmed-finding');
+  if (!ownPush && !findings.some((finding) => finding.base === seen.base)) return refused('base-moved');
+  if (pr.parentMissing) return refused('parent-card-missing');
+  if (pr.parentActive) return refused('writer-active');
+  const { paths } = entry.custody.record;
   const clash = others.find(
     (other) =>
       ACTIVE.has(other.state) &&
-      ([...other.lines].some((value) => value.startsWith(samePr)) ||
-        overlaps(other.custody.record?.paths ?? [], record.paths))
+      other.keyed &&
+      (pr.entries.includes(other) || overlaps(other.custody.record?.paths ?? [], paths))
   );
   if (clash) return refused('overlapping-writer');
-  if (overlaps(pathList(input.reservedPaths ?? [], 'reserved paths'), record.paths)) return refused('reserved-path');
+  if (overlaps(pathList(input.reservedPaths ?? [], 'reserved paths'), paths)) return refused('reserved-path');
 
-  // Repeated in the statement, so a claim made since the read still refuses. There paths match exactly, not by prefix.
+  // Repeated in the statement, so a change made since the read still refuses. There paths match exactly, not by prefix.
   const code = literal(entry.code);
   const who = literal(agent) + '::uuid';
   const taken =
-    CLAIM + JSON.stringify({ agent, attempt: entry.attempt + 1, head: record.head, ...(recovery && { recovery }) });
+    CLAIM + JSON.stringify({ agent, attempt: entry.attempt + 1, head: from, ...(recovery && { recovery }) });
+  const quoted = paths.map((path) => literal(JSON.stringify(path))).join(', ');
   return planned(entry.code, { state: 'In progress', owner: agent, attempt: entry.attempt + 1 }, [
     LOCK,
     'select release_expired_leases();',
     `select (claim_work_item(w.code, ${who}, ${LEASE})).code from work_items w`,
     `where w.code = ${code} and w.state = 'Proposed' and w.attempt = ${entry.attempt}`,
-    `  and ${isLast(CUSTODY, line, 'w.body')} and ${isLast(REVIEW, entry.review.line, 'w.body')}`,
+    `  and ${printsSql(pr.prefix, pr.entries)}`,
+    `  and ${noActiveParentSql(pr.codes)}`,
     `  and not exists (select 1 from work_items o where o.code <> w.code and o.state in ('Claimed', 'In progress') and o.claimed_until > now()`,
-    `    and (o.code = ${literal(record.parent)} or ${hasPrefixSql(samePr, 'o.body')}`,
-    `      or substr(${lastSql(CUSTODY, 'o.body')}, ${CUSTODY.length + 1})::jsonb -> 'paths' ?| array[${record.paths.map(literal).join(', ')}]));`,
+    `    and ${hasPrefixSql('PR-Intake-Key: ', 'o.body')} and (${hasPrefixSql(pr.prefix, 'o.body')}`,
+    `      or exists (select 1 from unnest(array[${quoted}]) q(path) where position(q.path in ${lastSql(CUSTODY, 'o.body')}) > 0)));`,
     `update work_items set ${append([taken])}`,
     `where code = ${code} and state = 'Claimed' and owner_agent_id = ${who} and attempt = ${entry.attempt + 1};`,
     `select (transition_work_item_fenced(code, ${who}, 'In progress', attempt, ${LEASE})).state from work_items`,
@@ -361,14 +466,19 @@ function claim({ input, agent, number, parent, entry, others }) {
 }
 
 const holds = (entry, agent, attempt) => ACTIVE.has(entry.state) && entry.owner === agent && entry.attempt === attempt;
+/** The head the holder started from. */
+const claimedHead = (entry) => entry.claims.at(-1)?.head ?? entry.custody.record.head;
 
 /** Run this on a fresh read immediately before an ordinary, non-force push. */
-function push({ input, agent, parent, entry }) {
+function push({ input, agent, entry, pr }) {
   if (!holds(entry, agent, count(input.attempt, 'attempt'))) return refused('not-the-writer');
-  // The author can take the parent back without asking the custody card.
-  if (parent && ACTIVE.has(parent.state)) return refused('writer-active');
+  if (pr.parentMissing) return refused('parent-card-missing');
+  // The author can take a parent back without asking the custody card, and another scope shares the branch.
+  if (pr.parentActive || pr.entries.some((other) => other !== entry && ACTIVE.has(other.state)))
+    return refused('writer-active');
   const remote = match(SHA, input.observed?.remoteHead, 'observed remote head');
-  return remote === entry.custody.record.head
+  // `pushedSha` is the holder's own earlier push under this claim.
+  return remote === match(SHA, input.pushedSha ?? claimedHead(entry), 'pushed head')
     ? { status: 'clear', reasons: [], code: entry.code }
     : refused('head-moved');
 }
@@ -385,11 +495,12 @@ function release({ input, agent, now, key, entry }) {
   if (seen.headRepository !== REPOSITORY) return refused('wrong-repository');
   if (seen.branch !== previous.branch) return refused('wrong-branch');
   if (seen.remoteHead !== seen.head) return refused('push-not-verified');
-  // What the holder pushed, or the recorded head when giving the work back unchanged. Anything else moved under them.
-  if (match(SHA, input.pushedSha ?? previous.head, 'pushed head') !== seen.head) return refused('head-moved');
-  const moved = seen.head !== previous.head;
+  // What the holder pushed, or the head claimed when giving the work back unchanged. Anything else moved under them.
+  const claimed = claimedHead(entry);
+  if (match(SHA, input.pushedSha ?? claimed, 'pushed head') !== seen.head) return refused('head-moved');
+  const moved = seen.head !== claimed;
   if (moved && !seen.fastForward) return refused('not-fast-forward');
-  if (!moved && seen.tree !== previous.tree) return refused('tree-differs');
+  if (seen.head === previous.head && seen.tree !== previous.tree) return refused('tree-differs');
   if (!READINESS.has(input.readiness)) invalid('readiness');
   const record = {
     ...previous,
@@ -406,7 +517,7 @@ function release({ input, agent, now, key, entry }) {
     attempt,
     deltaAuthors: unique(
       previous.deltaAuthors,
-      moved ? [agent, ...entry.claimants] : [],
+      moved ? [agent, ...entry.claims.map((claim) => claim.agent)] : [],
       uuids(input.coAuthors ?? [], 'co-authors')
     ),
     at: new Date(now).toISOString(),
@@ -423,79 +534,101 @@ function release({ input, agent, now, key, entry }) {
   ]);
 }
 
-/** Append a review or readiness line while the released record and the line it replaces are unchanged. */
-function noteOnRelease(entry, prefix, previousLine, value) {
+/** Append a review or readiness line to a released card while the PR's cards are as they were read. */
+function note(entry, pr, prefix, value, { writerGuard } = {}) {
   const line = prefix + JSON.stringify(value);
+  const code = literal(entry.code);
+  const after = pr.entries.map((one) => (one === entry ? { ...one, lines: [...one.lines, line] } : one));
+  // A readiness line is returned only while nothing has changed since, so a replay cannot toggle on a stale plan.
+  const still = writerGuard
+    ? `${printsSql(pr.prefix, after)} and ${noActiveParentSql(pr.codes)}`
+    : hasLineSql(line, 'body');
   return planned(entry.code, { line }, [
     LOCK,
     `update work_items set ${append([line])}`,
-    `where code = ${literal(entry.code)} and state = 'Proposed' and attempt = ${entry.attempt}`,
-    `  and ${isLast(CUSTODY, entry.custody.line)} and ${isLast(prefix, previousLine)};`,
-    `select code, ${lastSql(prefix, 'body')} as line from work_items where code = ${literal(entry.code)};`,
+    `where code = ${code} and state = 'Proposed' and attempt = ${entry.attempt}`,
+    `  and ${printsSql(pr.prefix, pr.entries)}${writerGuard ? ` and ${noActiveParentSql(pr.codes)}` : ''};`,
+    `select code, case when ${still}`,
+    `  then ${literal(line)} end as line from work_items where code = ${code} and ${hasLineSql(line, 'body')};`,
   ]);
 }
 
-function review({ input, agent, now, entry }) {
+function review({ input, agent, now, entry, pr }) {
   const seen = observation(input.observed);
-  const { record } = entry.custody;
   if (!released(entry)) return refused(ACTIVE.has(entry.state) ? 'writer-active' : 'custody-unknown');
-  const wrong = differences(seen, record);
+  const wrong = differences(seen, pr.candidate);
   if (wrong.length) return refused(...wrong);
-  if (record.deltaAuthors.includes(agent)) return refused('self-review');
+  const { head } = pr.candidate;
+  if (authorsAt(pr.entries, head).includes(agent)) return refused('self-review');
   if (input.verdict !== 'pass' && input.verdict !== 'changes') invalid('verdict');
   const value = {
-    head: record.head,
+    head,
     base: seen.base,
-    scope: record.scope,
+    scope: entry.custody.record.scope,
     verdict: input.verdict,
     reviewer: agent,
     receipt: text(input.receipt, 'receipt'),
     at: new Date(now).toISOString(),
   };
-  const last = entry.review.record;
-  if (last && ['head', 'base', 'reviewer', 'verdict', 'receipt'].every((field) => last[field] === value[field]))
-    return done(entry.code);
-  // Another reviewer's finding is answered by a new head or withdrawn by its author, not outvoted.
-  const standing = new Map(
-    entry.reviews.filter((one) => one.head === value.head).map((one) => [one.reviewer, one.verdict])
-  );
-  if (
-    value.verdict === 'pass' &&
-    [...standing].some(([reviewer, verdict]) => reviewer !== agent && verdict === 'changes')
-  )
-    return refused('unresolved-finding');
-  return noteOnRelease(entry, REVIEW, entry.review.line, value);
+  const mine = entry.reviews.filter((one) => one.head === head && one.reviewer === agent).at(-1);
+  if (mine && ['base', 'verdict', 'receipt'].every((field) => mine[field] === value[field])) return done(entry.code);
+  return note(entry, pr, REVIEW, value);
 }
 
-function ready({ input, agent, now, number, entry }) {
+function ready({ input, agent, now, number, entry, pr }) {
   const seen = observation(input.observed);
-  const { record } = entry.custody;
   if (!released(entry)) return refused(ACTIVE.has(entry.state) ? 'writer-active' : 'custody-unknown');
-  const wrong = differences(seen, record);
+  const wrong = differences(seen, pr.candidate);
   if (wrong.length) return refused(...wrong);
-  const last = entry.ready.record?.head === record.head ? entry.ready.record : null;
-  const value = { head: record.head, base: seen.base, custodian: agent, at: new Date(now).toISOString() };
-  // A hold stays until whoever placed it writes again, or the head changes.
-  if (last?.hold && last.custodian !== agent) return refused('intentionally-unready');
+  const { head } = pr.candidate;
+  const own = entry.ready.record;
+  const value = { head, base: seen.base, custodian: agent, at: new Date(now).toISOString() };
+  // A hold stays until whoever placed it writes again, or that scope's head changes.
+  const heldBySomeone = (one) => {
+    const last = one.ready.record;
+    return Boolean(last?.hold) && (last.head === one.custody.record.head || last.head === head);
+  };
+  if (heldBySomeone(entry) && own.custodian !== agent) return refused('intentionally-unready');
   if (input.hold !== undefined) {
-    return noteOnRelease(entry, READY, entry.ready.line, { ...value, hold: text(input.hold, 'hold') });
+    return note(entry, pr, READY, { ...value, hold: text(input.hold, 'hold') }, { writerGuard: true });
   }
-  if (record.readiness !== 'complete') return refused('intentionally-unready');
-  const verdict = entry.review.record;
-  if (!(verdict?.verdict === 'pass' && verdict.head === record.head)) return refused('review-missing');
-  if (verdict.base !== seen.base) return refused('base-moved');
+  // Every open scope of the PR, not only this one: they all become ready together.
+  const open = pr.handed.filter((one) => one.state !== 'Done');
+  if (pr.parentMissing) return refused('parent-card-missing');
+  if (pr.parentActive || pr.entries.some((one) => ACTIVE.has(one.state))) return refused('writer-active');
+  if (!open.every(released)) return refused('custody-unknown');
+  if (open.some((one) => one !== entry && heldBySomeone(one))) return refused('intentionally-unready');
+  if (open.some((one) => one.custody.record.readiness !== 'complete')) return refused('intentionally-unready');
+  const authors = authorsAt(pr.entries, head);
+  const verdicts = open.map((one) => standing(one, head));
+  if (verdicts.some((one) => one.changes.length)) return refused('unresolved-finding');
+  const passes = verdicts.map((one) => one.passes.filter((pass) => !authors.includes(pass.reviewer)));
+  if (passes.some((one) => !one.length)) return refused('review-missing');
+  if (passes.some((one) => !one.some((pass) => pass.base === seen.base))) return refused('base-moved');
   if (typeof seen.draft !== 'boolean') invalid('observed draft');
   // Someone's toggle landed, whatever reply was lost: nothing left to do.
   if (!seen.draft) return done(entry.code);
   const toggle = `gh pr ready ${number} -R Bohdanus/ph`;
-  if (last && !last.hold && last.base === seen.base) {
-    if (last.custodian === agent) {
-      return planned(entry.code, { line: entry.ready.line }, [readback(`code = ${literal(entry.code)}`)], { toggle });
-    }
-    if (now - Date.parse(last.at) < CUSTODIAN_SILENCE_MS) return refused('another-custodian');
+  const intends = (last) => last && !last.hold && last.head === head && last.base === seen.base;
+  const waiting = open
+    .map((one) => one.ready.record)
+    .some((last) => intends(last) && last.custodian !== agent && now - Date.parse(last.at) < CUSTODIAN_SILENCE_MS);
+  if (waiting) return refused('another-custodian');
+  if (intends(own) && own.custodian === agent) {
+    const { line } = entry.ready;
+    const still = `${printsSql(pr.prefix, pr.entries)} and ${noActiveParentSql(pr.codes)}`;
+    return planned(
+      entry.code,
+      { line },
+      [
+        `select code, case when ${still}`,
+        `  then ${lastSql(READY, 'body')} end as line from work_items where code = ${literal(entry.code)};`,
+      ],
+      { toggle }
+    );
   }
   // Run the toggle only after the readback shows this line: of two workers, one write lands.
-  return { ...noteOnRelease(entry, READY, entry.ready.line, value), toggle };
+  return { ...note(entry, pr, READY, value, { writerGuard: true }), toggle };
 }
 
 const OPERATIONS = { handoff, claim, push, release, review, ready };
@@ -515,9 +648,11 @@ export function planCustody(input, agent, { now = Date.now() } = {}) {
   const scope = input.scopeId == null ? null : match(SCOPE_ID, input.scopeId, 'scope id');
   const key = `${REPOSITORY}#${number}:${parentCode}${scope ? '/' + scope : ''}`;
   const cards = input.cards.map(card);
-  const matching = cards.filter((entry) => entry.lines.has('PR-Intake-Key: ' + key));
+  const matching = cards.filter((entry) => entry.lines.includes('PR-Intake-Key: ' + key));
   if (matching.length > 1) return refused('duplicate-record');
   const [entry] = matching;
+  const pr = pullRequestCards(cards, number);
+  if (pr.entries.some((one) => one.unreadable)) return refused('record-unreadable');
   if (input.op !== 'handoff' && !entry?.custody.record) return refused('no-handoff-record');
   return OPERATIONS[input.op]({
     input,
@@ -528,6 +663,7 @@ export function planCustody(input, agent, { now = Date.now() } = {}) {
     scope,
     parent: cards.find((value) => value.code === parentCode),
     entry,
+    pr,
     others: cards.filter((value) => value !== entry),
   });
 }
