@@ -743,6 +743,65 @@ describe('MobileLayersDrawer', () => {
     expect(updateLayerMock).toHaveBeenCalledWith('upper', { opacity: 0.25 }, SET_LAYER_OPACITY_ACTION);
   });
 
+  it('refuses a failed pointer capture without stranding a gesture, then accepts a fresh one', () => {
+    render(<MobileLayersDrawer isOpen={true} onClose={vi.fn()} />);
+    const slider = screen.getByRole('slider', { name: 'Opacity for Upper' });
+    const capture = vi.fn().mockImplementationOnce(() => {
+      throw new DOMException('Pointer is no longer active', 'NotFoundError');
+    });
+    Object.defineProperty(slider, 'setPointerCapture', { configurable: true, value: capture });
+
+    expect(fireEvent.pointerDown(slider, { pointerId: 1, cancelable: true })).toBe(false);
+    expect(slider).toHaveAttribute('aria-valuetext', '100%');
+    fireEvent.pointerUp(slider, { pointerId: 1 });
+    fireEvent.blur(slider);
+    expect(updateLayerMock).not.toHaveBeenCalled();
+
+    fireEvent.pointerDown(slider, { pointerId: 2 });
+    fireEvent.change(slider, { target: { value: '25' } });
+    fireEvent.pointerUp(slider, { pointerId: 2 });
+    expect(updateLayerMock).toHaveBeenCalledTimes(1);
+    expect(updateLayerMock).toHaveBeenCalledWith('upper', { opacity: 0.25 }, SET_LAYER_OPACITY_ACTION);
+  });
+
+  it('keeps an existing keyboard draft when pointer capture fails', () => {
+    render(<MobileLayersDrawer isOpen={true} onClose={vi.fn()} />);
+    const slider = screen.getByRole('slider', { name: 'Opacity for Upper' });
+    Object.defineProperty(slider, 'setPointerCapture', {
+      configurable: true,
+      value: () => {
+        throw new DOMException('Pointer is no longer active', 'NotFoundError');
+      },
+    });
+    fireEvent.change(slider, { target: { value: '33' } });
+    expect(fireEvent.pointerDown(slider, { pointerId: 1, cancelable: true })).toBe(false);
+    fireEvent.pointerUp(slider, { pointerId: 1 });
+    expect(slider).toHaveAttribute('aria-valuetext', '33%');
+    expect(updateLayerMock).not.toHaveBeenCalled();
+    fireEvent.keyUp(slider, { key: 'ArrowRight' });
+    expect(updateLayerMock).toHaveBeenCalledTimes(1);
+    expect(updateLayerMock).toHaveBeenCalledWith('upper', { opacity: 0.33 }, SET_LAYER_OPACITY_ACTION);
+  });
+
+  it('does not recapture or cancel an already owned pointer on duplicate down', () => {
+    render(<MobileLayersDrawer isOpen={true} onClose={vi.fn()} />);
+    const slider = screen.getByRole('slider', { name: 'Opacity for Upper' });
+    const capture = vi
+      .fn()
+      .mockImplementationOnce(() => undefined)
+      .mockImplementationOnce(() => {
+        throw new DOMException('Duplicate capture', 'NotFoundError');
+      });
+    Object.defineProperty(slider, 'setPointerCapture', { configurable: true, value: capture });
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.change(slider, { target: { value: '42' } });
+    fireEvent.pointerDown(slider, { pointerId: 1 });
+    fireEvent.pointerUp(slider, { pointerId: 1 });
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(updateLayerMock).toHaveBeenCalledTimes(1);
+    expect(updateLayerMock).toHaveBeenCalledWith('upper', { opacity: 0.42 }, SET_LAYER_OPACITY_ACTION);
+  });
+
   it('commits an opacity change on keyboard gesture completion', () => {
     render(<MobileLayersDrawer isOpen={true} onClose={vi.fn()} />);
     const slider = screen.getByRole('slider', { name: 'Opacity for Upper' });
