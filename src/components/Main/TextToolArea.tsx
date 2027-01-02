@@ -317,47 +317,51 @@ export const TextToolArea = ({ className, overlayCtxRef }: TextToolAreaProps) =>
 
     const handlers = {
       onPointerDown: (event: React.PointerEvent<HTMLDivElement>) => {
+        // Only the press that starts a gesture counts. A second finger or button must not move the point the release is
+        // measured from, or act on other text; it goes straight to the box hook, which refuses it (PEWORK-2234).
+        if (event.button !== 0 || isMouseDownRef.current) {
+          pointerHandlers.onPointerDown(event);
+          return;
+        }
         pressRef.current = { x: event.clientX, y: event.clientY };
-        if (event.button === 0) {
-          const layer = textLayerUnder(event);
-          const target = layer && textLayerEditTarget(layer, documentFrame);
-          // Text that cannot be edited refuses the press. Falling through would place new text the
-          // user did not ask for, and commit any open draft on the way.
-          if (layer && !target) {
-            // Keeps the focus, and so the caret, in an open draft's editor.
-            event.preventDefault();
-            event.currentTarget.style.cursor = 'not-allowed';
-            reportCommandRefusal(
-              textLayerEditRefusal(layer),
-              commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
-            );
-            return;
-          }
-          clearCommandStatus();
-          event.currentTarget.style.cursor = '';
-          // A committed text layer is an entry point, not a fresh placement. Hydrate its source into
-          // canvas space before the rect hook sees this press so the overlay can select the existing
-          // characters and the next commit carries the original layer's position.
-          if (target && !args.rect) {
-            // The pointer began on the canvas before the contenteditable existed. Suppress the
-            // browser's default focus/selection from that same mouse or touch press; the one-shot
-            // focus request below places the caret after the overlay mounts.
-            event.preventDefault();
-            if (setActiveLayer(target.layerId) === false) return;
-            beginTextLayerEdit(target.layerId);
-            setToolArgs(target.args, {
-              persistSettings: false,
-              isDocumentBacked: true,
-              documentBackedLayerId: target.layerId,
-            });
-            requestTextEditFocus({
-              kind: 'point',
-              layerId: target.layerId,
-              clientX: event.clientX,
-              clientY: event.clientY,
-            });
-            return;
-          }
+        const layer = textLayerUnder(event);
+        const target = layer && textLayerEditTarget(layer, documentFrame);
+        // Text that cannot be edited refuses the press. Falling through would place new text the
+        // user did not ask for, and commit any open draft on the way.
+        if (layer && !target) {
+          // Keeps the focus, and so the caret, in an open draft's editor.
+          event.preventDefault();
+          event.currentTarget.style.cursor = 'not-allowed';
+          reportCommandRefusal(
+            textLayerEditRefusal(layer),
+            commandStatusScope({ documentId, documentRevision, branchRevision, historyIndex, activeLayerId })
+          );
+          return;
+        }
+        clearCommandStatus();
+        event.currentTarget.style.cursor = '';
+        // A committed text layer is an entry point, not a fresh placement. Hydrate its source into
+        // canvas space before the rect hook sees this press so the overlay can select the existing
+        // characters and the next commit carries the original layer's position.
+        if (target && !args.rect) {
+          // The pointer began on the canvas before the contenteditable existed. Suppress the
+          // browser's default focus/selection from that same mouse or touch press; the one-shot
+          // focus request below places the caret after the overlay mounts.
+          event.preventDefault();
+          if (setActiveLayer(target.layerId) === false) return;
+          beginTextLayerEdit(target.layerId);
+          setToolArgs(target.args, {
+            persistSettings: false,
+            isDocumentBacked: true,
+            documentBackedLayerId: target.layerId,
+          });
+          requestTextEditFocus({
+            kind: 'point',
+            layerId: target.layerId,
+            clientX: event.clientX,
+            clientY: event.clientY,
+          });
+          return;
         }
         pointerHandlers.onPointerDown(event);
       },
