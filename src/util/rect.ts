@@ -168,8 +168,8 @@ export function keepTurnedBoxStill(before: RectXY, after: RectXY, angle: number)
 
 /**
  * The canvas-space box a text layer's raster has to cover: the box the text is laid out in, or, turned about its centre,
- * the whole pixels around it as it is drawn. A linear transform is measured from the layer's origin, so `origin` keeps
- * that corner and only the far edges move.
+ * the whole pixels around it as it is drawn. A linear transform is measured from the layer's origin, so a turned box keeps
+ * the corner `origin` while it still fits from there; a box that has grown past it moves the corner rather than be cut.
  */
 export function textRasterBox(box: RectXY, angle: number, origin: Point | null = null): RectXY {
   const sorted = sortRect(box);
@@ -185,8 +185,11 @@ export function textRasterBox(box: RectXY, angle: number, origin: Point | null =
   const ys = corners.map((corner) => corner.y);
   // Float error must not add a pixel to a quarter turn.
   const slack = 1e-6;
-  const x1 = origin ? origin.x : Math.floor(Math.min(...xs) + slack);
-  const y1 = origin ? origin.y : Math.floor(Math.min(...ys) + slack);
+  const left = Math.floor(Math.min(...xs) + slack);
+  const top = Math.floor(Math.min(...ys) + slack);
+  const x1 = origin ? Math.min(origin.x, left) : left;
+  const y1 = origin ? Math.min(origin.y, top) : top;
+  // A box with no width turns into one with no height, and a canvas needs a pixel of each.
   const x2 = Math.max(Math.ceil(Math.max(...xs) - slack), x1 + 1);
   const y2 = Math.max(Math.ceil(Math.max(...ys) - slack), y1 + 1);
   return { x1, y1, x2, y2 };

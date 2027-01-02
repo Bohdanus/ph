@@ -1222,8 +1222,12 @@ describe('calculateNewRect', () => {
       }
     });
 
-    it('keeps the corner a transform is measured from', () => {
-      expect(textRasterBox(line, 90, { x: 100, y: 200 })).toEqual({ x1: 100, y1: 200, x2: 270, y2: 370 });
+    it('keeps the corner a transform is measured from while the turned box fits from there', () => {
+      expect(textRasterBox(line, 90, { x: 100, y: 60 })).toEqual({ x1: 100, y1: 60, x2: 270, y2: 370 });
+    });
+
+    it('moves that corner rather than cut a turned box that has grown past it', () => {
+      expect(textRasterBox(line, 90, { x: 250, y: 200 })).toEqual({ x1: 230, y1: 70, x2: 270, y2: 370 });
     });
   });
 
