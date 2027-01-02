@@ -552,13 +552,45 @@ describe('scopes of one PR share its branch', () => {
     expect((await onB('ready', THREE)).reasons).toEqual(['intentionally-unready']);
     // Only the scope that holds lifts it, and then both scopes are ready together.
     await apply(await plan('ready', ONE));
-    expect((await onB('ready', ONE)).toggle).toBe('gh pr ready 7 -R Bohdanus/ph');
+    // The lift was its own step: nothing was marked ready yet.
+    const marked = await onB('ready', ONE);
+    expect(marked.toggle).toBe('gh pr ready 7 -R Bohdanus/ph');
+    await apply(marked);
     expect((await onB('ready', THREE)).reasons).toEqual(['another-custodian']);
 
     await find(ONE, 'PEMSG-9: found after all');
     await apply(await plan('claim', THREE));
     expect((await onB('ready', THREE)).reasons).toEqual(['writer-active']);
   });
+
+  for (const [label, holderOfB] of [
+    ['one holder', ONE],
+    ['two holders', TWO],
+  ]) {
+    it(`lifts the holds of both scopes at one head with ${label}, and only then is ready`, async () => {
+      await handOff();
+      await handOffSecondScope();
+      await passOn(plan, THREE);
+      await passOn(onB, THREE);
+      await apply(await plan('ready', ONE, { hold: 'waiting on a prerequisite' }));
+      await apply(await onB('ready', holderOfB, { hold: 'waiting on a prerequisite' }));
+      if (holderOfB !== ONE) expect((await onB('ready', ONE)).reasons).toEqual(['intentionally-unready']);
+
+      const lift = await plan('ready', ONE);
+      expect(lift.toggle).toBeUndefined();
+      expect((await apply(lift))[0].line).toBe(lift.expect.line);
+      // Lifting is not readiness, which still sees the other scope's hold.
+      expect((await plan('ready', ONE)).reasons).toEqual(['intentionally-unready']);
+
+      const other = await onB('ready', holderOfB);
+      expect(other.toggle).toBeUndefined();
+      await apply(other);
+      // Neither lift made anyone the custodian.
+      const marked = await plan('ready', THREE);
+      expect(marked.toggle).toBe('gh pr ready 7 -R Bohdanus/ph');
+      expect((await apply(marked))[0].line).toBe(marked.expect.line);
+    });
+  }
 
   it('is not ready while another scope was handed off unfinished', async () => {
     await handOff({ readiness: 'incomplete' });

@@ -592,6 +592,9 @@ function ready({ input, agent, now, number, entry, pr }) {
   if (input.hold !== undefined) {
     return note(entry, pr, READY, { ...value, hold: text(input.hold, 'hold') }, { writerGuard: true });
   }
+  // Lifting one's own hold asks nothing of the other scopes, or two held scopes could never be lifted. It is not an
+  // intent to mark the PR ready: that is the next call, which checks every scope.
+  if (heldBySomeone(entry)) return note(entry, pr, READY, { ...value, lifted: true });
   // Every open scope of the PR, not only this one: they all become ready together.
   const open = pr.handed.filter((one) => one.state !== 'Done');
   if (pr.parentMissing) return refused('parent-card-missing');
@@ -609,7 +612,7 @@ function ready({ input, agent, now, number, entry, pr }) {
   // Someone's toggle landed, whatever reply was lost: nothing left to do.
   if (!seen.draft) return done(entry.code);
   const toggle = `gh pr ready ${number} -R Bohdanus/ph`;
-  const intends = (last) => last && !last.hold && last.head === head && last.base === seen.base;
+  const intends = (last) => last && !last.hold && !last.lifted && last.head === head && last.base === seen.base;
   const waiting = open
     .map((one) => one.ready.record)
     .some((last) => intends(last) && last.custodian !== agent && now - Date.parse(last.at) < CUSTODIAN_SILENCE_MS);
