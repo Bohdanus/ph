@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { constants } from 'node:os';
-import { mkdirSync, writeFileSync, realpathSync } from 'node:fs';
+import { closeSync, ftruncateSync, mkdirSync, openSync, realpathSync, renameSync, rmSync, writeSync } from 'node:fs';
 import path from 'node:path';
 
 import { reservePort, resolvePort } from './port.mjs';
@@ -269,13 +269,51 @@ export async function runPlaywright(args, options = {}) {
   faultPoint('mid-suite');
   return completion;
 }
-function writeRunRecord(record, target = RUN_RECORD) {
-  try {
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, `${JSON.stringify(record, null, 2)}\n`);
-  } catch (error) {
-    console.error(`${PREFIX} could not record the run: ${error instanceof Error ? error.message : String(error)}`);
-  }
+
+/**
+ * This run's record at the shared `target`. A run records its outcome after it has given the slots back, when a newer
+ * run may already have started. So each run puts a new file at the path and later rewrites that file through its own
+ * descriptor: once a newer run has replaced it, those writes no longer reach the path. There is no read-then-write.
+ */
+function openRunRecord(target) {
+  let fd = null;
+  const attempt = (write) => {
+    try {
+      write();
+    } catch (error) {
+      console.error(`${PREFIX} could not record the run: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  };
+  const rewrite = (record) => {
+    const data = Buffer.from(`${JSON.stringify(record, null, 2)}\n`);
+    ftruncateSync(fd, 0);
+    for (let at = 0; at < data.length;) at += writeSync(fd, data, at, data.length - at, at);
+  };
+  return {
+    create: (record) =>
+      attempt(() => {
+        const staged = `${target}.${process.pid}.tmp`;
+        mkdirSync(path.dirname(target), { recursive: true });
+        fd = openSync(staged, 'w');
+        rewrite(record);
+        try {
+          renameSync(staged, target);
+        } catch {
+          // Windows refuses to rename over a file that another run still holds open.
+          rmSync(target, { force: true });
+          renameSync(staged, target);
+        }
+      }),
+    update: (record) =>
+      attempt(() => {
+        if (fd !== null) rewrite(record);
+      }),
+    close: () =>
+      attempt(() => {
+        if (fd !== null) closeSync(fd);
+        fd = null;
+      }),
+  };
 }
 
 export async function run(argv, options = {}) {
@@ -412,7 +450,8 @@ export async function run(argv, options = {}) {
     lock: lockInfo,
     startedAt: new Date().toISOString(),
   };
-  writeRunRecord(runRecord, runRecordPath);
+  const recordFile = openRunRecord(runRecordPath);
+  recordFile.create(runRecord);
   log(
     `${PREFIX} run and lock status recorded in ${runRecordPath === RUN_RECORD ? path.relative(REPO_ROOT, runRecordPath) : runRecordPath}`
   );
@@ -431,7 +470,7 @@ export async function run(argv, options = {}) {
       },
     };
     runRecord = { ...runRecord, queued: false, lock: lockInfo };
-    writeRunRecord(runRecord, runRecordPath);
+    recordFile.update(runRecord);
     log(PREFIX + ' run is unprotected because process-group registration failed');
   };
   lock?.onLost?.((reason) => {
@@ -442,7 +481,7 @@ export async function run(argv, options = {}) {
       classes: { suite: classState('suite'), e2e: classState('e2e'), heavy: classState('heavy') },
     };
     runRecord = { ...runRecord, lock: lockInfo, lockLostAt: new Date().toISOString() };
-    writeRunRecord(runRecord, runRecordPath);
+    recordFile.update(runRecord);
     log(PREFIX + ' lock lost (' + reason + '); the suite is stopping and the run record was updated');
   });
 
@@ -486,17 +525,15 @@ export async function run(argv, options = {}) {
       releaseError = diagnostic(error);
       log(`${PREFIX} releasing the lock failed too: ${releaseError}`);
     } finally {
-      writeRunRecord(
-        {
-          ...runRecord,
-          lock: lockInfo,
-          exitCode: failure ? null : code,
-          ...(failure && { error: failure.message }),
-          ...(releaseError && { releaseError }),
-          finishedAt: new Date().toISOString(),
-        },
-        runRecordPath
-      );
+      recordFile.update({
+        ...runRecord,
+        lock: lockInfo,
+        exitCode: failure ? null : code,
+        ...(failure && { error: failure.message }),
+        ...(releaseError && { releaseError }),
+        finishedAt: new Date().toISOString(),
+      });
+      recordFile.close();
     }
   }
   return code;
