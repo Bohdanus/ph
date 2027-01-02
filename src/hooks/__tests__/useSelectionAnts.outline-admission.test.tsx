@@ -244,3 +244,45 @@ describe('a committed raster outline the page will not admit yet', () => {
     expect(isCached(second)).toBe(true);
   });
 });
+
+// A cached outline is proof of a mask's payload only for a record the miss path would also accept.
+describe('a record that is not a selection mask', () => {
+  type Mask = NonNullable<Selection['rasterMask']>;
+  const read = vi.fn((value: number) => value);
+  const spoiled: [string, (mask: Mask) => Mask][] = [
+    ['an extra field', (mask) => ({ ...mask, extra: true }) as Mask],
+    ['another prototype', (mask) => Object.assign(Object.create({ other: true }), mask) as Mask],
+    [
+      'a width that is not listed',
+      (mask) => Object.defineProperty({ height: mask.height, data: mask.data }, 'width', { value: mask.width }) as Mask,
+    ],
+    [
+      'a width behind a getter',
+      (mask) =>
+        Object.defineProperty({ height: mask.height, data: mask.data }, 'width', {
+          enumerable: true,
+          get: () => read(mask.width),
+        }) as Mask,
+    ],
+  ];
+
+  it.each(spoiled)('paints nothing with %s, whether or not its payload is cached', (_label, spoilMask) => {
+    const selection = rasterSelection('spoiled');
+    const broken = { ...selection, rasterMask: spoilMask(selection.rasterMask) };
+    read.mockClear();
+
+    const cold = mount([broken]);
+    paintOneFrame();
+    expect(cold.ctx.drawImage).not.toHaveBeenCalled();
+    cold.unmount();
+
+    mount([selection]).unmount();
+    expect(isCached(selection)).toBe(true);
+    const warm = mount([broken]);
+    paintOneFrame();
+
+    expect(warm.ctx.drawImage).not.toHaveBeenCalled();
+    expect(outlinesOf(selection)).toHaveLength(1);
+    expect(read).not.toHaveBeenCalled();
+  });
+});

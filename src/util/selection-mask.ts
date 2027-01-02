@@ -39,6 +39,11 @@ function isPlainDataObject(value: unknown, requiredKeys: readonly string[]): val
   );
 }
 
+/** Whether `value` is a plain record of exactly a mask's three own fields. Reads no field and decodes nothing. */
+export function hasRasterSelectionMaskShape(value: unknown): boolean {
+  return isPlainDataObject(value, ['width', 'height', 'data']);
+}
+
 /**
  * Validate the JSON-safe representation before history accepts or decodes it.
  * The encoded byte count is exact, so an oversized or truncated payload cannot make

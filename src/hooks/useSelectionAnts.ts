@@ -5,7 +5,11 @@ import { type DocumentFrame, documentToCanvasPoint } from '../contexts/document-
 import { clearCanvasBackingStore, resetOverlayAlpha } from '../util/canvas.ts';
 import { antsScales, DASH_LENGTH, GAP_LENGTH, LINE_WIDTH, SPEED } from './useAnts.ts';
 import { readSelectionDragPreview } from './selection-drag-preview.ts';
-import { readRasterSelectionBoundary, MAX_RASTER_SELECTION_PIXELS } from '../util/selection-mask.ts';
+import {
+  hasRasterSelectionMaskShape,
+  readRasterSelectionBoundary,
+  MAX_RASTER_SELECTION_PIXELS,
+} from '../util/selection-mask.ts';
 import { pageView } from '../contexts/open-physical-scope.ts';
 import { retireCanvas } from '../contexts/retire-canvas.ts';
 
@@ -254,6 +258,8 @@ function buildSelectionOutline(
 
 /** The cached outline of a committed mask: nothing is decoded and nothing is allocated. */
 function cachedSelectionOutline(mask: RasterSelectionMask): SelectionRasterOutline | null {
+  // The same data and size prove the payload, not the record: anything else goes to the miss path, which refuses it.
+  if (!hasRasterSelectionMaskShape(mask)) return null;
   const entries = selectionOutlineCache.get(mask.data);
   const cached = entries?.find((entry) => entry.width === mask.width && entry.height === mask.height);
   if (!cached || !entries) return null;
