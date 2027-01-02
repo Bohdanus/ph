@@ -1,6 +1,7 @@
 import { restoreToolRasterBacking } from './raster-processor-backing.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
 import { retireCanvas } from './retire-canvas.ts';
+import { createPresentationCanvas } from './presentation-canvas.ts';
 import { FreshBacking } from './physical-backing-custody.ts';
 import { getWorkspaceLedger } from './open-admission-gate.ts';
 import { captureDataToken, checkDataToken } from '../engine/workspace/session-identity.ts';
@@ -224,19 +225,6 @@ export type LayerEditParams = {
 
 /** A change made to a Background's pixels as it becomes an ordinary layer. `null` abandons the conversion. */
 export type BackgroundEdit = (raster: BitmapSource, bounds: Pos) => { canvas: OffscreenCanvas; args: ToolArgs } | null;
-
-function createPresentationCanvas(width: number, height: number): OffscreenCanvas | HTMLCanvasElement {
-  const safeWidth = Math.max(1, Math.ceil(width));
-  const safeHeight = Math.max(1, Math.ceil(height));
-  if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(safeWidth, safeHeight);
-  if (typeof document !== 'undefined') {
-    const canvas = document.createElement('canvas');
-    canvas.width = safeWidth;
-    canvas.height = safeHeight;
-    return canvas;
-  }
-  throw new Error('No canvas implementation is available for a document transform');
-}
 
 function transformLayerForDocument(
   layer: Layer,
