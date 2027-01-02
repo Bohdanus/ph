@@ -147,7 +147,7 @@ const laplacianFrom = (gaussian: Plane[]): Float32Array[] => {
   const out: Float32Array[] = [];
   for (let l = 0; l < last; l++) {
     const up = expand(gaussian[l + 1], gaussian[l].width, gaussian[l].height);
-    const band = new Float32Array(up.length);
+    const band = up; // expand owns this buffer; each element is read before it is overwritten.
     for (let i = 0; i < band.length; i++) band[i] = gaussian[l].data[i] - up[i];
     out.push(band);
   }
@@ -218,29 +218,32 @@ export const fastLocalLaplacian = (
   const inputPyramid = gaussianPyramid({ width, height, data: clean }, levels);
   const inputLaplacian = laplacianFrom(inputPyramid);
 
-  // Anchor Laplacian pyramids, level-major so the interpolation below reads contiguous arrays.
-  const anchorLaplacian: Float32Array[][] = [];
+  // Only adjacent anchors contribute to a coefficient. Keep one previous pyramid while
+  // constructing the next; each output coefficient is written when its pair is present.
+  if (Number.isNaN(anchors)) throw new TypeError('localLaplacian: invalid anchor index');
+  const outLaplacian = inputPyramid.map((level) => new Float32Array(level.width * level.height));
   const remapped = new Float32Array(count);
+  let previous: Float32Array[] | undefined;
   for (let j = 0; j < anchors; j++) {
     const g = rangeLo + j * step;
     for (let i = 0; i < count; i++) remapped[i] = g + localLaplacianRemap(clean[i] - g, sigmaR, gain, options.remap);
-    anchorLaplacian.push(laplacianFrom(gaussianPyramid({ width, height, data: remapped }, levels)));
-  }
-
-  const outLaplacian: Float32Array[] = [];
-  for (let l = 0; l < levels; l++) {
-    const level = inputPyramid[l];
-    const size = level.width * level.height;
-    const out = new Float32Array(size);
-    const s = strengths[l];
-    for (let i = 0; i < size; i++) {
-      const position = clampTo((level.data[i] - rangeLo) / step, anchors - 1);
-      const j = Math.min(Math.floor(position), anchors - 2);
-      const t = position - j;
-      const boosted = anchorLaplacian[j][l][i] * (1 - t) + anchorLaplacian[j + 1][l][i] * t;
-      out[i] = inputLaplacian[l][i] + s * (boosted - inputLaplacian[l][i]);
+    const currentAnchor = laplacianFrom(gaussianPyramid({ width, height, data: remapped }, levels));
+    if (previous) {
+      for (let l = 0; l < levels; l++) {
+        const level = inputPyramid[l];
+        const s = strengths[l];
+        for (let i = 0; i < level.data.length; i++) {
+          const position = clampTo((level.data[i] - rangeLo) / step, anchors - 1);
+          if (Number.isNaN(position)) throw new TypeError('localLaplacian: invalid anchor index');
+          const selected = Math.min(Math.floor(position), anchors - 2);
+          if (selected !== j - 1) continue;
+          const t = position - selected;
+          const boosted = previous[l][i] * (1 - t) + currentAnchor[l][i] * t;
+          outLaplacian[l][i] = inputLaplacian[l][i] + s * (boosted - inputLaplacian[l][i]);
+        }
+      }
     }
-    outLaplacian.push(out);
+    previous = currentAnchor;
   }
 
   // Collapse coarse to fine.
@@ -252,7 +255,7 @@ export const fastLocalLaplacian = (
   for (let l = levels - 2; l >= 0; l--) {
     const target = inputPyramid[l];
     const up = expand(current, target.width, target.height);
-    const merged = new Float32Array(up.length);
+    const merged = up;
     for (let i = 0; i < merged.length; i++) merged[i] = outLaplacian[l][i] + up[i];
     current = { width: target.width, height: target.height, data: merged };
   }
