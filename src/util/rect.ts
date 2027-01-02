@@ -314,7 +314,7 @@ export const calculateNewRect = (
     if (!isParagraph && rect.y1 !== rect.y2) {
       const centred = (rect.y1 + rect.y2 - lineBox) / 2;
       top = isTurned ? centred : clampEdge(centred, imageSize.height);
-      right = Math.max(rect.x1, rect.x2) + inset;
+      right = Math.max(draft.x2, Math.max(rect.x1, rect.x2) + inset);
     }
     const oneLine = { ...draft, x2: right, y1: top, y2: top + lineBox };
     // Measured from the dragged box, so widening to the minimum is held still along with the new height.

@@ -593,6 +593,13 @@ describe('calculateNewRect', () => {
     expect(emptied('point', 0, below - 200, below + 100)).toMatchObject({ y1: below - 65, y2: below - 35 });
     // Nor is it cut at the right edge.
     expect(emptied('point', 0, 100, 220, 20, imageSize.width + 40)).toMatchObject({ x1: 39, x2: imageSize.width + 41 });
+    // A box wholly left of the canvas is held at its edge, never turned inside out.
+    const outside = calculateNewRect(
+      { ...baseArgs, text: '', rect: { x1: -300, y1: 100, x2: -200, y2: 220 } } as TextToolArgs,
+      makeCanvasRef(0),
+      imageSize
+    )!;
+    expect(outside.x2).toBeGreaterThanOrEqual(outside.x1);
     // A click has no height, and its line starts where it was pressed.
     expect(emptied('point', 0, 100, 100)).toMatchObject({ y1: 100, y2: 130 });
     // A paragraph box is the one the user dragged, and fills from its top.
