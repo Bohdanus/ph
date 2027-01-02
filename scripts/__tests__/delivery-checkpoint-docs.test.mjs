@@ -71,7 +71,7 @@ describe('delivery checkpoint instructions', () => {
         /confirms? that a CI run covers that head/i,
         /records? why none does/i,
         /without waiting for (?:the )?result/i,
-        /qualifying|full[^.]{0,60}CI|CI[^.]{0,60}(?:qualifying|full)/i,
+        /\b(?:qualifying|qualified|full|complete|required)\b[^.]{0,80}\b(?:PR )?CI(?: run| trigger)?\b|\b(?:PR )?CI(?: run| trigger)?\b[^.]{0,80}\b(?:qualifying|qualified|full|complete|required)\b/i,
       ])
     ).toBe(true);
   });
