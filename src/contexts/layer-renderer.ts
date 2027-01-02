@@ -14,6 +14,7 @@ import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from '
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
 import { retireCanvas } from './retire-canvas.ts';
 import { retireScratch } from './retire-scratch.ts';
+import { pageView } from './open-physical-scope.ts';
 import { resizeBackingPeakBytes, type BackingSize } from './backing-resize.ts';
 import { sourceIdentity } from './paint-view.ts';
 import {
@@ -597,7 +598,8 @@ function releaseRenderScratch(surface: SnapshotSurface | null): void {
  * Gives back one of the two surfaces a presentation draw owns (its staging canvas and its snapshot), verifying both axes.
  * A surface that will not empty still holds its pixels, so it stays owed to the page as an exact receipt (the page
  * refuses heavy work beside it until a retry confirms it) and the answer is false. True means it is empty. The two
- * surfaces that check a cached shape bitmap keep the unverified release their own tests describe.
+ * surfaces that check a cached shape bitmap keep the unverified release of their own tests when they are done; only a
+ * failure to make one goes through here.
  */
 function retireRenderSurface(surface: { width: number; height: number } | null): boolean {
   if (!surface) return true;
@@ -1004,7 +1006,7 @@ function prepareLayersPaintAttempt(
             if (
               requireVisibleLayerBitmaps ||
               preparation.requireComplete ||
-              (purpose === 'export' && hasLostRaster(layer))
+              (purpose === 'export' && (hasLostRaster(layer) || pageView().hasUnsettledMemory()))
             ) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;

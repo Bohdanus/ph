@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { drawLayerSource } from '../layer-renderer.ts';
+import { drawLayerSource, drawLayersToCanvas } from '../layer-renderer.ts';
+import { documentFrameFromSize } from '../document-frame.ts';
 import type { Layer } from '../layer-types.ts';
 import { pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { PixelContext } from '../../__tests__/fixtures/pixelCanvas.ts';
@@ -42,6 +43,10 @@ const plan = {
   fillThrows: new Set<number>(),
   /** `${surface}:${side}`: taking a size on that side throws. */
   sizeRefused: new Set<string>(),
+  /** The next this many fills, on any surface, throw. */
+  failFills: 0,
+  /** What emptying a surface that has been filled does: the surface a shape was drawn on. */
+  refuseFilled: null as Mode | null,
 };
 
 const refusing = (surface: number, sides: readonly Side[], mode: Mode) => {
@@ -49,6 +54,8 @@ const refusing = (surface: number, sides: readonly Side[], mode: Mode) => {
 };
 
 class Surface extends TrackedCanvas {
+  filled = false;
+
   constructor(width: number, height: number) {
     super(width, height);
     for (const side of ['width', 'height'] as const) {
@@ -61,7 +68,8 @@ class Surface extends TrackedCanvas {
             this.record(`set-${side}:${value}`);
             throw new Error(`surface ${this.index} refused a ${side} of ${value}`);
           }
-          const mode = value === 0 && !plan.healed ? (plan.modes.get(`${this.index}:${side}`) ?? 'healthy') : 'healthy';
+          const refusal = plan.modes.get(`${this.index}:${side}`) ?? (this.filled ? plan.refuseFilled : null);
+          const mode = value === 0 && !plan.healed ? (refusal ?? 'healthy') : 'healthy';
           if (mode === 'healthy') {
             own.set!.call(this, value);
             return;
@@ -77,7 +85,8 @@ class Surface extends TrackedCanvas {
     }
     const fill = this.ctx.fillRect.bind(this.ctx);
     this.ctx.fillRect = (...args: Parameters<typeof fill>) => {
-      if (plan.fillThrows.has(this.index)) throw new Error('draw refused');
+      this.filled = true;
+      if (plan.fillThrows.has(this.index) || plan.failFills-- > 0) throw new Error('draw refused');
       fill(...args);
     };
   }
@@ -100,6 +109,8 @@ beforeEach(() => {
   plan.noDrawImage.clear();
   plan.fillThrows.clear();
   plan.sizeRefused.clear();
+  plan.failFills = 0;
+  plan.refuseFilled = null;
   // The pixel double draws a filled rectangle but has no `strokeRect`, which a rectangle shape also calls.
   Object.defineProperty(PixelContext.prototype, 'strokeRect', { configurable: true, value: () => undefined });
   made = installTrackedCanvas();
@@ -496,4 +507,57 @@ describe('a cached bitmap that holds the shape and nothing else', () => {
     expect(made).toHaveLength(3);
     expect(owed()).toBe(false);
   });
+});
+
+describe('a file written while the surface of a sharp render is owed', () => {
+  /** A target that takes the renderer's staging and restore, and does not have to be a DOM canvas. */
+  const exportTarget = () =>
+    Object.assign(new Surface(WIDTH, HEIGHT), {
+      getAttribute: () => null,
+      setAttribute() {},
+      removeAttribute() {},
+      style: {},
+    }) as unknown as HTMLCanvasElement;
+  const frame = documentFrameFromSize({ width: WIDTH, height: HEIGHT });
+  const render = (purpose: 'display' | 'export') =>
+    drawLayersToCanvas(exportTarget(), [shapeLayer()], frame, undefined, 1, false, purpose);
+
+  it('control: makes the raster again and writes the layer when the surface emptied', () => {
+    plan.failFills = 1;
+
+    expect(render('export')).toBe(true);
+
+    expect(owed()).toBe(false);
+  });
+
+  it.each(['ignored', 'thrown'] as const)(
+    'is refused rather than written without the layer when the surface %s on emptying',
+    (mode) => {
+      plan.failFills = 1;
+      plan.refuseFilled = mode;
+
+      expect(render('export')).toBe(false);
+
+      expect(owed()).toBe(true);
+      expect(pageRefusesHeavyWork()).toBe(true);
+
+      plan.healed = true;
+      expect(pageView().retryUnsettledMemory()).toBe(false);
+      expect(owed()).toBe(false);
+      // Asked again, the file is written with the layer.
+      expect(render('export')).toBe(true);
+    }
+  );
+
+  it.each(['ignored', 'thrown'] as const)(
+    'keeps what it can on the display when the surface %s on emptying',
+    (mode) => {
+      plan.failFills = 1;
+      plan.refuseFilled = mode;
+
+      expect(render('display')).toBe(true);
+
+      expect(owed()).toBe(true);
+    }
+  );
 });
