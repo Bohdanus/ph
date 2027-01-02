@@ -323,7 +323,7 @@ node scripts/king-pr-intake.mjs SNAPSHOT.json
 To turn that report into tickets (the coordination loop's job, once per normal run), use the handoff. It plans and prints SQL; it runs nothing.
 
 1. `node scripts/king-pr-intake.mjs --cards-sql PEWORK-12,...` prints a read-only query; name the parent cards your leads use. Run it, and take `cards` and `cardTotal` from its result.
-2. `gh pr list -R Bohdanus/ph --state open --limit 200 --json <fields in --help>` gives `pullRequests`; record the limit used. Take `originTip` and `mirrorTip` from `git ls-remote <remote> refs/heads/main`.
+2. `gh pr list -R Bohdanus/ph --state open --limit 500 --json <fields in --help>` gives `pullRequests`; record the limit used. Take `originTip` and `mirrorTip` from `git ls-remote <remote> refs/heads/main`.
 3. For each PR you have actually checked, add one evidence row: `number`, `observedHeadSha`, `kind`, the `ancestry` receipt, and a `lead` (parent card, scope, receipts, changed paths). A title is never evidence of kind or scope.
 4. `node scripts/king-pr-intake.mjs --handoff AGENT_UUID INPUT.json` prints `actions` with their `sql`, plus `held` and `skipped`. Run each statement as printed; sending one again after a lost reply does nothing. Read a new card back and check that it is `Proposed`, unowned and returned by the picking query above.
 

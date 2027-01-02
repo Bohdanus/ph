@@ -177,7 +177,6 @@ function laneFor({ pr, facts, markerCards, cardsComplete, checks, mergeable, tip
   // An independent review of this exact head, scope and base.
   const reviewHolds = reviewsThisHead && independent && review.baseSha === pr.baseSha;
   const defect = findingState(finding, pr, scope);
-  if (defect === 'finding-incomplete') return ['unknown', defect];
   const redOnThisBase =
     ci?.headSha === head && ci.baseSha === pr.baseSha && ci.state === 'attributable-red' && isText(ci.receipt);
   const repair =

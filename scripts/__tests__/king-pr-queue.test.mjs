@@ -219,7 +219,7 @@ describe('PR review queue lanes', () => {
       'finding that names no base',
       { handoff: handoff(), finding: { headSha: head, receipt: 'r' } },
       {},
-      'unknown:finding-incomplete',
+      'needs-review:review',
     ],
     [
       'reviewed and green with a finding that names no base',
