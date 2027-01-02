@@ -8,6 +8,9 @@
  * canvas, so a render that is queued behind a switch still draws the photo it was asked for. The key carries the session
  * and document ids, so a closed or replaced photo's thumbnail cannot pass to another.
  *
+ * WHEN THE PAGE IS BUSY (PEWORK-2228) no copy is taken and the paint is not marked as failed: once the page lets go, the
+ * caller renders again and the paint then on the canvas is copied.
+ *
  * WHO FREES THE COPY. This module makes each copy, so it frees it: once the copy is replaced, its photo is closed or the
  * carousel goes, and the last encode reading it has given it back (`ThumbnailRequest.borrow`). The document canvas and
  * any other source are never touched.
@@ -20,7 +23,13 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useEditorWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { paintedDocument } from '../../contexts/painted-document.ts';
 import { isSecondPhotoOpenFeatureEnabled } from '../../contexts/second-photo-open-admission.ts';
-import { releaseCanvas, thumbnailSize, usePhotoThumbnails, type ThumbnailRequest } from './photoThumbnail.ts';
+import {
+  pageStart,
+  releaseCanvas,
+  thumbnailSize,
+  usePhotoThumbnails,
+  type ThumbnailRequest,
+} from './photoThumbnail.ts';
 
 type Session = Readonly<{ id: string; data: Readonly<{ documentId: string }> }>;
 
@@ -60,6 +69,12 @@ export class Derivatives {
   /** By photo, the paint that could not be copied: trying it on every commit would allocate again each time. */
   private failedPaints = new Map<string, number>();
   private listeners = new Set<() => void>();
+  private readonly page: ReturnType<typeof pageStart>;
+
+  /** `onPageFree` is called after a copy was refused by a busy page and the page may be free: `update` is due again. */
+  constructor(onPageFree: () => void = () => {}) {
+    this.page = pageStart(onPageFree);
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -79,6 +94,7 @@ export class Derivatives {
       queueMicrotask(() => {
         if (this.holders > 0) return;
         this.failedPaints.clear();
+        this.page.cancel();
         this.replace(new Map());
       });
     };
@@ -88,8 +104,11 @@ export class Derivatives {
   private replace(next: ReadonlyMap<string, Copy>): void {
     const dropped = [...this.copies].filter(([key, copy]) => next.get(key) !== copy);
     this.copies = next;
-    for (const listener of this.listeners) listener();
-    for (const [, copy] of dropped) copy.retire();
+    try {
+      for (const listener of this.listeners) listener();
+    } finally {
+      for (const [, copy] of dropped) copy.retire();
+    }
   }
 
   /** Drops the copies of photos that are gone, and takes a new one of `active` if `canvas` shows a paint not yet seen. */
@@ -107,8 +126,16 @@ export class Derivatives {
     if (active && canvas && painted && painted.documentId === liveId && active.data.documentId === liveId) {
       const key = thumbnailKey(active);
       const tried = next.get(key)?.version === painted.paint || this.failedPaints.get(key) === painted.paint;
-      const copy = tried ? null : shrink(canvas);
-      if (!tried && !copy) this.failedPaints.set(key, painted.paint);
+      const release = tried ? null : this.page.claim();
+      let copy: HTMLCanvasElement | null = null;
+      if (release) {
+        try {
+          copy = shrink(canvas);
+        } finally {
+          release();
+        }
+        if (!copy) this.failedPaints.set(key, painted.paint);
+      }
       if (copy) {
         next.set(key, {
           id: key,
@@ -157,7 +184,8 @@ function shrink(canvas: HTMLCanvasElement): HTMLCanvasElement | null {
 export function useWorkspaceThumbnails(sessions: readonly Session[], paused: boolean): ReadonlyMap<string, string> {
   const owner = useEditorWorkspace();
   const [store] = useStore();
-  const [derivatives] = useState(() => new Derivatives());
+  const [, setPageFreed] = useState(0);
+  const [derivatives] = useState(() => new Derivatives(() => setPageFreed((count) => count + 1)));
   const enabled = isSecondPhotoOpenFeatureEnabled() || sessions.length > 1;
   useEffect(() => derivatives.hold(), [derivatives]);
   // After every commit: the canvas area paints in a layout effect, which has run by now, and the store, which this reads,
