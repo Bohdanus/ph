@@ -150,24 +150,41 @@ export function boxBlur(image: BoxBlurImage, radius: number, mask?: Uint8Array |
     }
 
     for (let x = 0; x < width; x++) {
+      const p = y * width + x;
+      const o = p * 4;
+      const m = mask === undefined ? 255 : mask[p];
+      if (m === 0) {
+        outData[o] = data[o];
+        outData[o + 1] = data[o + 1];
+        outData[o + 2] = data[o + 2];
+        outData[o + 3] = data[o + 3];
+        continue;
+      }
+
       const sumA = columnSums[x * 4];
       const sumR = columnSums[x * 4 + 1];
       const sumG = columnSums[x * 4 + 2];
       const sumB = columnSums[x * 4 + 3];
 
-      const o = (y * width + x) * 4;
       // Colour is computed even when the output alpha rounds to 0; only an all-transparent
       // window keeps the source colour.
       const halfSumA = Math.floor(sumA / 2);
-      const filtered = [
-        sumA === 0 ? data[o] : Math.floor((sumR + halfSumA) / sumA),
-        sumA === 0 ? data[o + 1] : Math.floor((sumG + halfSumA) / sumA),
-        sumA === 0 ? data[o + 2] : Math.floor((sumB + halfSumA) / sumA),
-        Math.floor((sumA + halfWindowArea) / windowArea),
-      ];
-      const m = mask === undefined ? 255 : mask[y * width + x];
-      for (let c = 0; c < 4; c++) {
-        outData[o + c] = Math.floor((data[o + c] * (255 - m) + filtered[c] * m + 127) / 255);
+      const filteredR = sumA === 0 ? data[o] : Math.floor((sumR + halfSumA) / sumA);
+      const filteredG = sumA === 0 ? data[o + 1] : Math.floor((sumG + halfSumA) / sumA);
+      const filteredB = sumA === 0 ? data[o + 2] : Math.floor((sumB + halfSumA) / sumA);
+      const filteredA = Math.floor((sumA + halfWindowArea) / windowArea);
+
+      if (m === 255) {
+        outData[o] = filteredR;
+        outData[o + 1] = filteredG;
+        outData[o + 2] = filteredB;
+        outData[o + 3] = filteredA;
+      } else {
+        const keep = 255 - m;
+        outData[o] = Math.floor((data[o] * keep + filteredR * m + 127) / 255);
+        outData[o + 1] = Math.floor((data[o + 1] * keep + filteredG * m + 127) / 255);
+        outData[o + 2] = Math.floor((data[o + 2] * keep + filteredB * m + 127) / 255);
+        outData[o + 3] = Math.floor((data[o + 3] * keep + filteredA * m + 127) / 255);
       }
     }
   }
