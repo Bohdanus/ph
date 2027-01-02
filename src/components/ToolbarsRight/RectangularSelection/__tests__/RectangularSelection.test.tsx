@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import userEvent from '@testing-library/user-event';
 import type { Selection } from '../../../../contexts/general-types.ts';
@@ -64,12 +64,36 @@ vi.mock('../../../../contexts/useSelectionClipboard.ts', () => ({
   }),
 }));
 
-vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
-  useCurrentTool: () => ({
-    getToolArgs: () => rectangularToolArgs,
-    patchToolArgs: patchToolArgsMock,
-  }),
-}));
+/** Publishes a write the bar did not make; `reload` also moves `toolArgsSourceRevision`, as a hydration does. */
+const publisher = vi.hoisted(() => ({ external: (_patch: object, _reload?: boolean) => {} }));
+
+vi.mock('../../../../contexts/useCurrentTool.tsx', async () => {
+  const { useState } = await import('react');
+  return {
+    useCurrentTool: () => {
+      // Real state, so an accepted write repaints the bar under the React compiler as it does in the app.
+      const [toolArgs, setArgs] = useState(() => ({ ...rectangularToolArgs }));
+      const [revision, setRevision] = useState(0);
+      const publish = (patch: object) => {
+        Object.assign(rectangularToolArgs, patch);
+        setArgs({ ...rectangularToolArgs });
+      };
+      publisher.external = (patch, reload) => {
+        publish(patch);
+        if (reload) setRevision((previous) => previous + 1);
+      };
+
+      return {
+        getToolArgs: () => toolArgs,
+        patchToolArgs: (toolName: string, patch: object) => {
+          patchToolArgsMock(toolName, patch);
+          publish(patch);
+        },
+        toolArgsSourceRevision: revision,
+      };
+    },
+  };
+});
 
 function resetStoreState(overrides: Partial<typeof storeState> = {}) {
   Object.assign(storeState, {
@@ -479,6 +503,114 @@ describe('RectangularSelection toolbar', () => {
       expect(document.activeElement).toBe(screen.getByLabelText('Style'));
       await user.tab();
       expect(document.activeElement).toBe(document.body);
+    });
+  });
+
+  describe('numeric field drafts', () => {
+    const field = (name: string) => screen.getByLabelText(name) as HTMLInputElement;
+    const enter = (name: string, value: string) => fireEvent.change(field(name), { target: { value } });
+
+    beforeEach(() => {
+      rectangularToolArgs.style = 'fixed-size';
+    });
+
+    it('lets a field be cleared and retyped, keeping the accepted value meanwhile', () => {
+      render(<RectangularSelection />);
+
+      enter('Width', '');
+
+      expect(field('Width').value).toBe('');
+      expect(patchToolArgsMock).not.toHaveBeenCalled();
+      expect(screen.getByText('Click to place a 100 x 100 rectangle.')).toBeInTheDocument();
+
+      enter('Width', '250');
+
+      expect(patchToolArgsMock).toHaveBeenCalledExactlyOnceWith('rectangular-selection', { fixedWidth: 250 });
+      expect(field('Width')).toHaveValue(250);
+    });
+
+    it('lets 0.5 be typed over a ratio of 1', async () => {
+      rectangularToolArgs.style = 'fixed-ratio';
+      const user = userEvent.setup();
+      render(<RectangularSelection />);
+
+      await user.clear(field('Ratio'));
+      await user.type(field('Ratio'), '0.5');
+
+      expect(field('Ratio')).toHaveValue(0.5);
+      expect(patchToolArgsMock).toHaveBeenCalledExactlyOnceWith('rectangular-selection', { fixedRatio: 0.5 });
+    });
+
+    it('replaces both extents with 640 x 480, publishing only valid values', async () => {
+      const user = userEvent.setup();
+      render(<RectangularSelection />);
+
+      await user.clear(field('Width'));
+      await user.type(field('Width'), '640');
+      await user.clear(field('Height'));
+      await user.type(field('Height'), '480');
+
+      expect(rectangularToolArgs).toMatchObject({ fixedWidth: 640, fixedHeight: 480 });
+      expect(patchToolArgsMock.mock.calls.map(([, patch]) => Object.values(patch as object)[0])).toEqual([
+        6, 64, 640, 4, 48, 480,
+      ]);
+    });
+
+    it('restores the accepted value on blur or Enter, and normalizes a valid one', () => {
+      render(<RectangularSelection />);
+
+      for (const value of ['', '0', '2001', '1.5']) {
+        enter('Width', value);
+        expect(field('Width').value, value).toBe(value);
+        fireEvent.blur(field('Width'));
+        expect(field('Width').value, value).toBe('100');
+      }
+      enter('Height', '0');
+      fireEvent.keyDown(field('Height'), { key: 'Enter' });
+      expect(field('Height').value).toBe('100');
+      expect(patchToolArgsMock).not.toHaveBeenCalled();
+
+      enter('Width', '0300');
+      fireEvent.blur(field('Width'));
+      expect(field('Width').value).toBe('300');
+    });
+
+    it('abandons the incomplete text on Escape without rolling back an accepted value', () => {
+      render(<RectangularSelection />);
+      enter('Width', '640');
+      enter('Width', '');
+
+      fireEvent.keyDown(field('Width'), { key: 'Escape' });
+
+      expect(field('Width')).toHaveValue(640);
+      expect(patchToolArgsMock).toHaveBeenCalledExactlyOnceWith('rectangular-selection', { fixedWidth: 640 });
+      expect(dispatchMock).not.toHaveBeenCalled();
+    });
+
+    it('drops the draft when the style changes', () => {
+      render(<RectangularSelection />);
+      enter('Width', '');
+
+      act(() => publisher.external({ style: 'fixed-ratio' }));
+      act(() => publisher.external({ style: 'fixed-size' }));
+
+      expect(field('Width')).toHaveValue(100);
+    });
+
+    it('drops the draft when the accepted value is changed or reloaded from elsewhere', () => {
+      render(<RectangularSelection />);
+      enter('Width', '');
+
+      act(() => publisher.external({ fixedWidth: 320 }));
+      expect(field('Width')).toHaveValue(320);
+      // The value the draft was made against coming back does not bring the draft back.
+      act(() => publisher.external({ fixedWidth: 100 }));
+      expect(field('Width')).toHaveValue(100);
+
+      enter('Width', '');
+      act(() => publisher.external({}, true));
+      expect(field('Width')).toHaveValue(100);
+      expect(patchToolArgsMock).not.toHaveBeenCalled();
     });
   });
 });
