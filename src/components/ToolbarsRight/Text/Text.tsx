@@ -390,7 +390,7 @@ const Text: React.FC<{}> = () => {
     const editsActiveLayer =
       activeTextLayer !== null && (Boolean(editingLayerId) || startsAtTextOrigin(activeTextLayer, measuredRect, frame));
     // Asked here too, so Apply names the reason; History redraws the layer at the screen's scale.
-    if (!textRasterFits(pos, measuredRect, dpr)) {
+    if (!canCommitEmptyEdit && !textRasterFits(pos, measuredRect, dpr)) {
       return reportCommandRefusal(TURNED_TEXT_TOO_LARGE, scope);
     }
     if (editsActiveLayer && activeLayer && activeTextLayer) {

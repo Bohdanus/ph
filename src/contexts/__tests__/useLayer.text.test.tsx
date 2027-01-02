@@ -1230,6 +1230,20 @@ describe('useLayers text commit idempotency boundary', () => {
     // Turned between the quarters it covers 25M pixels, 100M at the screen's scale.
     expect(commit(makeTextArgs({ rect: line, angle: 45, editingLayerId: 'mock-layer-1' }))).toBeNull();
     expect(createLayerSource).toHaveBeenCalledTimes(1);
+
+    // A conversion keeps the raster and shrinks the box in it, so nothing new is asked for, however large.
+    const large = makeTextArgs({ rect: { x1: 0, y1: 0, x2: 5000, y2: 4000 }, editingLayerId: 'mock-layer-1' });
+    expect(commit(large)).not.toBeNull();
+    const held = result.current.store.layers['mock-layer-1']!;
+    let converted: unknown;
+    act(() => {
+      converted = result.current.layers.replaceLayerSource('mock-layer-1', {
+        kind: 'tool',
+        args: { ...(makeTextArgs() as TextToolArgs), rect: { x1: 0, y1: 0, x2: 100, y2: 50 } },
+        pos: { ...held.pos },
+      });
+    });
+    expect(converted).not.toBeNull();
     vi.unstubAllGlobals();
   });
 
