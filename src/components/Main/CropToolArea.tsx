@@ -35,6 +35,15 @@ import { useRectDragClaim } from '../../hooks/useRectDragClaim.ts';
 import { foregroundPageOperationHeld } from '../../contexts/foreground-authority.ts';
 import { useDisplayBackingRevision } from '../../contexts/display-backing.ts';
 import { effectiveViewZoom } from '../../contexts/view-state.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
+import { getWorkspaceLedger } from '../../contexts/open-admission-gate.ts';
+import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
+import {
+  checkedMul,
+  type WorkspaceMemoryLedger,
+  workspaceMemoryHasAllocation,
+} from '../../engine/memory/architecture-workspace-memory-ledger.ts';
+import { reserveForHolder, type HolderLease, type PendingHolder } from '../../engine/memory/workspace-holder-lease.ts';
 
 type cropToolAreaProps = {
   className?: string;
@@ -226,6 +235,41 @@ function getRecoveryPreviewBackingScale(frame: DocumentFrame, dpr: number): numb
     else high = middle;
   }
   return low;
+}
+
+/** What a retained preview owns: its composed source, the canvas on screen, and the ledger charge for the two. */
+type PreviewHold = {
+  source: HTMLCanvasElement;
+  /** Null once the canvas on screen has passed to another hold, which then answers for it. */
+  shown: HTMLCanvasElement | null;
+  /** Backing size both canvases are charged for. */
+  width: number;
+  height: number;
+  /** The layers on show, once a composition of them has been presented. */
+  layers: unknown;
+  ledger: WorkspaceMemoryLedger | null;
+  lease: HolderLease | null;
+};
+
+/**
+ * Shrinks both backings, then returns their charge. While a reset is unconfirmed the charge stays and the page keeps
+ * the obligation, so no further heavy work is admitted.
+ */
+function retirePreview(held: PreviewHold): void {
+  pageView().retire(held, () => {
+    for (const canvas of [held.source, held.shown]) {
+      if (!canvas) continue;
+      canvas.width = 1;
+      canvas.height = 1;
+      if (canvas.width > 1 || canvas.height > 1) return false;
+    }
+    const { lease, ledger } = held;
+    if (!lease || !ledger) return true;
+    // A release with an unknown effect is not sent again: the ledger says whether it took.
+    if (lease.state === 'uncertain') return !workspaceMemoryHasAllocation(ledger, held);
+    lease.release();
+    return true;
+  });
 }
 
 /**
@@ -502,14 +546,17 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
   }, [rect]);
 
   const recoveryPreviewCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const recoveryPreviewSourceCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const previewHoldRef = useRef<PreviewHold | null>(null);
+  const [previewRetry, setPreviewRetry] = useState(0);
   const guideSampleCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const renderedRecoveryPreviewRef = useRef<{ frame: DocumentFrame; backingScale: number } | null>(null);
   const [renderedRecoveryPreview, setRenderedRecoveryPreview] = useState<{
     frame: DocumentFrame;
     backingScale: number;
   } | null>(null);
-  const [cropGuideSample, setCropGuideSample] = useState<CropGuideSample | null>(null);
+  // Kept with the photo it was read from, so a switch shows the neutral colour rather than the last photo's.
+  const [guideSample, setGuideSample] = useState<{ documentId: string; sample: CropGuideSample } | null>(null);
+  const cropGuideSample = guideSample && guideSample.documentId === documentId ? guideSample.sample : null;
   const retainedFrame = useMemo(
     () => getHistoryFrameBounds(history, historyIndex, currentFrame),
     [currentFrame, history, historyIndex]
@@ -545,80 +592,171 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     ? getRecoveryPreviewBackingScale(recoveryPreviewFrame, dpr)
     : 1;
 
+  // Optional presentation: it takes the page before it allocates, and gives way to whatever already holds it.
   useEffect(() => {
-    if (!recoveryPreviewFrame) {
-      renderedRecoveryPreviewRef.current = null;
-      const sourceCanvas = recoveryPreviewSourceCanvasRef.current;
-      if (sourceCanvas) {
-        // A crop can remain mounted while undo removes the last retained area. Drop its potentially
-        // large backing store instead of holding it for the rest of the tool session.
-        sourceCanvas.width = 1;
-        sourceCanvas.height = 1;
-        sourceCanvas.removeAttribute('data-hidpi-ratio');
-      }
-      return;
-    }
     const previewCanvas = recoveryPreviewCanvasRef.current;
-    if (!previewCanvas) return;
-    const sourceCanvas = (recoveryPreviewSourceCanvasRef.current ??= document.createElement('canvas'));
-
-    const presentPreview = () => {
-      const previewContext = previewCanvas.getContext('2d');
-      if (!previewContext) return false;
-      if (previewCanvas.width !== sourceCanvas.width) previewCanvas.width = sourceCanvas.width;
-      if (previewCanvas.height !== sourceCanvas.height) previewCanvas.height = sourceCanvas.height;
-      previewContext.setTransform(1, 0, 0, 1, 0, 0);
-      previewContext.drawImage(sourceCanvas, 0, 0);
-      // The main canvas already shows this portion. Clear it so semi-transparent layers are not
-      // composited twice; only retained pixels beyond the current frame belong on this overlay.
-      previewContext.setTransform(recoveryPreviewBackingScale, 0, 0, recoveryPreviewBackingScale, 0, 0);
-      previewContext.clearRect(
-        currentFrame.x - recoveryPreviewFrame.x,
-        currentFrame.y - recoveryPreviewFrame.y,
-        currentFrame.width,
-        currentFrame.height
-      );
-      previewContext.setTransform(1, 0, 0, 1, 0, 0);
-      return true;
+    const dropHeld = () => {
+      const held = previewHoldRef.current;
+      if (!held) return;
+      previewHoldRef.current = null;
+      renderedRecoveryPreviewRef.current = null;
+      setRenderedRecoveryPreview(null);
+      retirePreview(held);
     };
-
-    // Keep the composed source uncut. The visible preview clears the current frame to avoid
-    // double-compositing, but a later frame shrink can expose pixels that were cleared during the
-    // previous crop. Recopying from this source restores those pixels without recomposing when a
-    // subsequent composition fails.
-    const composed = drawLayersToCanvas(
-      sourceCanvas,
-      getSortedLayersArray(layers),
-      recoveryPreviewFrame,
-      undefined,
-      recoveryPreviewBackingScale
-    );
-    if (!composed) {
-      const previous = renderedRecoveryPreviewRef.current;
-      if (
-        previous &&
-        previous.backingScale === recoveryPreviewBackingScale &&
-        isEqual(previous.frame, recoveryPreviewFrame)
-      )
-        presentPreview();
-      return;
+    // The crop no longer has anything to show, or the element it was shown on has gone.
+    if (!recoveryPreviewFrame || previewHoldRef.current?.shown !== previewCanvas) dropHeld();
+    if (!recoveryPreviewFrame || !previewCanvas) return;
+    const hideUnlessCurrent = () => {
+      if (previewHoldRef.current?.layers !== layers) previewCanvas.style.visibility = 'hidden';
+    };
+    const release = pageView().holdHeavy('crop retained preview', { optional: true });
+    if (!release) {
+      hideUnlessCurrent();
+      return pageView().watchIdle({}, () => setPreviewRetry((count) => count + 1));
     }
+    let pending: PendingHolder | null = null;
+    let next: PreviewHold | null = null;
+    // Makes `hold` the owner of what is on screen. The one it replaces gives up its source and its charge.
+    const keep = (hold: PreviewHold) => {
+      const old = previewHoldRef.current;
+      previewHoldRef.current = hold;
+      if (!old || old === hold) return;
+      old.shown = null;
+      retirePreview(old);
+    };
+    try {
+      const size = documentFrameSize(recoveryPreviewFrame);
+      const width = Math.round(size.width * recoveryPreviewBackingScale);
+      const height = Math.round(size.height * recoveryPreviewBackingScale);
+      let held = previewHoldRef.current;
+      let sameSize = held !== null && held.width === width && held.height === height;
+      const ledger = held ? held.ledger : getWorkspaceLedger();
+      if (ledger) {
+        // Kept: the source and the shown canvas. Transient: the renderer's three surfaces of the same size.
+        const bytes = checkedMul(checkedMul(width, height), 4);
+        const reserve = (kept: number) => reserveForHolder(ledger, kept, checkedMul(bytes, 3));
+        let granted = reserve(sameSize && held?.lease ? 0 : checkedMul(bytes, 2));
+        // A preview of another size is held until its successor is shown, unless the two do not fit together.
+        if (!granted.ok && held && !sameSize) {
+          dropHeld();
+          held = null;
+          sameSize = false;
+          granted = reserve(checkedMul(bytes, 2));
+        }
+        if (!granted.ok) {
+          hideUnlessCurrent();
+          return;
+        }
+        pending = granted.pending;
+      }
+      if (pageView().hasUnsettledMemory()) return;
+      next =
+        held && sameSize
+          ? held
+          : {
+              source: document.createElement('canvas'),
+              shown: previewCanvas,
+              width,
+              height,
+              layers: null,
+              ledger,
+              lease: null,
+            };
+      const sourceCanvas = next.source;
 
-    if (!presentPreview()) return;
-    const previous = renderedRecoveryPreviewRef.current;
-    const rendered =
-      previous && previous.backingScale === recoveryPreviewBackingScale && isEqual(previous.frame, recoveryPreviewFrame)
+      const presentPreview = () => {
+        const previewContext = previewCanvas.getContext('2d');
+        if (!previewContext) return false;
+        if (previewCanvas.width !== sourceCanvas.width) previewCanvas.width = sourceCanvas.width;
+        if (previewCanvas.height !== sourceCanvas.height) previewCanvas.height = sourceCanvas.height;
+        previewContext.setTransform(1, 0, 0, 1, 0, 0);
+        previewContext.drawImage(sourceCanvas, 0, 0);
+        // The main canvas already shows this portion. Clear it so semi-transparent layers are not
+        // composited twice; only retained pixels beyond the current frame belong on this overlay.
+        previewContext.setTransform(recoveryPreviewBackingScale, 0, 0, recoveryPreviewBackingScale, 0, 0);
+        previewContext.clearRect(
+          currentFrame.x - recoveryPreviewFrame.x,
+          currentFrame.y - recoveryPreviewFrame.y,
+          currentFrame.width,
+          currentFrame.height
+        );
+        previewContext.setTransform(1, 0, 0, 1, 0, 0);
+        previewCanvas.style.visibility = '';
+        return true;
+      };
+
+      // Keep the composed source uncut. The visible preview clears the current frame to avoid
+      // double-compositing, but a later frame shrink can expose pixels that were cleared during the
+      // previous crop. Recopying from this source restores those pixels without recomposing when a
+      // subsequent composition fails.
+      const composed = drawLayersToCanvas(
+        sourceCanvas,
+        getSortedLayersArray(layers),
+        recoveryPreviewFrame,
+        undefined,
+        recoveryPreviewBackingScale
+      );
+      const previous = renderedRecoveryPreviewRef.current;
+      const samePreview =
+        previous !== null &&
+        previous.backingScale === recoveryPreviewBackingScale &&
+        isEqual(previous.frame, recoveryPreviewFrame);
+      if (!composed) {
+        if (samePreview) presentPreview();
+      }
+      const presented = composed && presentPreview();
+      // With nothing shown before it, even a failed composition is kept: its canvases have to be answered for.
+      if (presented || !previewHoldRef.current) keep(next);
+      if (!presented) return;
+      next.layers = layers;
+      const rendered = samePreview
         ? previous
         : { frame: recoveryPreviewFrame, backingScale: recoveryPreviewBackingScale };
-    renderedRecoveryPreviewRef.current = rendered;
-    setRenderedRecoveryPreview(rendered);
-  }, [currentFrame, hasPaintedRect, layers, recoveryPreviewBackingScale, recoveryPreviewFrame]);
+      renderedRecoveryPreviewRef.current = rendered;
+      setRenderedRecoveryPreview(rendered);
+    } finally {
+      let charged = true;
+      if (pending && next && !next.lease) {
+        const acquired = pending.acquire(next);
+        if (acquired.ok) next.lease = acquired.lease;
+        else {
+          console.error('The crop preview could not be charged', acquired.message);
+          pending.fail();
+          charged = false;
+        }
+      } else pending?.fail();
+      if (next && next === previewHoldRef.current) {
+        if (!charged) dropHeld();
+      } else if (next) {
+        // Composed and not shown: the canvas on screen still belongs to the preview it shows.
+        next.shown = null;
+        retirePreview(next);
+      }
+      release();
+    }
+  }, [currentFrame, hasPaintedRect, layers, previewRetry, recoveryPreviewBackingScale, recoveryPreviewFrame]);
+
+  // The preview element can leave the page with the tool, so its owner is kept here rather than read from the ref.
+  useEffect(
+    () => () => {
+      const held = previewHoldRef.current;
+      previewHoldRef.current = null;
+      if (held) retirePreview(held);
+    },
+    []
+  );
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       const documentCanvas = canvasRef.current;
-      if (!documentCanvas || !totalSize.width || !totalSize.height) {
-        setCropGuideSample(null);
+      // A canvas still holding another photo's paint is not read.
+      if (
+        !documentCanvas ||
+        !totalSize.width ||
+        !totalSize.height ||
+        isPaintedForOtherDocument(documentCanvas, documentId)
+      ) {
+        setGuideSample(null);
         return;
       }
 
@@ -643,13 +781,13 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         context.clearRect(0, 0, width, height);
         context.drawImage(documentCanvas, 0, 0, width, height);
         const imageData = context.getImageData(0, 0, width, height);
-        setCropGuideSample({ data: imageData.data, width, height });
+        setGuideSample({ documentId, sample: { data: imageData.data, width, height } });
       } catch {
-        setCropGuideSample(null);
+        setGuideSample(null);
       }
     });
     return () => cancelAnimationFrame(frame);
-  }, [canvasRef, dpr, layers, totalSize.height, totalSize.width]);
+  }, [canvasRef, documentId, dpr, layers, totalSize.height, totalSize.width]);
 
   const paintedCropRect = painted ? sortRoundRect(painted.rect) : null;
   const cropGuideColor = useMemo(
