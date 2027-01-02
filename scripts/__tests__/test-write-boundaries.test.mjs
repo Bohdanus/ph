@@ -822,6 +822,11 @@ const REVIEWED = {
       'Pure functions over in-memory dispatch snapshots built inside each test; nothing touches the filesystem, the network or a subprocess.',
     patterns: '',
   },
+  'repository-roles.test.mjs': {
+    scope:
+      'Pure functions over URL strings and remote lists written in the test; nothing touches the filesystem, the network or a subprocess.',
+    patterns: '',
+  },
   'mirror-ff.test.mjs': {
     scope:
       'Git is an injected fake that records its calls and answers from a table; nothing touches a repository, the network or a subprocess, and no push can happen.',
