@@ -49,3 +49,16 @@ jobs:
         env:
           PG_BIN: /usr/lib/postgresql/17/bin
         run: node --test scripts/integration/append-only-guards.integration.mjs
+
+      # Historical baseline only. This branch is not the final integrated qualification workflow.
+      - name: Verify and load pinned custody baseline
+        run: |
+          echo '2652960c416d857f5c2b91a92ce38148d5475b0be67640fbfbb13cae87dfb27c  scripts/integration/king-pr-custody-two-session.integration.mjs' | sha256sum --check
+          git fetch --no-tags --depth=1 origin 97a6105b87a319d6dfe456886fc986ea0ddfc312 b0145e8d1793f5a7345f4340259f43178d02d297
+          test "$(git rev-parse --verify '97a6105b87a319d6dfe456886fc986ea0ddfc312^{commit}')" = 97a6105b87a319d6dfe456886fc986ea0ddfc312
+          test "$(git rev-parse --verify 'b0145e8d1793f5a7345f4340259f43178d02d297^{commit}')" = b0145e8d1793f5a7345f4340259f43178d02d297
+
+      - name: Native custody and dependency baseline
+        env:
+          PG_BIN: /usr/lib/postgresql/17/bin
+        run: node --test scripts/integration/king-pr-custody-two-session.integration.mjs
