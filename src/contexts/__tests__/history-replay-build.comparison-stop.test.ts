@@ -200,6 +200,30 @@ describe('buildHistoryReplay: a switch whose comparison failed', () => {
     expect(ran).toEqual(['new:a', 'new:b', 'old:a']);
   });
 
+  it('ends the replay of the timeline before the switch at the first step that would be lost, and refuses as lost, not unchecked', () => {
+    script.timelines.set(oldTimeline, timeline('old', ['a', 'b', 'c']));
+    script.idleOnSmallerRaster.mockImplementation(({ historyId }) => historyId !== 'c');
+    script.worksOnlyOutside.mockImplementation(({ historyId }) => historyId === 'a');
+    const error = refusal();
+    expect(error).toBeInstanceOf(RasterFrameMismatchError);
+    expect(error).toMatchObject({ unchecked: false });
+    expect(script.worksOnlyOutside).toHaveBeenCalledTimes(1);
+    expect(ran).toEqual(['new:a', 'new:b', 'old:a']);
+    // Ending it was the answer, not a failure to report.
+    expect(console.error).not.toHaveBeenCalled();
+  });
+
+  it('keeps comparing the steps before a lost one, and a step that is not lost does not end the replay', () => {
+    script.timelines.set(newTimeline, timeline('new', ['a', 'b', 'c']));
+    script.timelines.set(oldTimeline, timeline('old', ['a', 'b', 'c']));
+    script.idleOnSmallerRaster.mockImplementation(() => true);
+    script.worksOnlyOutside.mockImplementation(({ historyId }) => historyId === 'c');
+    const error = refusal();
+    expect(error).toMatchObject({ unchecked: false });
+    expect(script.worksOnlyOutside).toHaveBeenCalledTimes(3);
+    expect(ran).toEqual(['new:a', 'new:b', 'new:c', 'old:a', 'old:b', 'old:c']);
+  });
+
   it('does not hold up a switch that compares nothing for memory that was owed before it', () => {
     oweMemory();
     expect(pageView().hasUnsettledMemory()).toBe(true);

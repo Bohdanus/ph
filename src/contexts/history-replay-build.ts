@@ -69,10 +69,13 @@ function lostWork(
       if (present && !lost) {
         lost = worksOnlyOutside(step, present);
         stopIfOwed();
+        // One step that would be lost refuses the switch, whatever the rest of the timeline does: its steps need not run.
+        if (lost) throw new Error('A step of the switch would be lost');
       }
     });
   } catch (error) {
-    reportQuietly('History replay: checking a switch against the timeline before it failed', error);
+    // The answer was found, and the replay ended on purpose: nothing failed.
+    if (!lost) reportQuietly('History replay: checking a switch against the timeline before it failed', error);
     return lost ? 'lost' : 'unchecked';
   }
   return lost ? 'lost' : null;
