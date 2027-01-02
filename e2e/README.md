@@ -260,7 +260,8 @@ the port, the base URL actually under test, the output directory, and the exit
 code. A run that rejects records `error` and a null exit code; an `--output` that
 cannot be read as one directory records a null output directory and
 `outputDirUnknown`. It is **gitignored and machine-local by design** (`.kilo/` holds nothing
-durable), it is a single overwritten slot rather than an archive, and
+durable), it is a single overwritten slot rather than an archive (it belongs to the run
+that started last, so an earlier run that finishes later does not overwrite it), and
 `npm run test:e2e:clean` deliberately leaves it, because it must outlive the
 `test-results/` it points at. The same numbers are on stdout.
 

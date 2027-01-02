@@ -110,11 +110,16 @@ sub wait_for_group_absence {
 sub stop_group {
   if ($pgid && $pgid > 1) {
     return 1 if group_is_absent($pgid);
-    return 0 unless group_identity_matches();
+    # Without a proven leader nothing may be signalled, but a group that is present is not yet a group that stays.
+    # The wrapper asks for release as soon as the leader has exited, while members killed with it can still be
+    # exiting, or dead and waiting for init to reap them; both count as members. Watch, without signalling, for a
+    # bounded time, and keep the record only if the group is still there. The wrapper waits longer than this.
+    return wait_for_group_absence($pgid, 5) unless group_identity_matches();
     my $term_sent = kill 'TERM', -$pgid;
     return 0 unless $term_sent || $! == ESRCH;
     return 1 if wait_for_group_absence($pgid, 5);
-    return 0 unless group_identity_matches();
+    # The leader can have exited during the wait (it kills its own group): same rule, watch and do not signal.
+    return wait_for_group_absence($pgid, 1) unless group_identity_matches();
     # PH_FAULT is the existing child-only test fault mechanism. Skipping this
     # signal lets the integration test prove that a live group keeps its record.
     if (($ENV{PH_FAULT} // '') ne 'keeper-before-sigkill') {
