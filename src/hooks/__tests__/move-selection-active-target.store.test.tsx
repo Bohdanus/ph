@@ -1,13 +1,11 @@
 /**
- * PEWORK-2311: the selection Move hooks take the layer that was active when their handler was rendered and do not
- * compare it with the layer the Store has accepted as active. Focus alone changes no history, layer or selection
- * reference, so their staleness checks cannot see it. An old press goes on to move the former layer; an old nudge reads
- * its pixels and is then refused by the layer writer.
+ * PEWORK-2311: the selection Move hooks take the layer that was active when their handler was rendered. Focus alone changes no
+ * history, layer or selection reference, so their other staleness checks cannot see that the Store has accepted another active
+ * layer; the hooks compare it themselves, before anything is read, claimed or captured. An old press or nudge therefore does
+ * nothing for the former layer, and a gesture that was already accepted on it stays pinned to it.
  *
  * The witness is CONTROLLED: the focus change and the old handler run inside one `act`, so React cannot render between
  * them. Whether a native input can arrive in that window is not established here.
- *
- * `it.fails` holds the correct behaviour that fails today; turn it into `it` with the repair.
  */
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
@@ -250,9 +248,9 @@ describe('selection Move when focus changed after its handlers were rendered', (
     expect([at(ids.a, 12, 12), at(ids.b, 12, 12), at(ids.b, 21, 14)]).toEqual([RED, BLUE, CLEAR]);
   });
 
-  // The layer writer refuses a commit whose render no longer has the accepted active layer, so the nudge records
-  // nothing. The nudge hook itself does not look, and reads A's pixels first.
-  it('already records nothing for an old nudge: the writer refuses the commit for A', async () => {
+  // The nudge returns before it reads a pixel, so it never reaches the layer writer (which would refuse a commit whose
+  // render no longer has the accepted active layer); the reads themselves are counted by the next case.
+  it('records nothing for an old nudge', async () => {
     const ids = await mount();
     const { reads: _before, ...untouched } = observe(ids);
 
@@ -262,7 +260,7 @@ describe('selection Move when focus changed after its handlers were rendered', (
     expect(after).toEqual(untouched);
   });
 
-  it.fails("wrongly reads A's pixels on an old nudge after B is accepted as active", async () => {
+  it('reads nothing of A on an old nudge after B is accepted as active', async () => {
     const ids = await mount();
     const untouched = observe(ids);
 
@@ -271,19 +269,16 @@ describe('selection Move when focus changed after its handlers were rendered', (
     expect(observe(ids)).toEqual(untouched);
   });
 
-  it.fails(
-    'wrongly claims the gesture and captures the pointer for A on an old press after B is accepted',
-    async () => {
-      const ids = await mount();
-      const untouched = observe(ids);
+  it('claims no gesture and captures no pointer for A on an old press after B is accepted', async () => {
+    const ids = await mount();
+    const untouched = observe(ids);
 
-      await beforeTheRender(focus(ids.b), () => pointerEvent('pointerDown', PRESS.x, PRESS.y));
+    await beforeTheRender(focus(ids.b), () => pointerEvent('pointerDown', PRESS.x, PRESS.y));
 
-      expect(observe(ids)).toEqual(untouched);
-    }
-  );
+    expect(observe(ids)).toEqual(untouched);
+  });
 
-  it.fails('wrongly moves A when an old press that followed B being accepted is dragged and released', async () => {
+  it('moves nothing when an old press that followed B being accepted is dragged and released', async () => {
     const ids = await mount();
     const untouched = observe(ids);
 
