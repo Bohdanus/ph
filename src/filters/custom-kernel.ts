@@ -61,6 +61,13 @@ function readDenseWeights(weights: readonly number[]): number[] {
   return dense;
 }
 
+/** One channel: the rounded quotient plus offset, clamped, then blended over the source by coverage m. */
+const quantizeBlend = (sum: number, source: number, m: number, scale: number, offset: number): number => {
+  const value = Math.floor((2 * sum + scale) / (2 * scale)) + offset;
+  const filtered = value < 0 ? 0 : value > 255 ? 255 : value;
+  return Math.floor((source * (255 - m) + filtered * m + 127) / 255);
+};
+
 export function customKernel(
   image: CustomKernelImage,
   kernel: CustomKernel,
@@ -89,19 +96,31 @@ export function customKernel(
       const p = y * width + x;
       const o = p * 4;
       const m = mask === undefined ? 255 : mask[p];
-      for (let c = 0; c < 3; c++) {
-        let sum = 0;
-        for (let dy = -2; dy <= 2; dy++) {
-          const row = clampY(y + dy) * width;
-          for (let dx = -2; dx <= 2; dx++) {
-            const w = weights[(dy + 2) * 5 + (dx + 2)];
-            if (w !== 0) sum += w * data[(row + clampX(x + dx)) * 4 + c];
-          }
-        }
-        const value = Math.floor((2 * sum + scale) / (2 * scale)) + offset;
-        const filtered = value < 0 ? 0 : value > 255 ? 255 : value;
-        out[o + c] = Math.floor((data[o + c] * (255 - m) + filtered * m + 127) / 255);
+      // Zero coverage blends back to the source byte for every possible filtered value, so no tap is read.
+      if (m === 0) {
+        out[o] = data[o];
+        out[o + 1] = data[o + 1];
+        out[o + 2] = data[o + 2];
+        out[o + 3] = data[o + 3];
+        continue;
       }
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      for (let dy = -2; dy <= 2; dy++) {
+        const row = clampY(y + dy) * width;
+        for (let dx = -2; dx <= 2; dx++) {
+          const w = weights[(dy + 2) * 5 + (dx + 2)];
+          if (w === 0) continue;
+          const s = (row + clampX(x + dx)) * 4;
+          sumR += w * data[s];
+          sumG += w * data[s + 1];
+          sumB += w * data[s + 2];
+        }
+      }
+      out[o] = quantizeBlend(sumR, data[o], m, scale, offset);
+      out[o + 1] = quantizeBlend(sumG, data[o + 1], m, scale, offset);
+      out[o + 2] = quantizeBlend(sumB, data[o + 2], m, scale, offset);
       out[o + 3] = data[o + 3];
     }
   }

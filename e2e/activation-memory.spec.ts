@@ -202,9 +202,14 @@ for (const ratio of [1, 2]) {
               fixture.copies.map(({ visible }) => (visible ? [20, 184, 90, 255] : [51, 102, 204, 255]))
             );
           } else if ('copies' in photos) {
-            // Preserve the text fixture's original redraw check.
-            const drawn = result.log.filter((line) => line.startsWith('offscreen 0->')).length;
-            expect(drawn, result.log.join('\n')).toBeGreaterThanOrEqual(photos.copies);
+            // Each visible text layer is redrawn at the photo's size. A hidden one needs no such raster: its layer list
+            // thumbnail is drawn at the size it is shown (PEWORK-2225).
+            const fullSize = result.offscreens.filter(
+              ({ width, height }) =>
+                width === fixture.targetSize.width * ratio && height === fixture.targetSize.height * ratio
+            );
+            const visibleCount = fixture.copies.filter(({ visible }) => visible).length;
+            expect(fullSize.length, result.log.join('\n')).toBeGreaterThanOrEqual(visibleCount);
           }
           // The staging canvas and its copy at least: a meter that saw nothing would pass the line above.
           expect(result.allocated).toBeGreaterThan(result.shown);

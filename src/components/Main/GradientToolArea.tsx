@@ -129,6 +129,12 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
   const isZeroLength = (endpoints: GradientEndpoints): boolean =>
     endpoints.from.x === endpoints.to.x && endpoints.from.y === endpoints.to.y;
 
+  /**
+   * At opacity 0, which the toolbar offers, `blendPixel` skips every pixel. Previewing or committing
+   * such a drag would read and rewrite the whole layer and add a History entry for no change.
+   */
+  const writesNothing = (toolArgs: GradientToolArgs): boolean => !(toolArgs.alpha > 0) || isZeroLength(toolArgs);
+
   const cancelPreview = () => {
     const layerId = previewLayerIdRef.current;
     if (hasPreviewRef.current && layerId) cancelLayerPreview(layerId);
@@ -156,9 +162,9 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
         }
 
         const toolArgs = buildArgs(points);
-        if (!toolArgs || isZeroLength(toolArgs)) {
+        if (!toolArgs || writesNothing(toolArgs)) {
           // A prior nonzero preview must not survive when the drag comes back
-          // to its origin. The hook can still receive another move and preview
+          // to its origin, or the opacity to 0. The hook can still receive another move and preview
           // again if the user continues the drag.
           cancelPreview();
           return;
@@ -175,7 +181,7 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
 
         // `onCommit` gets a copy, so these args are the ones the history entry keeps.
         const toolArgs = buildArgs(points);
-        if (!toolArgs || isZeroLength(toolArgs)) {
+        if (!toolArgs || writesNothing(toolArgs)) {
           resetPreview();
           return;
         }

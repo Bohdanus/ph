@@ -279,7 +279,7 @@ The coordinator runs:
 cd <worktree>
 npm run lint:check     # must exit 0 with no ESLint errors or Prettier failures
 npm run tsc            # must pass
-npm run test           # must pass
+npm test -- <related test files>   # must pass; the full suite runs in the PR's hosted CI
 npm run build          # must pass
 ```
 
@@ -372,7 +372,7 @@ GH_TOKEN=$GH_TOKEN gh run view <run-id> --log --job <job-id> | grep -E "error|wa
 # 4. Create the worktree using the verified MAIN_WORKTREE and TASK_WORKTREE from Step 2.1.
 
 # 5. Fix files, verify locally
-npm run lint:check && npm run tsc && npm run test
+npm run lint:check && npm run tsc && npm test -- <related test files>
 
 # 6. Commit with Chat trailer
 # 7. Merge via worktree-merge-harvest skill

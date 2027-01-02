@@ -1,5 +1,5 @@
 // src/components/SidebarRight/LayersTab.tsx
-import { type PointerEvent as ReactPointerEvent, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -7,6 +7,7 @@ import { getLiveLayer, getSortedLayersArray } from '../../contexts/layer-utils.t
 import { isLayerBlendMode, LAYER_BLEND_MODES, type Layer, type LayerId } from '../../contexts/layer-types.ts';
 import { documentFrameFromSize } from '../../contexts/document-frame.ts';
 import { textLayerEditTarget } from '../../contexts/text-layer-edit.ts';
+import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
 import { useApp } from '../../hooks/useApp.ts';
 import { canConvertBackgroundLayer } from '../../hooks/raster-command-refusal.ts';
 import { beginLayerWork } from '../../hooks/layer-work.ts';
@@ -27,8 +28,17 @@ import {
 } from '../../util/constants.ts';
 import ConfirmDialog from '../ConfirmDialog/ConfirmDialog.tsx';
 import LayerThumbnail from './LayerThumbnail.tsx';
+import { useLayerPercentGesture } from './useLayerPercentGesture.ts';
 
 type UpdateLayer = ReturnType<typeof useLayers>['updateLayer'];
+/**
+ * A layer as a row showed it, in one document and replacement revision. `shown` is the rendered object, compared only with
+ * later rendered ones, and `accepted` is the object the Store held as the row was drawn, compared only with what it holds
+ * later: the Store computes its accepted state apart from the rendered one, so the two need not be one object.
+ */
+type RowTarget = { documentId: string; documentRevision: number; shown: Layer; accepted: Layer };
+/** A name being typed: the row it was opened on and the label that holds the text. */
+type RenameDraft = RowTarget & { label: HTMLElement };
 
 const ARRANGE_LAYER_COMMANDS = [
   ['bring-to-front', 'Bring to Front'],
@@ -213,51 +223,11 @@ type LayerOpacityControlProps = {
 };
 
 function LayerFillOpacityControl({ layer, updateLayer }: { layer: Layer; updateLayer: UpdateLayer }) {
-  const [draftPercent, setDraftPercent] = useState<number | null>(null);
-  const pointerOwnerRef = useRef<number | null>(null);
-  const currentFillOpacity = layer.fillOpacity ?? 1;
-  const fillOpacityPercent = draftPercent ?? Math.round(currentFillOpacity * 100);
-
-  function finishGesture() {
-    const fillOpacity = draftPercent;
-    setDraftPercent(null);
-    if (layer.locked || layer.isBedrock || fillOpacity === null) return;
-    const nextFillOpacity = fillOpacity / 100;
-    if (currentFillOpacity !== nextFillOpacity) {
-      updateLayer(layer.id, { fillOpacity: nextFillOpacity }, SET_LAYER_FILL_OPACITY_ACTION);
-    }
-  }
-
-  function handlePointerDown(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== null && pointerOwnerRef.current !== event.pointerId) {
-      event.preventDefault();
-      return;
-    }
-    pointerOwnerRef.current = event.pointerId;
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  }
-
-  function finishPointerGesture(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== event.pointerId) return;
-    pointerOwnerRef.current = null;
-    finishGesture();
-  }
-
-  function cancelPointerGesture(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== event.pointerId) return;
-    pointerOwnerRef.current = null;
-    setDraftPercent(null);
-  }
-
-  function finishKeyboardGesture() {
-    if (pointerOwnerRef.current !== null) return;
-    finishGesture();
-  }
-
-  function finishBlur() {
-    if (pointerOwnerRef.current !== null) return;
-    finishGesture();
-  }
+  const { percent: fillOpacityPercent, inputProps } = useLayerPercentGesture(
+    layer,
+    layer.fillOpacity ?? 1,
+    (fillOpacity) => updateLayer(layer.id, { fillOpacity }, SET_LAYER_FILL_OPACITY_ACTION)
+  );
 
   return (
     <div className="flex items-center gap-1 text-xs text-gray-600 dark:text-white">
@@ -279,15 +249,7 @@ function LayerFillOpacityControl({ layer, updateLayer }: { layer: Layer; updateL
             step="1"
             value={fillOpacityPercent}
             disabled={layer.locked || layer.isBedrock}
-            onChange={(event) => {
-              if (!layer.locked && !layer.isBedrock) setDraftPercent(Number(event.currentTarget.value));
-            }}
-            onPointerDown={handlePointerDown}
-            onPointerUp={finishPointerGesture}
-            onPointerCancel={cancelPointerGesture}
-            onLostPointerCapture={cancelPointerGesture}
-            onKeyUp={finishKeyboardGesture}
-            onBlur={finishBlur}
+            {...inputProps}
             className="min-w-0 flex-1"
           />
           <output aria-live="polite" className="text-gray-800 dark:text-white">
@@ -300,55 +262,9 @@ function LayerFillOpacityControl({ layer, updateLayer }: { layer: Layer; updateL
 }
 
 function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacityControlProps) {
-  const [draftPercent, setDraftPercent] = useState<number | null>(null);
-  const pointerOwnerRef = useRef<number | null>(null);
-  const opacityPercent = draftPercent ?? Math.round(layer.opacity * 100);
-
-  function finishGesture() {
-    const opacity = draftPercent;
-    setDraftPercent(null);
-    if (layer.locked || layer.isBedrock || opacity === null) return;
-    const nextOpacity = opacity / 100;
-    if (layer.opacity !== nextOpacity) {
-      updateLayer(layer.id, { opacity: nextOpacity }, SET_LAYER_OPACITY_ACTION);
-    }
-  }
-
-  function handlePointerDown(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== null && pointerOwnerRef.current !== event.pointerId) {
-      event.preventDefault();
-      return;
-    }
-    pointerOwnerRef.current = event.pointerId;
-    // Range controls do not have to receive implicit pointer capture in every
-    // browser. Explicit capture keeps the owner's terminal event on this input
-    // even if a drag blurs it or leaves its bounds.
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  }
-
-  function finishPointerGesture(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== event.pointerId) return;
-    pointerOwnerRef.current = null;
-    finishGesture();
-  }
-
-  function cancelPointerGesture(event: ReactPointerEvent<HTMLInputElement>) {
-    if (pointerOwnerRef.current !== event.pointerId) return;
-    pointerOwnerRef.current = null;
-    setDraftPercent(null);
-  }
-
-  function finishKeyboardGesture() {
-    if (pointerOwnerRef.current !== null) return;
-    finishGesture();
-  }
-
-  function finishBlur() {
-    // Pointer-owned drags can blur when capture or focus moves mid-gesture. Only
-    // their own up/cancel event may end the draft; blur ends keyboard edits only.
-    if (pointerOwnerRef.current !== null) return;
-    finishGesture();
-  }
+  const { percent: opacityPercent, inputProps } = useLayerPercentGesture(layer, layer.opacity, (opacity) =>
+    updateLayer(layer.id, { opacity }, SET_LAYER_OPACITY_ACTION)
+  );
 
   return (
     <div className="flex flex-col gap-1 px-1">
@@ -372,15 +288,7 @@ function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacit
                 step="1"
                 value={opacityPercent}
                 disabled={layer.locked || layer.isBedrock}
-                onChange={(event) => {
-                  if (!layer.locked && !layer.isBedrock) setDraftPercent(Number(event.currentTarget.value));
-                }}
-                onPointerDown={handlePointerDown}
-                onPointerUp={finishPointerGesture}
-                onPointerCancel={cancelPointerGesture}
-                onLostPointerCapture={cancelPointerGesture}
-                onKeyUp={finishKeyboardGesture}
-                onBlur={finishBlur}
+                {...inputProps}
                 className="min-w-0 flex-1"
               />
               <output aria-live="polite" className="text-gray-800 dark:text-white">
@@ -423,8 +331,21 @@ function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacit
 }
 
 export default function LayersTab() {
-  const [{ documentId, layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage, getCurrentState }] =
-    useStore();
+  const [
+    {
+      documentId,
+      documentRevision,
+      branchRevision,
+      historyIndex,
+      layers,
+      activeLayerId,
+      documentFrame,
+      totalSize,
+      previewLayers,
+      hasImage,
+      getCurrentState,
+    },
+  ] = useStore();
   const {
     toggleVisibility,
     removeLayer,
@@ -453,10 +374,18 @@ export default function LayersTab() {
   const [isOverTrash, setIsOverTrash] = useState(false);
 
   const [editingLayerId, setEditingLayerId] = useState<LayerId | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<{ id: LayerId; layer: Layer } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<RowTarget | null>(null);
   const layersPanelRef = useRef<HTMLDivElement>(null);
-  const pendingDeleteLayer =
-    pendingDelete && layers[pendingDelete.id] === pendingDelete.layer ? pendingDelete.layer : null;
+  // A request a render shows to be stale is dropped for good, so that the layer coming back cannot reopen it.
+  if (
+    pendingDelete &&
+    (pendingDelete.documentId !== documentId ||
+      pendingDelete.documentRevision !== documentRevision ||
+      layers[pendingDelete.shown.id] !== pendingDelete.shown ||
+      textEditingLayerId === pendingDelete.shown.id)
+  ) {
+    setPendingDelete(null);
+  }
 
   const canReorderLayer = (layerId: LayerId | null): layerId is LayerId =>
     isMovableLayer(layerId) && editingLayerId !== layerId;
@@ -549,9 +478,52 @@ export default function LayersTab() {
   const dragImageRef = useRef<HTMLDivElement>(null);
   const dragImageNameRef = useRef<HTMLSpanElement>(null);
 
+  /**
+   * The accepted state behind what the panel shows, taken as it is drawn. `null` when the Store's document or History
+   * position is not the drawn one: a write is then accepted and not yet drawn, and it may have changed only pixels, which
+   * no comparison of a row with its layer can see.
+   */
+  const drawnRef = useRef<ReturnType<typeof getCurrentState> | null>(null);
+  useLayoutEffect(() => {
+    const live = getCurrentState();
+    const isDrawn =
+      live.documentId === documentId &&
+      live.documentRevision === documentRevision &&
+      live.branchRevision === branchRevision &&
+      live.historyIndex === historyIndex;
+    drawnRef.current = isDrawn ? live : null;
+  }, [documentId, documentRevision, branchRevision, historyIndex, layers, getCurrentState]);
+
+  /** Who may still submit a typed name. A ref, so that a callback arriving before the next render sees it end. */
+  const renameDraftRef = useRef<RenameDraft | null>(null);
+  /** Ends the draft `label` holds. A callback from another label, or from an ended draft, ends nothing. */
+  const takeRenameDraft = (label: HTMLElement) => {
+    const draft = renameDraftRef.current;
+    if (draft?.label !== label) return null;
+    renameDraftRef.current = null;
+    setEditingLayerId(null);
+    return draft;
+  };
+  // A layer replaced or removed under a draft ends it for good, so that neither a late blur nor the layer coming back
+  // can bring the typed name back. A republish of the layer's bitmap or canvas alone is not a replacement, and keeps the
+  // draft. React leaves the typed text where the name did not change, so it is written back.
+  useLayoutEffect(() => {
+    const draft = renameDraftRef.current;
+    if (!draft) return;
+    const { shown, label } = draft;
+    if (
+      draft.documentId === documentId &&
+      draft.documentRevision === documentRevision &&
+      sameLayerExceptPresentation(shown, layers[shown.id])
+    ) {
+      return;
+    }
+    renameDraftRef.current = null;
+    label.textContent = layers[shown.id]?.name ?? shown.name;
+    setEditingLayerId(null);
+  }, [documentId, documentRevision, layers]);
+
   // The photo stays on screen while a name is being typed: leaving would drop the draft.
-  // A removed layer takes its unfinished name edit with it, so an undo cannot bring back an edit with nothing focused.
-  if (editingLayerId !== null && layers[editingLayerId] === undefined) setEditingLayerId(null);
   const isRenaming = editingLayerId !== null && layers[editingLayerId] !== undefined;
   useLayoutEffect(() => (isRenaming ? beginLayerWork(documentId) : undefined), [documentId, isRenaming]);
 
@@ -655,10 +627,21 @@ export default function LayersTab() {
     });
   }
 
+  /** What a delayed move is aimed at: the two rows' layer objects and the order of every layer. */
+  const moveAim = (movingId: LayerId, afterId?: LayerId) => [
+    liveRowLayer(movingId),
+    afterId && liveRowLayer(afterId),
+    ...getSortedLayersArray(getCurrentState().layers).map((layer) => layer.id),
+  ];
+
   function animateMove(layerToMoveId: LayerId, layerToPlaceAfterId?: LayerId) {
     if (!isMovableLayer(layerToMoveId)) return;
 
-    // The move runs after the animation, so the photo stays on screen until then.
+    // The move runs after the animation, so it is made only if what the drop was aimed at is unchanged by then: the same
+    // two layers (a replaced, removed or locked one is another object) in the same order. Otherwise the row comes back.
+    // A second drop made before the first has run is refused the same way: the first changes the order.
+    const aim = moveAim(layerToMoveId, layerToPlaceAfterId);
+    // The photo stays on screen until the move has run.
     const endLayerWork = beginLayerWork(documentId);
     // Start shrinking layerToMove
     setAnimatingLayerId(layerToMoveId);
@@ -667,7 +650,10 @@ export default function LayersTab() {
     setTimeout(() => {
       // Perform actual move
       try {
-        moveLayerAfter(layerToMoveId, layerToPlaceAfterId); // put the layer at the bottom
+        const now = moveAim(layerToMoveId, layerToPlaceAfterId);
+        if (now.length === aim.length && now.every((part, index) => part === aim[index])) {
+          moveLayerAfter(layerToMoveId, layerToPlaceAfterId); // put the layer at the bottom
+        }
       } finally {
         endLayerWork();
       }
@@ -682,37 +668,83 @@ export default function LayersTab() {
     }, 200);
   }
 
+  /** Whether the Store still holds what a row was drawn from, which it can stop doing before React renders again. */
+  const isStillAccepted = ({ documentId: targetDocumentId, documentRevision: revision, accepted }: RowTarget) => {
+    const live = getCurrentState();
+    return live.documentRevision === revision && getLiveLayer(live, targetDocumentId, accepted.id) === accepted;
+  };
+
+  /** What the row of `shown` stands for, or `null` when the Store has moved past what the row was drawn from. */
+  const rowTarget = (shown: Layer): RowTarget | null => {
+    const drawn = drawnRef.current;
+    const accepted = drawn ? getLiveLayer(drawn, documentId, shown.id) : undefined;
+    // A write accepted after this render was computed can have been read with it: the row does not show that layer.
+    if (!accepted || !sameLayerExceptPresentation(shown, accepted)) return null;
+    const target = { documentId, documentRevision, shown, accepted };
+    return isStillAccepted(target) ? target : null;
+  };
+
+  /**
+   * Whether a draft may still be submitted. A name does not depend on the layer's pixels, which can be republished at any
+   * time while it is typed, so those alone may differ.
+   */
+  const canStillRename = ({ documentId: targetDocumentId, documentRevision: revision, accepted }: RowTarget) => {
+    const live = getCurrentState();
+    return (
+      live.documentRevision === revision &&
+      sameLayerExceptPresentation(accepted, getLiveLayer(live, targetDocumentId, accepted.id))
+    );
+  };
+
+  const canRemoveRow = (target: RowTarget) =>
+    isStillAccepted(target) && !target.accepted.locked && textEditingLayerId !== target.shown.id;
+
   function requestLayerRemoval(layerId: LayerId, skipConfirmation = false) {
     const layer = layers[layerId];
-    if (!layer || layer.locked || textEditingLayerId === layerId) return;
+    if (!layer) return;
+    const target = rowTarget(layer);
+    if (!target || !canRemoveRow(target)) return;
     if (skipConfirmation) {
       removeLayer(layerId);
       return;
     }
-    setPendingDelete({ id: layerId, layer });
+    setPendingDelete(target);
   }
 
   function confirmLayerRemoval() {
     const request = pendingDelete;
     setPendingDelete(null);
-    if (request && layers[request.id] === request.layer && !request.layer.locked && textEditingLayerId !== request.id) {
-      removeLayer(request.id);
-    }
+    if (request && canRemoveRow(request)) removeLayer(request.shown.id);
   }
 
-  function handleNameChange(layerId: LayerId, newName: string, labelNode: HTMLElement) {
-    const trimmed = newName.trim();
-    if (trimmed && trimmed !== layers[layerId]?.name) {
-      updateLayer(layerId, { name: trimmed }, RENAME_LAYER_ACTION);
+  function startRename(layer: Layer, label: HTMLElement) {
+    // A row older than the accepted layer opens no edit: its name is not the one a submit would replace.
+    const target = rowTarget(layer);
+    if (!target) return;
+    renameDraftRef.current = { ...target, label };
+    focusNameOnEditRef.current = true;
+    setEditingLayerId(layer.id);
+  }
+
+  /**
+   * Writes the accepted name back into a label. A rename that was not made, blank or refused by this panel, the writer or
+   * the Store, leaves the stored name untouched, so React re-renders with the very same text child and writes nothing: the
+   * text the browser left behind would survive and the row would show a name the document does not have. Read live,
+   * because an accepted rename has not rendered yet. This must happen before edit mode ends.
+   */
+  function showAcceptedName(layer: Layer, label: HTMLElement) {
+    const stored = liveRowLayer(layer.id)?.name ?? layer.name;
+    if (label.textContent !== stored) label.textContent = stored;
+  }
+
+  function handleNameBlur(layer: Layer, label: HTMLElement) {
+    // The draft ends before the write, so nothing the write sets off can submit it twice.
+    const draft = takeRenameDraft(label);
+    const trimmed = (label.textContent || '').trim();
+    if (draft && trimmed && trimmed !== draft.accepted.name && canStillRename(draft)) {
+      updateLayer(draft.accepted.id, { name: trimmed }, RENAME_LAYER_ACTION);
     }
-    // A rename that was not made, blank or refused by the writer or the Store, leaves the stored name untouched, so React
-    // re-renders with the very same text child and writes nothing: the text the browser left behind would survive and the
-    // row would show a name the document does not have. Writing the stored name back, the way the Escape branch does, has
-    // to happen before edit mode ends. Read live, because an accepted rename has not rendered yet.
-    const stored = getCurrentState().layers[layerId]?.name ?? '';
-    if (labelNode.textContent !== stored) labelNode.textContent = stored;
-    // Ending edit mode re-renders with the same text child, so the write-back must land first.
-    setEditingLayerId(null);
+    showAcceptedName(layer, label);
   }
 
   function clearPointerDrag(event?: React.PointerEvent<HTMLDivElement>) {
@@ -852,7 +884,7 @@ export default function LayersTab() {
     >
       {activeLayer && (
         <LayerOpacityControl
-          key={activeLayer.id}
+          key={`${documentId}/${activeLayer.id}`}
           layer={activeLayer}
           updateLayer={updateLayer}
           textEditActive={textEditActive}
@@ -1020,14 +1052,9 @@ export default function LayersTab() {
                       }}
                       onDoubleClick={(e: React.MouseEvent<HTMLSpanElement>) => {
                         e.stopPropagation();
-                        if (!isEditable) {
-                          focusNameOnEditRef.current = true;
-                          setEditingLayerId(layer.id);
-                        }
+                        if (!isEditable) startRename(layer, e.currentTarget);
                       }}
-                      onBlur={(e) => {
-                        handleNameChange(layer.id, e.currentTarget.textContent || '', e.currentTarget);
-                      }}
+                      onBlur={(e) => handleNameBlur(layer, e.currentTarget)}
                       onKeyDown={(e) => {
                         if (!isEditable && (e.key === 'Enter' || e.key === ' ')) {
                           e.preventDefault();
@@ -1042,8 +1069,9 @@ export default function LayersTab() {
                             e.preventDefault();
                             e.stopPropagation();
                           }
-                          e.currentTarget.textContent = layer.name;
-                          setEditingLayerId(null);
+                          // Ended first: the blur below must find nothing to submit.
+                          takeRenameDraft(e.currentTarget);
+                          showAcceptedName(layer, e.currentTarget);
                           e.currentTarget.blur();
                         }
                       }}
@@ -1274,10 +1302,10 @@ export default function LayersTab() {
         </button>
       </div>
 
-      {pendingDelete && pendingDeleteLayer && (
+      {pendingDelete && (
         <ConfirmDialog
           title="Delete Layer?"
-          message={`Are you sure you want to delete "${pendingDeleteLayer.name}"?`}
+          message={`Are you sure you want to delete "${pendingDelete.shown.name}"?`}
           confirmLabel="Delete"
           onConfirm={confirmLayerRemoval}
           onCancel={() => setPendingDelete(null)}

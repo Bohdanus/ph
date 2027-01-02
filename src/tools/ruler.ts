@@ -156,10 +156,9 @@ export const measureRuler = (measurement: RulerMeasurement): RulerReadout => {
  * measurement — so this is an app decision and it is stated as one rather than presented as
  * Adobe's.
  *
- * It is a fixed number of document pixels, not a constant screen size, so it is deliberately NOT
- * divided by the contain fit the way `CropToolArea` divides its chrome. The tolerance belongs to
- * the image: the same gesture 8 px from an end is a protractor at any zoom, and a target that grew
- * as the user zoomed out would stop being hittable at all.
+ * It is in SCREEN (CSS) pixels, like the line and its end caps: the tool area divides it by the
+ * screen pixels one document pixel occupies, so what takes hold of the line is as large as what is
+ * drawn at every zoom.
  */
 export const RULER_ENDPOINT_HIT_RADIUS = 8;
 

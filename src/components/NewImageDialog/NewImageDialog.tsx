@@ -22,9 +22,16 @@ interface NewImageDialogProps {
 }
 
 const MAX_SIDE = 10000;
+const MAX_DPI = 2400;
 const clampSide = (value: number) => Math.min(MAX_SIDE, Math.max(1, value)) || 1;
+/** The whole number from 1 to `max` that the field's text stands for (`1e3` is 1000), or null while it is none. */
+const parseWhole = (draft: string, max: number): number | null => {
+  const value = draft === '' ? NaN : Number(draft);
+  return Number.isInteger(value) && value >= 1 && value <= max ? value : null;
+};
 
 const LABEL_CLASS = 'mb-1 block text-sm font-bold text-gray-700 dark:text-gray-300';
+const ERROR_CLASS = 'mb-0 mt-1 text-sm text-red-700 dark:text-red-300';
 const FIELD_CLASS =
   'w-full rounded border px-3 py-2 leading-tight text-gray-700 focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200';
 
@@ -73,9 +80,12 @@ function PresetIcon({ id }: { id: string }): ReactNode {
 }
 
 const NewImageDialog = ({ onClose, onCreate, refuseSubmit }: NewImageDialogProps) => {
-  const [width, setWidth] = useState(800);
-  const [height, setHeight] = useState(600);
+  // The fields hold what was typed. Rounding or replacing it on each keystroke would turn `1e3` into 1.
+  const [widthDraft, setWidthDraft] = useState('800');
+  const [heightDraft, setHeightDraft] = useState('600');
   const [presetId, setPresetId] = useState<string>('custom');
+  const [dpiDraft, setDpiDraft] = useState('300');
+  /** The last resolution that was a whole number in range: the presets are drawn with it while the field is not. */
   const [dpi, setDpi] = useState<number>(300);
   const [background, setBackground] = useState<string>('#ffffff');
   const [opacity, setOpacity] = useState<number>(1);
@@ -88,20 +98,26 @@ const NewImageDialog = ({ onClose, onCreate, refuseSubmit }: NewImageDialogProps
       const preset = PRESETS[id];
       if (preset) {
         const { width: w, height: h } = computePixelsFromPreset({ ...preset, id }, dpi);
-        setWidth(clampSide(w));
-        setHeight(clampSide(h));
+        setWidthDraft(String(clampSide(w)));
+        setHeightDraft(String(clampSide(h)));
       }
     }
   };
 
+  const width = parseWhole(widthDraft, MAX_SIDE);
+  const height = parseWhole(heightDraft, MAX_SIDE);
   const physicalPreset = PRESETS[presetId]?.unit !== 'px';
   // A limited side no longer spans the preset's inches, so no resolution is recorded for it.
   const sizeLimited =
     physicalPreset &&
     Object.values(computePixelsFromPreset({ ...PRESETS[presetId], id: presetId }, dpi)).some((side) => side > MAX_SIDE);
 
+  const sizeInvalid = width === null || height === null;
+  const dpiInvalid = physicalPreset && parseWhole(dpiDraft, MAX_DPI) === null;
+
   const handleCreate = (e: React.FormEvent) => {
     e.preventDefault();
+    if (width === null || height === null || dpiInvalid) return;
     const refused = refuseSubmit?.() ?? null;
     setRefusal(refused);
     if (refused) return;
@@ -229,7 +245,7 @@ const NewImageDialog = ({ onClose, onCreate, refuseSubmit }: NewImageDialogProps
                   Preset Details
                 </h3>
                 <div className="flex justify-center">
-                  <AspectPreview height={height} width={width} />
+                  <AspectPreview height={height ?? 0} width={width ?? 0} />
                 </div>
                 <div>
                   <label htmlFor="presetSelect" className={LABEL_CLASS}>
@@ -260,12 +276,14 @@ const NewImageDialog = ({ onClose, onCreate, refuseSubmit }: NewImageDialogProps
                       id="widthInput"
                       min="1"
                       max="10000"
-                      value={width}
+                      value={widthDraft}
                       onChange={(e) => {
-                        setWidth(parseInt(e.target.value) || 0);
+                        setWidthDraft(e.target.value);
                         setPresetId('custom');
                       }}
                       required
+                      aria-invalid={width === null}
+                      aria-describedby={sizeInvalid ? 'new-image-size-error' : undefined}
                       data-testid="new-image-width-input"
                     />
                   </div>
@@ -279,16 +297,23 @@ const NewImageDialog = ({ onClose, onCreate, refuseSubmit }: NewImageDialogProps
                       id="heightInput"
                       min="1"
                       max="10000"
-                      value={height}
+                      value={heightDraft}
                       onChange={(e) => {
-                        setHeight(parseInt(e.target.value) || 0);
+                        setHeightDraft(e.target.value);
                         setPresetId('custom');
                       }}
                       required
+                      aria-invalid={height === null}
+                      aria-describedby={sizeInvalid ? 'new-image-size-error' : undefined}
                       data-testid="new-image-height-input"
                     />
                   </div>
                 </div>
+                {sizeInvalid && (
+                  <p id="new-image-size-error" role="alert" className={ERROR_CLASS} data-testid="new-image-size-error">
+                    Width and height must be whole numbers from 1 to 10,000.
+                  </p>
+                )}
                 {physicalPreset && (
                   <div>
                     <label htmlFor="dpiInput" className={LABEL_CLASS}>
@@ -299,23 +324,38 @@ const NewImageDialog = ({ onClose, onCreate, refuseSubmit }: NewImageDialogProps
                       type="number"
                       min={1}
                       max={2400}
-                      value={dpi}
+                      value={dpiDraft}
                       onChange={(e) => {
-                        const v = parseInt(e.target.value) || 1;
+                        setDpiDraft(e.target.value);
+                        const v = parseWhole(e.target.value, MAX_DPI);
+                        if (v === null) return;
                         setDpi(v);
                         if (presetId !== 'custom') {
                           const preset = PRESETS[presetId];
                           if (preset) {
                             const { width: w, height: h } = computePixelsFromPreset({ ...preset, id: presetId }, v);
-                            setWidth(clampSide(w));
-                            setHeight(clampSide(h));
+                            setWidthDraft(String(clampSide(w)));
+                            setHeightDraft(String(clampSide(h)));
                           }
                         }
                       }}
+                      required
+                      aria-invalid={dpiInvalid}
+                      aria-describedby={dpiInvalid ? 'new-image-dpi-error' : undefined}
                       className={FIELD_CLASS}
                       data-testid="new-image-dpi-input"
                     />
-                    {sizeLimited && (
+                    {dpiInvalid && (
+                      <p
+                        id="new-image-dpi-error"
+                        role="alert"
+                        className={ERROR_CLASS}
+                        data-testid="new-image-dpi-error"
+                      >
+                        Resolution must be a whole number from 1 to 2400.
+                      </p>
+                    )}
+                    {sizeLimited && !dpiInvalid && (
                       <p
                         className="mb-0 mt-1 text-sm text-gray-700 dark:text-gray-300"
                         data-testid="new-image-size-limited"
@@ -380,6 +420,7 @@ const NewImageDialog = ({ onClose, onCreate, refuseSubmit }: NewImageDialogProps
               <button
                 className={`${PRIMARY_BUTTON} px-10 ml-3`}
                 type="submit"
+                disabled={sizeInvalid || dpiInvalid}
                 data-testid="new-image-dialog-submit-button"
               >
                 Create

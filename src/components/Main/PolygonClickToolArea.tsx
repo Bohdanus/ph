@@ -18,11 +18,15 @@ import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { useDoubleClick } from '../../hooks/useDoubleClick.ts';
 import { useKeyDownShortcut } from '../../hooks/useKeyboardEvents.tsx';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import {
   clearSelectionDragPreview,
   publishSelectionDragPreview,
-  readSelectionDragPreview,
   type SelectionDragPreview,
 } from '../../hooks/selection-drag-preview.ts';
 import {
@@ -71,6 +75,9 @@ type SelectionDragBase = {
   pointerId: number | null;
   baseline: Selection;
   selection: Selection;
+  /** Where the press landed, and the last point the drag was moved to, both in document space. */
+  start: Point;
+  origin: Point;
 };
 
 type SelectionDragState =
@@ -80,8 +87,17 @@ type SelectionDragState =
     } & SelectionDragBase)
   | ({
       type: 'selection';
-      origin: Point;
     } & SelectionDragBase);
+
+const isSamePoint = (a: Point, b: Point) => a.x === b.x && a.y === b.y;
+
+/** The dragged selection with the pointer at `point`; the same object when the pointer has not moved. */
+function draggedTo(drag: SelectionDragState, point: Point): Selection {
+  if (isSamePoint(point, drag.origin)) return drag.selection;
+  if (drag.type === 'anchor') return moveSelectionAnchor(drag.selection, drag.anchorIndex, point);
+
+  return moveSelectionByDelta(drag.selection, { x: point.x - drag.origin.x, y: point.y - drag.origin.y });
+}
 
 function drawPolygonOverlay({
   ctx,
@@ -289,8 +305,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   const freehandDrawingRef = useRef(false);
   const freehandPointerIdRef = useRef<number | null>(null);
   const selectionPointerIdRef = useRef<number | null>(null);
-  const selectionPointerOwnedRef = useRef(false);
-  const publishedPreviewRef = useRef<SelectionDragPreview | null>(null);
+  const selectionReceiptRef = useRef<DocumentGestureReceipt | null>(null);
+  const freehandReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const doubleClickResetRef = useRef<() => void>(() => {});
 
   // The draft's anchors live in `pointsRef`, and a render may not read a ref
@@ -334,12 +350,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
    */
   const releaseSelectionPointer = useCallback((event?: PointerEvent<HTMLDivElement>) => {
     const pointerId = selectionPointerIdRef.current;
-    const owned = selectionPointerOwnedRef.current;
+    const receipt = selectionReceiptRef.current;
     selectionPointerIdRef.current = null;
-    selectionPointerOwnedRef.current = false;
-    if (!owned) return;
+    selectionReceiptRef.current = null;
+    if (receipt === null) return;
 
-    releaseDocumentGesture('polygon-selection', pointerId);
+    releaseDocumentGesture('polygon-selection', pointerId, receipt);
 
     if (pointerId === null || !event) return;
 
@@ -351,8 +367,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   }, []);
 
   function publishOwnedSelectionPreview(preview: SelectionDragPreview) {
-    publishedPreviewRef.current = preview;
-    publishSelectionDragPreview(preview);
+    publishSelectionDragPreview(preview, selectionReceiptRef.current);
   }
 
   /**
@@ -375,10 +390,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
    * arrives. A gate with no cancel route is worse than no gate: the claim would
    * outlive the gesture and the keyboard would stay dead with nothing on screen to
    * explain it. `releaseSelectionPointer` only attempts a release after this surface
-   * acquired a claim. The shared gesture API still needs a generation receipt to
-   * distinguish a later claim with the same kind and pointer.
+   * acquired a claim, and names that claim by its receipt.
    *
-   * The ants preview is dropped only while the slot still contains our exact publication.
+   * The ants preview is published under the same receipt, so it is dropped only while it is still ours.
    *
    * Memoized, and so is the release it calls, so the identity below is stable for the
    * component's lifetime: the unmount cleanup can name this function as a dependency
@@ -391,11 +405,10 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       // Detached first: releasing the pointer can run callbacks, and a drag one of them starts is not this one's to take.
       const drag = selectionDragRef.current;
       selectionDragRef.current = null;
-      const published = publishedPreviewRef.current;
-      publishedPreviewRef.current = null;
+      const receipt = selectionReceiptRef.current;
 
       releaseSelectionPointer(event);
-      if (published !== null && readSelectionDragPreview() === published) clearSelectionDragPreview();
+      clearSelectionDragPreview(receipt);
 
       return drag;
     },
@@ -404,6 +417,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
 
   const finishSelection = ({ cancelIncomplete = false }: { cancelIncomplete?: boolean } = {}) => {
     if (!isCurrentSurface() || !holdsDraft()) return;
+    // Enter and the context menu reach here while a lasso is still drawing; without its claim it commits nothing.
+    if (freehandDrawingRef.current && !holdsDocumentGesture(freehandReceiptRef.current)) {
+      resetInteractionState();
+      cancelOwnedDraft();
+      return;
+    }
     const oldPoints = pointsRef.current;
     if (oldPoints.length < MIN_POINTS_FOR_SELECTION) {
       if (cancelIncomplete && oldPoints.length > 0) {
@@ -508,7 +527,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   function captureFreehandPointer(event: PointerEvent<HTMLDivElement>): boolean {
     const pointerId = getPointerId(event);
 
-    if (!claimDocumentGesture('freehand-lasso', pointerId)) return false;
+    if (!claimDocumentGesture('freehand-lasso', pointerId, freehandReceiptRef)) return false;
 
     freehandPointerIdRef.current = pointerId;
     freehandDrawingRef.current = true;
@@ -518,7 +537,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     try {
       event.currentTarget.setPointerCapture(pointerId);
     } catch {
-      // Pointer capture is not available in some test/browser fallback environments.
+      // Without capture an outside release may never reach this surface.
+      releaseFreehandPointer();
+      return false;
     }
 
     return true;
@@ -534,17 +555,19 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
    */
   const releaseFreehandPointer = useCallback((event?: PointerEvent<HTMLDivElement>) => {
     const pointerId = freehandPointerIdRef.current;
+    const receipt = freehandReceiptRef.current;
     const owned = freehandDrawingRef.current;
     freehandPointerIdRef.current = null;
+    freehandReceiptRef.current = null;
     freehandDrawingRef.current = false;
     if (!owned) return;
 
-    // A release that names no open claim, a different kind, or a different
-    // pointer is ignored by `releaseDocumentGesture`, so every abort route can
+    // A release that names no open claim, a different kind or pointer, or
+    // another claim's receipt is ignored by `releaseDocumentGesture`, so every abort route can
     // call this unconditionally — and the claim is given up BEFORE the capture,
     // so the keyboard is never unblocked by a route that then fails to tear the
     // stroke down.
-    releaseDocumentGesture('freehand-lasso', pointerId);
+    releaseDocumentGesture('freehand-lasso', pointerId, receipt);
 
     if (pointerId === null || !event) return;
 
@@ -573,17 +596,18 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     // A losing press owns neither the document nor the surface capture, and the
     // caller must start no drag for it. Keep the ref untouched so its release
     // route cannot release a foreign pointer.
-    if (!claimDocumentGesture('polygon-selection', pointerId)) return false;
+    if (!claimDocumentGesture('polygon-selection', pointerId, selectionReceiptRef)) return false;
 
     selectionPointerIdRef.current = pointerId;
-    selectionPointerOwnedRef.current = true;
 
     if (pointerId === null) return true;
 
     try {
       event.currentTarget.setPointerCapture(pointerId);
     } catch {
-      // Pointer capture is not available in some test/browser fallback environments.
+      // Without capture an outside release may never reach this surface.
+      releaseSelectionPointer();
+      return false;
     }
 
     return true;
@@ -656,6 +680,10 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   function finishFreehandSelection(event: PointerEvent<HTMLDivElement>) {
     if (!isCurrentSurface() || !holdsDraft()) return;
     if (!freehandDrawingRef.current || !isActiveFreehandPointer(event)) return;
+    if (!holdsDocumentGesture(freehandReceiptRef.current)) {
+      dropRevokedFreehand(event);
+      return;
+    }
 
     appendFreehandPoint(clampToImage(getLocalCoords(event)));
     releaseFreehandPointer(event);
@@ -676,6 +704,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     if (hadDraft) {
       cancelOwnedDraft();
     }
+  }
+
+  /** A lasso whose claim was taken from it is cancelled, and the committed outlines are painted back. */
+  function dropRevokedFreehand(event: PointerEvent<HTMLDivElement>) {
+    cancelFreehandSelection(event);
+    redrawOverlay();
   }
 
   /**
@@ -832,6 +866,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
           pointerId: getPointerId(event),
           baseline: activeAnchorSelection,
           selection: activeAnchorSelection,
+          start: documentCoords,
+          origin: documentCoords,
         };
         return;
       }
@@ -841,10 +877,11 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       if (!captureSelectionPointer(event)) return;
       selectionDragRef.current = {
         type: 'selection',
-        origin: documentCoords,
         pointerId: getPointerId(event),
         baseline: activeSelection,
         selection: activeSelection,
+        start: documentCoords,
+        origin: documentCoords,
       };
       return;
     }
@@ -892,6 +929,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     // open again by the time `commitSelection` appends.
     const runningDrag = selectionDragRef.current;
     if (runningDrag && runningDrag.pointerId === getPointerId(event)) {
+      if (!holdsDocumentGesture(selectionReceiptRef.current)) {
+        abortSelectionDrag(event);
+        return;
+      }
+      // The release can be the only report of where the pointer ended: no pointermove has to precede it.
+      const released = canvasToDocumentPoint(getLocalCoords(event), documentFrame);
       takeSelectionDrag(event);
       if (!isCurrentSurface()) return;
 
@@ -902,16 +945,20 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       // one that moved by nothing — and `COMMIT_DOCUMENT_EDIT` always sets
       // `hasUnsavedChanges`, so a click that only selected something would
       // otherwise add an undo step and raise the discard-unsaved-changes prompt.
-      // Geometry is what the move builders actually change, and the preview is
-      // already drawn from the final geometry, so a suppressed commit leaves the
-      // overlay showing exactly the picture it is skipping the append for — no
-      // repaint needed on this path.
-      if (!hasSameSelectionGeometry(runningDrag.baseline, runningDrag.selection)) {
+      // Geometry is what the move builders actually change. A release back where the
+      // press landed is the untouched baseline, so a click inside an anchor's hit
+      // radius never snaps the anchor to the click.
+      const dragged = isSamePoint(released, runningDrag.start)
+        ? runningDrag.baseline
+        : draggedTo(runningDrag, released);
+      if (!hasSameSelectionGeometry(runningDrag.baseline, dragged)) {
         // `'move'`, not `'create'`: the dragged selection carries the id of the
         // already-committed selection the drag began on, so this replaces its
         // geometry instead of appending a second selection.
         // A refused move is dropped, as its pointer is gone; the overlay goes back to the store's geometry.
-        if (commitSelection(runningDrag.selection, 'move') === false) redrawOverlay();
+        if (commitSelection(dragged, 'move') === false) redrawOverlay();
+      } else {
+        redrawOverlay();
       }
       return;
     }
@@ -959,6 +1006,11 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       // leaving the surface, not a second pointer's events from arriving, and
       // honouring a foreign move would steer a gesture it has no claim to.
       if (selectionDrag.pointerId !== getPointerId(event)) return;
+      // A claim taken from this drag ends it here: nothing more is previewed, and nothing will commit.
+      if (!holdsDocumentGesture(selectionReceiptRef.current)) {
+        abortSelectionDrag(event);
+        return;
+      }
       // The running drag stays in the ref and the store is left alone, so a move
       // of N pointer events writes N previews and no history. The overlay is
       // repainted on every move from the ref's geometry; the store repaint below
@@ -978,15 +1030,14 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       // `SelectionDragPreview`'s docblock spells out, and the reason they publish
       // nothing rather than publishing a second kind.
       if (selectionDrag.type === 'anchor') {
-        const nextSelection = moveSelectionAnchor(selectionDrag.selection, selectionDrag.anchorIndex, documentCoords);
-        selectionDragRef.current = { ...selectionDrag, selection: nextSelection };
+        const nextSelection = draggedTo(selectionDrag, documentCoords);
+        selectionDragRef.current = { ...selectionDrag, origin: documentCoords, selection: nextSelection };
         publishOwnedSelectionPreview({ kind: 'follow', selection: nextSelection });
         redrawOverlay({ selectionOverride: withDraggedSelection(nextSelection) });
         return;
       }
 
-      const delta = { x: documentCoords.x - selectionDrag.origin.x, y: documentCoords.y - selectionDrag.origin.y };
-      const nextSelection = moveSelectionByDelta(selectionDrag.selection, delta);
+      const nextSelection = draggedTo(selectionDrag, documentCoords);
       selectionDragRef.current = { ...selectionDrag, origin: documentCoords, selection: nextSelection };
       publishOwnedSelectionPreview({ kind: 'follow', selection: nextSelection });
       redrawOverlay({ selectionOverride: withDraggedSelection(nextSelection) });
@@ -1004,6 +1055,11 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
           setCursor(event, 'crosshair');
         }
 
+        return;
+      }
+
+      if (!holdsDocumentGesture(freehandReceiptRef.current)) {
+        dropRevokedFreehand(event);
         return;
       }
 

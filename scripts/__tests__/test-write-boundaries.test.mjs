@@ -160,6 +160,11 @@ const REVIEWED = {
       'Pure adapter tests over injected transport callbacks and deterministic in-memory messages; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'ci-draft-defer.test.mjs': {
+    scope:
+      'Runs the validate-dispatch step of ci.yml under bash. Its only file is the step output file, inside a unique OS temporary directory removed after each test; the step runs no git or network command for the events given.',
+    patterns: `subprocess:spawnSync=2 filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1`,
+  },
   'ci-local-composite-failure.test.mjs': {
     scope:
       'Disposable repository trees under unique OS temporary directories, removed after each test; every file, directory and symbolic link is created inside such a tree (the links point at a second disposable tree, to prove an escape is refused); the inspector only reads them and never executes anything. The real workflow test only reads this repository ci.yml.',
@@ -176,8 +181,8 @@ const REVIEWED = {
   },
   'nightly-hardening-drain.test.mjs': {
     scope:
-      'Runs the real heavy wrapper and keeper with one slot in a unique OS temporary directory per test, removed afterward. The extra caller and keeper processes are bounded fixtures; the caller and its guarded descendants use only the temporary marker and lock records. The busy-slot test keeps its own holder while closing the queued keeper pipe. macOS and Linux only (skipped on win32).',
-    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1 subprocess:spawn=3`,
+      'Runs the real heavy wrapper and keeper with one slot in a unique OS temporary directory per test, removed afterward. The extra caller and keeper processes are bounded fixtures; the caller and its guarded descendants use only the temporary marker and lock records. The busy-slot test keeps its own holder while closing the queued keeper pipe. The TERM-survivor test starts one detached, identity-titled leader with one member that ignores TERM, both bounded, and stops the member by PID. macOS and Linux only (skipped on win32).',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1 subprocess:spawn=4`,
   },
   'nightly-hardening.test.mjs': {
     scope:
@@ -326,8 +331,8 @@ const REVIEWED = {
   },
   'ci-issue-detect.test.mjs': {
     scope:
-      'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate (with commands that only print, exit or signal their own shell) and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output.',
-    patterns: `filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=5 filesystem-write:symlinkSync=1 subprocess:spawnSync=6`,
+      'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate (with commands that only print, exit or signal their own shell) and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output. The dependency cases write and remove package-lock.json inside the same temporary repository.',
+    patterns: `filesystem-write:mkdirSync=9 filesystem-write:rmSync=1 filesystem-write:writeFileSync=7 filesystem-write:symlinkSync=1 subprocess:spawnSync=6`,
   },
   'ci-issue-detect.session-budget.test.mjs': {
     scope:
@@ -900,8 +905,8 @@ const REVIEWED = {
   },
   'ticket-prior-work.test.mjs': {
     scope:
-      'Git fixtures (bare origin, author and caller clones, a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; the script under test runs with its TMPDIR inside it.',
-    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=1 filesystem-write:mkdirSync=2 filesystem-write:rmSync=3`,
+      'Git fixtures (bare origin, author and caller clones, a detached worktree) live under one unique OS temporary directory with global and system config disabled, removed after the file; the script under test runs with its TMPDIR inside it. One probe initialises a SHA-256 repository there, and one test wraps spawnSync to imitate an older git.',
+    patterns: `filesystem-write:mkdtempSync=1 subprocess:execFileSync=1 filesystem-write:writeFileSync=4 subprocess:spawnSync=3 filesystem-write:mkdirSync=2 filesystem-write:rmSync=3`,
   },
   'tsc-guard.test.mjs': {
     scope:

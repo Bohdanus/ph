@@ -13,7 +13,12 @@ import { defaultSettings } from '../../../tools/settings.ts';
 import type { ColorReplacementToolArgs } from '../../../tools/colorReplacement.ts';
 import { COLOR_REPLACEMENT_TOLERANCE_MAX } from '../../../tools/colorReplacement.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
-import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  isDocumentGestureOpen,
+  resetDocumentGestures,
+  holdsDocumentGesture,
+  claimDocumentGesture,
+} from '../../../hooks/document-gesture.ts';
 import {
   fieldOf,
   luminanceOf,
@@ -528,6 +533,35 @@ describe('ColorReplacementToolArea', () => {
 
     expect(allocations).toEqual([]);
     expect(committed).toHaveLength(0);
+  });
+
+  // PEWORK-2261: a drag that can paint nothing must not hold the document while it is held.
+  it('claims no document for a zero-opacity drag, and the next visible stroke still commits', () => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, alpha: 0 });
+    const { container, rerender } = render(<ColorReplacementToolArea className="area" />);
+    const area = container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, clientX: 4, clientY: 4 });
+    expect(isDocumentGestureOpen()).toBe(false);
+    fireEvent.pointerMove(area, { clientX: 6, clientY: 4 });
+    fireEvent.pointerUp(area, { clientX: 6, clientY: 4 });
+    expect(committed).toHaveLength(0);
+
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, alpha: 1 });
+    rerender(<ColorReplacementToolArea className="area" />);
+    drag(container, { x: 4, y: 4 });
+    expect(committed).toHaveLength(1);
+  });
+
+  it('still picks the sample colour at zero opacity', () => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: null, alpha: 0 });
+    const { container } = render(<ColorReplacementToolArea className="area" />);
+
+    drag(container, { x: 4, y: 4 });
+
+    expect(toolState.patches).toHaveLength(1);
   });
 
   it('leaves a colour outside the tolerance untouched, so the tolerance is a real gate', () => {
@@ -1422,6 +1456,26 @@ describe('gestureModeRef and pointsRef', () => {
 
     expect(isDocumentGestureOpen()).toBe(false);
     expect(committed).toHaveLength(0);
+  });
+
+  it.each([
+    ['a move', true],
+    ['the release', false],
+  ])('drops a stroke whose claim was taken from it at %s', (_name, moves) => {
+    setLayer(layerWith([200, 200, 10]));
+    argsWith({ sampleColor: { r: 200, g: 200, b: 10, a: 255 }, lineWidth: 4, smoothness: 0 });
+    const { container } = render(<ColorReplacementToolArea className="area" />);
+    const area = container.firstElementChild as HTMLElement;
+
+    fireEvent.pointerDown(area, { button: 0, pointerId: 33, clientX: 4, clientY: 4 });
+    resetDocumentGestures();
+    const successor = { current: null };
+    claimDocumentGesture('color-replacement', 33, successor);
+    if (moves) fireEvent.pointerMove(area, { pointerId: 33, clientX: 5, clientY: 4 });
+    fireEvent.pointerUp(area, { button: 0, pointerId: 33, clientX: 6, clientY: 4 });
+
+    expect(committed).toHaveLength(0);
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
   });
 
   it('keeps the original layer and tool settings when they change during a replace stroke', () => {

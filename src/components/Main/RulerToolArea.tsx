@@ -18,6 +18,7 @@ import {
   syncRulerFrame,
   useRulerMeasurement,
 } from '../../tools/ruler-measurement-store.ts';
+import { isAcceptedPhoto } from './samplingSource.ts';
 
 type RulerToolAreaProps = {
   className?: string;
@@ -162,11 +163,12 @@ export const drawRulerRule = (ctx: CanvasRenderingContext2D, measurement: RulerM
  * constraint while Shift is held, and pointer-up leaves the line standing.
  */
 export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) => {
-  const [{ containerRef, totalSize, documentId, documentFrame: frame, viewState }] = useStore();
+  const [{ containerRef, totalSize, documentId, documentRevision, documentFrame: frame, viewState, getCurrentState }] =
+    useStore();
   const { toolArgs } = useCurrentTool();
   const measurement = useRulerMeasurement();
 
-  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer } =
+  const { getLocalCoords, isPointerDownValid, isPointerMoveValid, isPointerUpValid, releasePointer, dimensionsRef } =
     usePointerPosition({
       ref: containerRef,
       imageSize: totalSize,
@@ -178,8 +180,18 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
   const draftPointerIdRef = useRef<number | null>(null);
   /** `rulerEpoch()` when the gesture began. */
   const draftEpochRef = useRef(0);
-  /** The gesture in progress, or none once the store shows another photo's line. */
-  const liveDraft = (): RulerDraft | null => (draftEpochRef.current === rulerEpoch() ? draftRef.current : null);
+  /**
+   * PEWORK-2375: the photo this render shows. The Store can accept another one while this area is still in the DOM, and its
+   * handlers and effects then change nothing.
+   */
+  const rendered = { documentId, documentRevision, documentFrame: frame };
+  /** The photo the gesture began on. */
+  const draftPhotoRef = useRef(rendered);
+  /** The gesture in progress, or none once another photo was accepted or its line is the one shown. */
+  const liveDraft = (): RulerDraft | null =>
+    draftEpochRef.current === rulerEpoch() && isAcceptedPhoto(getCurrentState(), draftPhotoRef.current)
+      ? draftRef.current
+      : null;
 
   // The overlay is drawn in document pixels and shown through the contain fit AND the view zoom, so a
   // rule that is one screen pixel wide divides by both (logical scale, not DPR: the backing-store ratio
@@ -192,15 +204,18 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   // Another document, or another origin or size of this one: the line is dropped rather than shown on
   // a document it was not drawn on. See the store's own doc.
+  const { x, y, width, height } = frame;
   useEffect(() => {
-    syncRulerFrame({ documentId, x: frame.x, y: frame.y, width: frame.width, height: frame.height });
+    // A render the Store has moved past would drop the line of the photo now accepted.
+    const shown = { documentId, documentRevision, documentFrame: { x, y, width, height } };
+    if (isAcceptedPhoto(getCurrentState(), shown)) syncRulerFrame({ documentId, x, y, width, height });
     // A gesture in progress belongs to the document it began on; its `before` must not be restored onto another.
     if (draftPointerIdRef.current !== null) {
       draftRef.current = null;
       draftPointerIdRef.current = null;
       releasePointer();
     }
-  }, [documentId, frame.x, frame.y, frame.width, frame.height, releasePointer]);
+  }, [documentId, documentRevision, x, y, width, height, getCurrentState, releasePointer]);
 
   useEffect(() => {
     const ctx = overlayCtxRef?.current;
@@ -264,12 +279,22 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (toolArgs.toolName !== 'ruler') return;
+    if (!isAcceptedPhoto(getCurrentState(), rendered)) return;
     if (!isPointerDownValid(event)) return;
+    // Admitting the press takes capture and can settle an earlier gesture, so ask again before reading the line.
+    if (!isAcceptedPhoto(getCurrentState(), rendered)) {
+      releasePointer();
+      return;
+    }
     event.preventDefault();
+    draftPhotoRef.current = rendered;
     draftEpochRef.current = rulerEpoch();
     draftPointerIdRef.current = event.pointerId;
 
     const pointer = getLocalCoords(event);
+    // The grab area in document pixels, from the fit this press was just admitted with.
+    const radius =
+      RULER_ENDPOINT_HIT_RADIUS / (dimensionsRef.current.scale * effectiveViewZoom(viewState ?? DEFAULT_VIEW_STATE));
     // A repeat press can synchronously settle an earlier gesture in the pointer hook.
     const standing = captureRulerMeasurement().measurement;
 
@@ -278,8 +303,8 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
      * one end of the measuring line". The hit radius is what keeps an ordinary Alt-drag elsewhere
      * on the canvas able to start a fresh measurement.
      */
-    if (standing && event.altKey && isNearEitherEnd(standing, pointer)) {
-      const atStart = isNear(pointer, standing.start);
+    if (standing && event.altKey && isNearEitherEnd(standing, pointer, radius)) {
+      const atStart = isNear(pointer, standing.start, radius);
       const from = atStart ? standing.start : standing.end;
       const other = atStart ? standing.end : standing.start;
       const draft: RulerDraft = {
@@ -296,7 +321,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
     // Without Alt, a press on the standing line takes hold of it: on an end it pulls that end (the other stays),
     // on the body it carries the whole line. Anywhere else it starts a fresh measurement.
     if (standing && !event.altKey) {
-      const end = nearestEnd(standing, pointer);
+      const end = nearestEnd(standing, pointer, radius);
       if (end) {
         const draft: RulerDraft = {
           base: { start: standing.start, end: standing.end },
@@ -309,7 +334,7 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
         draftRef.current = draft;
         return;
       }
-      if (isOnBody(standing, pointer)) {
+      if (isOnBody(standing, pointer, radius)) {
         const draft: RulerDraft = {
           base: { start: standing.start, end: standing.end },
           from: standing.start,
@@ -431,12 +456,12 @@ export const RulerToolArea = ({ className, overlayCtxRef }: RulerToolAreaProps) 
 const isInsideFrame = (point: Point, frame: Size): boolean =>
   point.x >= 0 && point.y >= 0 && point.x <= frame.width && point.y <= frame.height;
 
-const isNear = (point: Point, end: Point): boolean =>
-  Math.hypot(point.x - end.x, point.y - end.y) <= RULER_ENDPOINT_HIT_RADIUS;
+const isNear = (point: Point, end: Point, radius: number): boolean =>
+  Math.hypot(point.x - end.x, point.y - end.y) <= radius;
 
 /** Whether an Alt-drag at `point` is close enough to either end of `line` to pull a leg from it. */
-export const isNearEitherEnd = (line: RulerMeasurement, point: Point): boolean =>
-  isNear(point, line.start) || isNear(point, line.end);
+export const isNearEitherEnd = (line: RulerMeasurement, point: Point, radius: number): boolean =>
+  isNear(point, line.start, radius) || isNear(point, line.end, radius);
 
 /** The measurement carried by the vector from where the pointer took hold to where it is now. */
 const translateMeasurement = (line: RulerMeasurement, pointer: Point, grab: Point): RulerMeasurement => {
@@ -451,16 +476,16 @@ const translateMeasurement = (line: RulerMeasurement, pointer: Point, grab: Poin
 };
 
 /** Which end of the line a press at `point` is on, the nearer when both are in reach. */
-const nearestEnd = (line: RulerMeasurement, point: Point): 'start' | 'end' | null => {
+const nearestEnd = (line: RulerMeasurement, point: Point, radius: number): 'start' | 'end' | null => {
   const toStart = Math.hypot(point.x - line.start.x, point.y - line.start.y);
   const toEnd = Math.hypot(point.x - line.end.x, point.y - line.end.y);
-  if (Math.min(toStart, toEnd) > RULER_ENDPOINT_HIT_RADIUS) return null;
+  if (Math.min(toStart, toEnd) > radius) return null;
   return toStart <= toEnd ? 'start' : 'end';
 };
 
-/** Whether `point` is within the hit radius of any segment of the measurement, the protractor leg included. */
-const isOnBody = (line: RulerMeasurement, point: Point): boolean =>
-  rulerLegs(line).some(([from, to]) => distanceToSegment(point, from, to) <= RULER_ENDPOINT_HIT_RADIUS);
+/** Whether `point` is within `radius` of any segment of the measurement, the protractor leg included. */
+const isOnBody = (line: RulerMeasurement, point: Point, radius: number): boolean =>
+  rulerLegs(line).some(([from, to]) => distanceToSegment(point, from, to) <= radius);
 
 const distanceToSegment = (point: Point, from: Point, to: Point): number => {
   const dx = to.x - from.x;

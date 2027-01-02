@@ -10,8 +10,16 @@
 // canvas with transparent black, which the repository's recording stubs do not.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { blur } from '../blur.ts';
-import { sharpen } from '../sharpen.ts';
+import { blur, blurStrokeRadius } from '../blur.ts';
+import { sharpen, sharpenStrokeParams } from '../sharpen.ts';
+import { gaussianBlurRgba8, gaussianWeights } from '../../filters/gaussian.ts';
+import { unsharpMask } from '../../filters/unsharp-mask.ts';
+import {
+  blendThroughCoverageInPlace,
+  blendThroughCoveragePremultipliedInPlace,
+  focusStrokeCoverage,
+  paddedCoverageBounds,
+} from '../../util/focus-stroke.ts';
 import { commitKindForArgs, toolProcessors, type ToolProcessorDefinition } from '../toolProcessors.ts';
 import type { ToolArgs } from '../../contexts/tool-types.ts';
 
@@ -188,5 +196,69 @@ describe('a blur stroke on a layer whose size is not whole', () => {
     const fractional = run('blur', pixels, { width: 30.6, height: 20.4 }, extra);
     expect(Array.from(fractional.pixels)).toEqual(Array.from(whole.pixels));
     expect(Array.from(whole.pixels)).not.toEqual(Array.from(pixels));
+  });
+});
+
+describe('Focus strokes blend the read box row by row (PEWORK-2130)', () => {
+  const size = { width: 96, height: 80 };
+  // Far enough from the top left that the read box does not start there, for either kernel's reach.
+  const points = [
+    { x: 30, y: 25 },
+    { x: 55, y: 44 },
+  ];
+  const extra = { points, size: 10, hardness: 40, strength: 70 };
+
+  /** The same stroke with the box gathered into its own buffers and blended in one call. */
+  const wholeBox = (tool: 'blur' | 'sharpen', pixels: Uint8ClampedArray) => {
+    const coverage = focusStrokeCoverage(size, points, { size: extra.size, hardness: extra.hardness }, undefined)!;
+    const radius = tool === 'blur' ? blurStrokeRadius(extra.strength)! : sharpenStrokeParams(extra.strength)!.radius;
+    const region = paddedCoverageBounds(coverage, size, (gaussianWeights(radius).length - 1) >> 1)!;
+    const source = new Uint8ClampedArray(region.width * region.height * 4);
+    const boxCoverage = new Float32Array(region.width * region.height);
+    for (let row = 0; row < region.height; row++) {
+      const index = (region.top + row) * size.width + region.left;
+      source.set(pixels.subarray(index * 4, (index + region.width) * 4), row * region.width * 4);
+      boxCoverage.set(coverage.subarray(index, index + region.width), row * region.width);
+    }
+    if (tool === 'blur') {
+      const filtered = gaussianBlurRgba8(source, region.width, region.height, radius);
+      blendThroughCoveragePremultipliedInPlace(source, filtered, boxCoverage, extra.strength);
+    } else {
+      const { amount } = sharpenStrokeParams(extra.strength)!;
+      const filtered = unsharpMask({ width: region.width, height: region.height, data: source }, amount, radius, 0);
+      blendThroughCoverageInPlace(source, filtered.data, boxCoverage, extra.strength);
+    }
+    const expected = pixels.slice();
+    for (let row = 0; row < region.height; row++) {
+      const index = (region.top + row) * size.width + region.left;
+      expected.set(source.subarray(row * region.width * 4, (row + 1) * region.width * 4), index * 4);
+    }
+    return { expected, region, area: region.width * region.height };
+  };
+
+  it.each(['blur', 'sharpen'] as const)('%s gives the same bytes and makes no box-sized coverage', (tool) => {
+    const pixels = field(size.width, size.height);
+    const { expected, region, area } = wholeBox(tool, pixels);
+    // Inside the frame on every offset the rows are addressed by.
+    expect(Math.min(region.left, region.top)).toBeGreaterThan(0);
+    expect(area).toBeLessThan(size.width * size.height);
+    expect(Array.from(expected)).not.toEqual(Array.from(pixels));
+
+    const native = globalThis.Float32Array;
+    const lengths: number[] = [];
+    vi.stubGlobal(
+      'Float32Array',
+      new Proxy(native, {
+        construct(target, args, newTarget) {
+          if (typeof args[0] === 'number') lengths.push(args[0]);
+          return Reflect.construct(target, args, newTarget) as object;
+        },
+      })
+    );
+    const canvas = run(tool, pixels, size, extra);
+
+    expect(Array.from(canvas.pixels)).toEqual(Array.from(expected));
+    expect(lengths).toContain(size.width * size.height);
+    expect(lengths).not.toContain(area);
   });
 });

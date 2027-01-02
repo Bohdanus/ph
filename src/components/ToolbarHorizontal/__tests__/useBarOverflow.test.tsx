@@ -176,6 +176,25 @@ describe('useBarOverflow', () => {
     expect(document.activeElement).toBe(select);
   });
 
+  it('closes More when its button goes away, so a returning button is not already open', () => {
+    const parts: Part[] = [
+      { id: 'visible', w: 120, kind: 'select' },
+      { id: 'hidden', w: 240, kind: 'slider' },
+    ];
+    const resizeTo = (width: number) => {
+      rerender(<Bar width={width} parts={parts} />);
+      fireEvent(window, new Event('resize'));
+    };
+    const { rerender, getByRole, queryByRole } = render(<Bar width={300} parts={parts} />);
+    fireEvent.click(getByRole('button', { name: 'More' }));
+
+    resizeTo(1000);
+    expect(queryByRole('button', { name: 'More' })).toBeNull();
+    resizeTo(300);
+
+    expect(getByRole('button', { name: 'More' }).getAttribute('aria-expanded')).toBe('false');
+  });
+
   it('moves nothing when the row fits', () => {
     const { container } = render(
       <Bar

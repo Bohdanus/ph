@@ -5,7 +5,12 @@ import { QuickSelectionToolArea } from '../QuickSelectionToolArea.tsx';
 import { rasterizeSelectionState } from '../../../tools/quickSelection.ts';
 import * as quickSelectionUtil from '../../../tools/quickSelection.ts';
 import { decodeRasterSelectionMask, isRasterSelectionPixelSelected } from '../../../util/selection-mask.ts';
-import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  isDocumentGestureOpen,
+  resetDocumentGestures,
+  claimDocumentGesture,
+  holdsDocumentGesture,
+} from '../../../hooks/document-gesture.ts';
 import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/painted-document.ts';
 
 /**
@@ -444,6 +449,27 @@ describe('QuickSelectionToolArea', () => {
     expect(actions.some((action) => action.type === 'COMMIT_DOCUMENT_EDIT')).toBe(false);
     expect(pointerState.releaseCalls).toBe(1);
     expect(pointerState.activePointerId).toBeNull();
+  });
+
+  it.each([
+    ['a move', true],
+    ['the release', false],
+  ])('drops a stroke whose claim was taken from it at %s, leaving the successor alone', (_name, moves) => {
+    const toolArea = renderQuickSelectionArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    resetDocumentGestures();
+    const successor = { current: null };
+    claimDocumentGesture('quick-selection', 1, successor);
+    growAlongStrokeSpy = vi.spyOn(quickSelectionUtil, 'growAlongStroke');
+
+    if (moves) fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+    else fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+
+    const actions = dispatchMock.mock.calls.map(([action]) => (action as { type: string }).type);
+    expect(growAlongStrokeSpy).not.toHaveBeenCalled();
+    expect(actions).not.toContain('COMMIT_DOCUMENT_EDIT');
+    expect(pointerState.activePointerId).toBeNull();
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
   });
 
   it('keeps an in-flight stroke when the store supplies a new dispatch function', () => {
@@ -1052,6 +1078,8 @@ describe('QuickSelectionToolArea', () => {
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
     fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
 
+    // PEWORK-2271: an emptied mask is known from its pixel count, so it is not traced.
+    expect(createQuickSelectionPolygonMock).not.toHaveBeenCalled();
     const actions = dispatchMock.mock.calls.map(([action]) => action as { type: string; payload?: unknown });
     const clear = actions.find((action) => action.type === 'COMMIT_DOCUMENT_EDIT');
     expect(clear).toBeDefined();
@@ -1078,6 +1106,28 @@ describe('QuickSelectionToolArea', () => {
       updates: { selections: [], activeSelectionId: null, selectionDraft: { status: 'idle' } },
     });
     expect(actions.some((action) => action.type === 'CANCEL_SELECTION_DRAFT')).toBe(false);
+  });
+
+  it('keeps the selection when the trace refuses a mask that still has selected pixels', () => {
+    storeState.selections = [activeSelectionInFrame];
+    storeState.activeSelectionId = activeSelectionInFrame.id;
+    toolState.toolArgs = { size: 1, tolerance: 0, mode: 'subtract', alpha: 1, toolName: 'quick-selection' };
+    vi.mocked(rasterizeSelectionState).mockReturnValue(new Uint8Array(IMAGE_SIZE.width * IMAGE_SIZE.height).fill(1));
+    const halves = createImageData(IMAGE_SIZE.width, IMAGE_SIZE.height);
+    for (let i = 0; i < IMAGE_SIZE.width * IMAGE_SIZE.height; i++) {
+      halves.data[i * 4] = i % IMAGE_SIZE.width < 10 ? 10 : 200;
+    }
+    getContextSpy!.mockReturnValue({ getImageData: vi.fn(() => halves) } as unknown as CanvasRenderingContext2D);
+    createQuickSelectionPolygonMock.mockReturnValueOnce(null);
+
+    const toolArea = renderQuickSelectionArea();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 5, clientY: 5 });
+
+    expect(createQuickSelectionPolygonMock).toHaveBeenCalledTimes(1);
+    expect(
+      dispatchMock.mock.calls.some(([action]) => (action as { type: string }).type === 'COMMIT_DOCUMENT_EDIT')
+    ).toBe(false);
   });
 
   it('does not clear an off-frame selection when a subtract stroke has no selected base pixels', () => {

@@ -416,6 +416,11 @@ describe('an accepted second photo whose screen cannot be charged yet', () => {
 
     expect(notice()).not.toMatch(/reload/i);
     expect(screen.queryByRole('button', { name: 'Dismiss message' })).toBeNull();
+    // Not at the top, where the file notice of a refused command would cover the retry.
+    // Under the phone drawers, which are at z-50: a press on a drawer item must not land on the retry.
+    expect(tryAgain()!.parentElement).toHaveClass('top-1/2', 'z-[45]', 'pointer-events-none');
+    expect(tryAgain()!.parentElement).not.toHaveClass('top-14');
+    expect(tryAgain()).toHaveClass('pointer-events-auto');
     expect(custody()).toBe('taken');
     expect(foregroundAdmits()).toBe(false);
     const owed = charged();

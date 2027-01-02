@@ -6,7 +6,13 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { pageView, type HeavyRelease } from '../../contexts/open-physical-scope.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import { admitQuickSelectionStroke } from '../../contexts/quick-selection-admission.ts';
 import type { Point, Selection, Size } from '../../contexts/general-types.ts';
@@ -123,6 +129,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   ] = useStore();
   const dispatchRef = useRef(dispatch);
   dispatchRef.current = dispatch;
+  const getCurrentStateRef = useRef(getCurrentState);
+  getCurrentStateRef.current = getCurrentState;
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
   const { getToolArgs } = useCurrentTool();
   const { clearSelections, commitSelection } = useSelectionHistory();
@@ -138,8 +146,11 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
 
   const pointerIdRef = useRef<number | null>(null);
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const claimedGestureRef = useRef(false);
   const selectionDraftStartedRef = useRef(false);
+  /** The draft this stroke opened: once another gesture holds the document, the only one it may still cancel. */
+  const ownDraftRef = useRef<unknown>(undefined);
   /** Gives back the stroke's working-set charge; null when nothing is held or no ledger is installed. */
   const releaseWorkspaceRef = useRef<(() => void) | null>(null);
   /** The page, held from before the readback until the stroke's buffers are gone. */
@@ -314,7 +325,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       previewAnimationFrameRef.current = null;
     }
     if (claimedGestureRef.current) {
-      releaseDocumentGesture('quick-selection', claimedPointerIdRef.current);
+      releaseDocumentGesture('quick-selection', claimedPointerIdRef.current, claimReceiptRef.current);
+      claimReceiptRef.current = null;
       claimedGestureRef.current = false;
       claimedPointerIdRef.current = null;
     }
@@ -357,6 +369,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
   const cancelSelectionDraft = useCallback(() => {
     if (!selectionDraftStartedRef.current) return;
     selectionDraftStartedRef.current = false;
+    if (isDocumentGestureOpen() && getCurrentStateRef.current().selectionDraft !== ownDraftRef.current) return;
     dispatchRef.current({ type: 'CANCEL_SELECTION_DRAFT' });
   }, []);
 
@@ -468,7 +481,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
         return;
       }
 
-      if (!claimDocumentGesture('quick-selection', event.pointerId)) {
+      if (!claimDocumentGesture('quick-selection', event.pointerId, claimReceiptRef)) {
         releasePointer();
         return;
       }
@@ -508,6 +521,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
 
       dispatch({ type: 'START_SELECTION_DRAFT', payload: { sourceTool: QUICK_SELECTION_SOURCE_TOOL } });
       selectionDraftStartedRef.current = true;
+      ownDraftRef.current = getCurrentState().selectionDraft;
 
       // A click is a complete stroke here, so the press point's own dab is grown before
       // the pointer has moved at all.
@@ -527,7 +541,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     if (pointerIdRef.current === null) return;
     if (pointerIdRef.current !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
     if (!isPointerMoveValid(event)) return;
-    if (!isStrokeDocumentContextCurrent()) {
+    if (!holdsDocumentGesture(claimReceiptRef.current) || !isStrokeDocumentContextCurrent()) {
       cancelCurrentStroke();
       return;
     }
@@ -546,7 +560,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     if (pointerIdRef.current === null) return;
     if (pointerIdRef.current !== (typeof event.pointerId === 'number' ? event.pointerId : null)) return;
     if (!isPointerUpValid(event)) return;
-    if (!isStrokeDocumentContextCurrent()) {
+    if (!holdsDocumentGesture(claimReceiptRef.current) || !isStrokeDocumentContextCurrent()) {
       cancelCurrentStroke();
       return;
     }
@@ -562,11 +576,12 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
 
       const accumulator = accumulatorRef.current;
       selectionChanged = selectionChangedRef.current;
+      // The accumulator already counts its selected pixels, so an empty mask is neither traced nor scanned.
+      const hasSelectedPixels = (accumulator?.selectedPixelCount ?? 0) > 0;
       const polygon =
-        accumulator && selectionChanged
+        accumulator && selectionChanged && hasSelectedPixels
           ? createQuickSelectionPolygon(accumulator.mask, accumulator.width, accumulator.height)
           : null;
-      const hasSelectedPixels = accumulator?.mask.some((pixel) => pixel === 1) ?? false;
       shouldClearEmptiedSelection = selectionChanged && !hasSelectedPixels && baseSelectionIdRef.current !== null;
 
       selection = polygon

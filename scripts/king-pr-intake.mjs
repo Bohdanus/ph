@@ -42,14 +42,18 @@ ${PULL_REQUEST_FIELDS}
 cards and cardTotal from the query; see lib/king-pr-handoff.mjs. A truncated,
 incomplete or older than 30 minutes input plans nothing and exits 3.
 Queue (PEWORK-2250) puts each open PR in one lane: needs-repair, needs-review,
-ci-waiting, publish-ready, unknown, blocked-draft or superseded-delivered.
+ready-handoff, publish-ready, ci-waiting, unknown, blocked-draft or
+superseded-delivered. The two handoff lanes grant no permission.
 The text is a bounded summary; --full ends it with every row, --json has one row per PR.
 It lists pull requests only, not small changes published locally without one.
 Read-only. INPUT is the --handoff input with pullRequests fields
 ${QUEUE_PULL_REQUEST_FIELDS}
 and per-PR handoff, review, finding, ci, blocked and priority facts in
-evidence; see lib/king-pr-queue.mjs. Optional demand: {implementations,
-freeAgents, lastLane, consecutive, rootUnstaffed} adds the next-work advice.
+evidence; see lib/king-pr-queue.mjs. It also needs evidenceInventoryComplete:
+true and one evidence row per open PR with a coverage record of the exact read,
+'no-handoff' included; a PR without one is unknown, not waiting for nothing.
+Optional demand: {implementations, freeAgents, lastLane, consecutive,
+rootUnstaffed} adds the next-work advice.
 A PR without a handoff fact is never actionable. Incomplete input exits 3.
 `;
 
@@ -108,6 +112,7 @@ export function run(argv = process.argv.slice(2), io = { stdout: process.stdout,
           ...input.demand,
           reviews: report.rows,
           inventoryComplete: report.inventoryComplete,
+          unlistedPossible: report.unlistedPullRequestsPossible,
         });
       }
       const text =

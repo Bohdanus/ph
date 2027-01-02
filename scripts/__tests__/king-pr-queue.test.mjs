@@ -32,6 +32,7 @@ const handoff = (extra = {}) => ({
   deltaAuthors: ['author-1'],
   ...extra,
 });
+const tree = 'd'.repeat(40);
 const pass = (extra = {}) => ({
   headSha: head,
   baseSha: tip,
@@ -40,8 +41,16 @@ const pass = (extra = {}) => ({
   receipt: 'PEMSG-1',
   ...extra,
 });
-const green = (extra = {}) => ({ headSha: head, baseSha: tip, state: 'green', receipt: 'run 1', ...extra });
-const input = (extra = {}) => ({
+const green = (extra = {}) => ({
+  headSha: head,
+  baseSha: tip,
+  state: 'green',
+  receipt: 'run 1',
+  mergeTree: tree,
+  ...extra,
+});
+/** The input as given, with no coverage added. */
+const bare = (extra = {}) => ({
   acquiredAt: '2027-01-02T12:00:00Z',
   originTip: tip,
   mirrorTip: tip,
@@ -52,6 +61,32 @@ const input = (extra = {}) => ({
   evidence: [],
   ...extra,
 });
+const identityOf = (pr) => ({
+  repository: 'Bohdanus/ph',
+  number: pr.number,
+  headSha: pr.headRefOid,
+  baseSha: pr.baseRefOid,
+});
+const coverageOf = (pr, handedOff, extra = {}) => ({
+  ...identityOf(pr),
+  acquiredAt: '2027-01-02T12:00:00Z',
+  outcome: handedOff ? 'complete' : 'no-handoff',
+  receipt: { id: 'PEMSG-2', readRange: { ...identityOf(pr), complete: true } },
+  ...extra,
+});
+/** An input whose evidence source read every open PR. */
+const input = (extra = {}) => {
+  const value = bare({ evidenceInventoryComplete: true, ...extra });
+  const pulls = new Map(value.pullRequests.map((pr) => [pr.number, pr]));
+  const rows = value.evidence.map((item) =>
+    pulls.has(item.number) ? { coverage: coverageOf(pulls.get(item.number), item.handoff), ...item } : item
+  );
+  const listed = new Set(value.evidence.map((item) => item.number));
+  const none = [...pulls.values()]
+    .filter((pr) => !listed.has(pr.number))
+    .map((pr) => ({ number: pr.number, coverage: coverageOf(pr, false) }));
+  return { ...value, evidence: [...rows, ...none] };
+};
 const project = (value) => projectReviewQueue(value, { now: NOW });
 /** One PR at `head` with the given facts. */
 const row = (facts, pr = {}, extra = {}) =>
@@ -60,7 +95,8 @@ const lane = (...args) => {
   const { lane: name, reason } = row(...args);
   return name + ':' + reason;
 };
-const ready = { handoff: handoff(), review: pass(), ci: green() };
+const ready = { handoff: handoff({ scope: 's1' }), review: pass({ scope: 's1' }), ci: green() };
+const finished = { handoff: handoff({ scope: 's1', finished: true }), review: pass({ scope: 's1' }) };
 
 describe('PR review queue lanes', () => {
   const cases = [
@@ -74,13 +110,13 @@ describe('PR review queue lanes', () => {
     ],
     [
       'confirmed finding before review',
-      { handoff: handoff(), finding: { headSha: head, receipt: 'r' } },
+      { handoff: handoff(), finding: { headSha: head, baseSha: tip, receipt: 'r' } },
       {},
       'needs-repair:confirmed-finding',
     ],
     [
       'reviewer asked for changes',
-      { ...ready, review: pass({ verdict: 'changes' }) },
+      { ...ready, review: pass({ verdict: 'changes', scope: 's1' }) },
       {},
       'needs-repair:review-changes',
     ],
@@ -111,6 +147,38 @@ describe('PR review queue lanes', () => {
     ['merge conflict', ready, { mergeable: 'CONFLICTING' }, 'blocked-draft:merge-conflict'],
     ['reviewed and green', ready, {}, 'publish-ready:reviewed-and-green'],
     ['reviewed draft is not ready', ready, { isDraft: true }, 'blocked-draft:draft-ready-check'],
+    ['reviewed finished draft needs no CI run', finished, { isDraft: true }, 'ready-handoff:reviewed-finished-draft'],
+    ['finished draft still needs its review', { handoff: finished.handoff }, { isDraft: true }, 'needs-review:review'],
+    [
+      'finished draft that is held',
+      { ...finished, blocked: 'root owner holds it' },
+      { isDraft: true },
+      'blocked-draft:blocked',
+    ],
+    [
+      'finished draft stacked on a parent branch',
+      finished,
+      { isDraft: true, baseRefName: 'task/parent' },
+      'blocked-draft:base-not-main',
+    ],
+    [
+      'finished draft without a scope',
+      { handoff: handoff({ finished: true }), review: pass() },
+      { isDraft: true },
+      'blocked-draft:handoff-scope-missing',
+    ],
+    [
+      'publication without a scope',
+      { handoff: handoff(), review: pass(), ci: green() },
+      {},
+      'blocked-draft:handoff-scope-missing',
+    ],
+    [
+      'publication without the checked tree',
+      { ...ready, ci: green({ mergeTree: undefined }) },
+      {},
+      'ci-waiting:ci-merge-tree-missing',
+    ],
     [
       'review of an old head',
       { handoff: handoff(), review: pass({ headSha: sha(2) }) },
@@ -146,6 +214,66 @@ describe('PR review queue lanes', () => {
       { handoff: handoff(), finding: { headSha: head, baseSha: sha(2), receipt: 'r' } },
       {},
       'needs-review:review',
+    ],
+    [
+      'finding that names no base',
+      { handoff: handoff(), finding: { headSha: head, receipt: 'r' } },
+      {},
+      'needs-review:review',
+    ],
+    [
+      'reviewed and green with a finding that names no base',
+      { ...ready, finding: { headSha: head, scope: 's1', receipt: 'r' } },
+      {},
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding without a receipt',
+      { ...ready, finding: { headSha: head, baseSha: tip, scope: 's1' } },
+      {},
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding without the handoff scope',
+      { ...ready, finding: { headSha: head, baseSha: tip, receipt: 'r' } },
+      {},
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding that names no head',
+      { ...ready, finding: { baseSha: tip, scope: 's1', receipt: 'r' } },
+      {},
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding from an earlier base',
+      { ...ready, finding: { headSha: head, baseSha: sha(2), scope: 's1', receipt: 'r' } },
+      {},
+      'unknown:finding-for-another-base',
+    ],
+    [
+      'finished draft with a finding from an earlier base',
+      { ...finished, finding: { headSha: head, baseSha: sha(2), scope: 's1', receipt: 'r' } },
+      { isDraft: true },
+      'unknown:finding-for-another-base',
+    ],
+    [
+      'reviewed and green with a finding about an earlier head',
+      { ...ready, finding: { headSha: sha(2), baseSha: tip, scope: 's1', receipt: 'r' } },
+      {},
+      'publish-ready:reviewed-and-green',
+    ],
+    [
+      'reviewed and green with a finding about another scope',
+      { ...ready, finding: { headSha: head, scope: 's2' } },
+      {},
+      'publish-ready:reviewed-and-green',
+    ],
+    [
+      'finding about this head and base',
+      { handoff: handoff(), finding: { headSha: head, baseSha: tip, receipt: 'r' } },
+      {},
+      'needs-repair:confirmed-finding',
     ],
     [
       'attributable red of an old base is stale',
@@ -199,7 +327,7 @@ describe('PR review queue lanes', () => {
     ['held by the caller', { ...ready, blocked: 'overlaps root' }, {}, 'blocked-draft:blocked'],
     [
       'repair cannot be pushed to a fork',
-      { handoff: handoff(), finding: { headSha: head, receipt: 'r' } },
+      { handoff: handoff(), finding: { headSha: head, baseSha: tip, receipt: 'r' } },
       { headRepositoryOwner: { login: 'contributor' } },
       'blocked-draft:repair-head-in-fork',
     ],
@@ -250,10 +378,14 @@ describe('PR review queue lanes', () => {
     assert.equal(lane(ready, {}, { originTip: null, mirrorTip: null }), 'unknown:main-tip-unavailable');
     assert.equal(lane(ready, {}, { mirrorTip: undefined }), 'unknown:main-tip-unavailable');
     assert.equal(lane(ready, {}, { mirrorTip: sha(9) }), 'unknown:main-tips-differ');
-    for (const tips of [{ originTip: null }, { mirrorTip: sha(9) }]) {
+    // Mains known to differ rule publication out; a tip nobody read does not.
+    for (const [tips, next] of [
+      [{ originTip: null }, 'unknown'],
+      [{ mirrorTip: sha(9) }, 'idle'],
+    ]) {
       const rows = project(input({ evidence: [{ number: 1, ...ready }], ...tips })).rows;
       const advice = chooseNextWork({ reviews: rows, implementations: [], inventoryComplete: true });
-      assert.equal(advice.next, 'idle');
+      assert.equal(advice.next, next);
     }
   });
 
@@ -421,9 +553,12 @@ describe('demand rule pressure and unknown queues', () => {
   });
 
   it('is unknown only when a row it cannot judge could change the answer', () => {
-    // Never review work, whatever GitHub answers.
-    assert.equal(next({ reviews: [hidden(null, 900, 'mergeability-unknown')] }), 'implementation');
-    assert.equal(next({ reviews: [hidden(null, 900, 'mergeability-unknown')], implementations: [] }), 'idle');
+    // No publication while the mains differ, whatever else is true of the row.
+    assert.equal(next({ reviews: [hidden(null, 900, 'main-tips-differ')] }), 'implementation');
+    assert.equal(next({ reviews: [hidden(null, 900, 'main-tips-differ')], implementations: [] }), 'idle');
+    // A reviewed, green PR may still be a publish handoff once GitHub answers.
+    assert.equal(next({ reviews: [hidden('P0', 5, 'mergeability-unknown')] }), 'unknown');
+    assert.equal(next({ reviews: [hidden(null, 900, 'mergeability-unknown')], implementations: [] }), 'unknown');
     // Too low or too fresh to outweigh the implementation.
     assert.equal(next({ reviews: [hidden('P3', 900)] }), 'implementation');
     assert.equal(next({ reviews: [hidden('P1', 5)] }), 'implementation');
@@ -603,5 +738,229 @@ describe('--queue', () => {
     const value = input({ demand: { implementations } });
     const { stdout } = invoke(['--queue', '-'], JSON.stringify(value));
     assert.match(stdout, /^take: PEWORK-5 \| attempt 3 \| P0$/m);
+  });
+});
+
+// The first six cases are adapted from the evidence witness in PR 510 (Bohdanus/ph).
+describe('evidence completeness', () => {
+  const implementations = [{ code: 'PEWORK-9', attempt: 1, priority: 'P1', ageMinutes: 0, eligible: true }];
+  const advise = (report, extra = {}) =>
+    chooseNextWork({
+      reviews: report.rows,
+      implementations,
+      inventoryComplete: report.inventoryComplete,
+      ...extra,
+    });
+  const unknownAdvice = { next: 'unknown', reason: 'review-queue-unknown' };
+  const two = [pull(1), pull(2)];
+  const covered = (pr, facts = {}, extra = {}) => ({
+    number: pr.number,
+    coverage: coverageOf(pr, facts.handoff, extra),
+    ...facts,
+  });
+  const repairFacts = (pr) => ({
+    priority: 'P0',
+    handoff: handoff({ headSha: pr.headRefOid, scope: 's1' }),
+    finding: { headSha: pr.headRefOid, baseSha: tip, scope: 's1', receipt: 'PEMSG-3' },
+  });
+
+  it('does not take an empty evidence list for a complete one', () => {
+    const report = project(bare());
+    assert.deepEqual(report.reasons, ['evidence-inventory-incomplete', 'evidence-coverage-incomplete']);
+    assert.equal(report.counts, null);
+    assert.equal(report.oldestActionableAgeMinutes, null);
+    assert.deepEqual([report.rows[0].lane, report.rows[0].reason], ['unknown', 'evidence-not-covered']);
+    assert.deepEqual(advise(report), unknownAdvice);
+    assert.deepEqual(advise(report, { implementations: [] }), unknownAdvice);
+  });
+
+  it('needs the source to say it finished, even with no open PR', () => {
+    const report = project(bare({ pullRequests: [] }));
+    assert.deepEqual(report.reasons, ['evidence-inventory-incomplete']);
+    assert.deepEqual(advise(report, { implementations: [] }), unknownAdvice);
+    assert.equal(project(bare({ pullRequests: [], evidenceInventoryComplete: true })).inventoryComplete, true);
+  });
+
+  it('does not trust the complete flag for a PR without its own record', () => {
+    for (const evidence of [[], [covered(two[0])], [covered(two[0]), { number: 2 }]]) {
+      const report = project(bare({ pullRequests: two, evidenceInventoryComplete: true, evidence }));
+      assert.deepEqual(report.reasons, ['evidence-coverage-incomplete']);
+      assert.deepEqual(advise(report), unknownAdvice);
+    }
+  });
+
+  const other = 'c'.repeat(40);
+  const range = (extra) => ({ receipt: { id: 'r', readRange: { ...identityOf(pull()), complete: true, ...extra } } });
+  it.each([
+    ['repository', { repository: 'someone-else/ph' }],
+    ['PR number', { number: 2 }],
+    ['head', { headSha: other }],
+    ['base', { baseSha: other }],
+    ['acquisition time', { acquiredAt: '2027-01-02T11:00:00Z' }],
+    ['outcome', { outcome: 'incomplete' }],
+    ['outcome claiming a handoff the row lacks', { outcome: 'complete' }],
+    ['receipt id', { receipt: { id: '', readRange: { ...identityOf(pull()), complete: true } } }],
+    ['receipt range repository', range({ repository: 'someone-else/ph' })],
+    ['receipt range number', range({ number: 2 })],
+    ['receipt range head', range({ headSha: other })],
+    ['receipt range base', range({ baseSha: other })],
+    ['receipt range completeness', range({ complete: false })],
+  ])('refuses a record with the wrong %s', (_label, mismatch) => {
+    const evidence = [covered(pull(), {}, mismatch)];
+    const report = project(bare({ evidenceInventoryComplete: true, evidence }));
+    assert.deepEqual(report.reasons, ['evidence-coverage-incomplete']);
+    assert.deepEqual(advise(report), unknownAdvice);
+  });
+
+  it('refuses no-handoff for a row that carries one, and uses none of its facts', () => {
+    const evidence = [covered(pull(), repairFacts(pull()), { outcome: 'no-handoff' })];
+    const [item] = project(bare({ evidenceInventoryComplete: true, evidence })).rows;
+    assert.deepEqual(
+      [item.lane, item.reason, item.priority, item.ageMinutes, item.scope],
+      ['unknown', 'evidence-not-covered', null, null, null]
+    );
+  });
+
+  it('counts a genuine zero when every open PR was observed without a handoff', () => {
+    const evidence = two.map((pr) => covered(pr));
+    const report = project(bare({ pullRequests: two, evidenceInventoryComplete: true, evidence }));
+    assert.equal(report.inventoryComplete, true);
+    assert.equal(report.counts.lanes['blocked-draft'], 2);
+    assert.deepEqual(advise(report).reason, 'no-actionable-review');
+    assert.equal(advise(report, { implementations: [] }).next, 'idle');
+  });
+
+  it('still names a verified repair while another PR is unread', () => {
+    const evidence = [covered(two[0], repairFacts(two[0]))];
+    const report = project(bare({ pullRequests: two, evidenceInventoryComplete: true, evidence }));
+    assert.equal(report.counts, null);
+    const advice = advise(report);
+    assert.deepEqual([advice.next, advice.item.number, advice.item.lane], ['review', 1, 'needs-repair']);
+  });
+
+  it('takes a truncated PR list as possibly hiding P0 work, but not one that is merely uncounted', () => {
+    const evidence = [{ number: 1, priority: 'P3', handoff: handoff() }];
+    for (const pullRequestLimit of [1, undefined]) {
+      const report = project(input({ evidence, pullRequestLimit }));
+      assert.equal(report.unlistedPullRequestsPossible, true);
+      const unlisted = { unlistedPossible: report.unlistedPullRequestsPossible };
+      assert.deepEqual(advise(report, unlisted), unknownAdvice);
+      assert.deepEqual(advise(report, { ...unlisted, implementations: [] }).next, 'review');
+      const urgent = [{ ...implementations[0], priority: 'P0' }];
+      assert.equal(advise(report, { ...unlisted, implementations: urgent }).next, 'implementation');
+      let stdout = '';
+      const value = input({ evidence, pullRequestLimit, demand: { implementations, unlistedPossible: false } });
+      run(['--queue', '-'], {
+        readInput: () => JSON.stringify(value),
+        now: () => NOW,
+        stdout: { write: (chunk) => (stdout += chunk) },
+        stderr: { write: () => {} },
+      });
+      assert.match(stdout, /^next: unknown \(review-queue-unknown\)$/m);
+    }
+    const uncounted = project(input({ evidence, cards: undefined }));
+    assert.equal(uncounted.unlistedPullRequestsPossible, false);
+    assert.equal(uncounted.inventoryComplete, false);
+  });
+
+  it.each([
+    ['false', { handoff: false }],
+    ['zero', { handoff: 0 }],
+    ['empty text', { handoff: '' }],
+    ['under a misspelled key', { handof: handoff() }],
+  ])('does not take a handoff sent as %s for an observed absence', (_label, facts) => {
+    for (const outcome of ['no-handoff', 'complete']) {
+      const evidence = [covered(pull(), facts, { outcome })];
+      const report = project(bare({ evidenceInventoryComplete: true, evidence }));
+      assert.equal(report.rows[0].reason, 'evidence-not-covered');
+      assert.deepEqual(advise(report), unknownAdvice);
+    }
+  });
+
+  it('takes a null handoff and the classifier fields of a shared input', () => {
+    const facts = { handoff: null, observedHeadSha: head, kind: 'implementation' };
+    const evidence = [covered(pull(), facts, { outcome: 'no-handoff' })];
+    assert.equal(project(bare({ evidenceInventoryComplete: true, evidence })).inventoryComplete, true);
+  });
+
+  it('takes a PR with conflicting records as possible P0 work', () => {
+    const evidence = [{ number: 2, priority: 'P3', handoff: handoff({ headSha: sha(2) }) }];
+    const pulls = [pull(1), pull(1, { headRefOid: other }), pull(2)];
+    assert.deepEqual(advise(project(input({ pullRequests: pulls, evidence }))), unknownAdvice);
+  });
+
+  it('does not prefer implementation over a lower verified review while a PR is unread', () => {
+    const evidence = [covered(two[0], { priority: 'P3', handoff: handoff() })];
+    const report = project(bare({ pullRequests: two, evidenceInventoryComplete: true, evidence }));
+    assert.deepEqual(advise(report), unknownAdvice);
+    const urgent = [{ ...implementations[0], priority: 'P0' }];
+    assert.equal(advise(report, { implementations: urgent }).next, 'implementation');
+  });
+});
+
+describe('handoff actions', () => {
+  const implementations = (priority) => [{ code: 'PEWORK-9', priority, ageMinutes: 5, eligible: true }];
+  const queue = (facts, pr = {}) =>
+    project(input({ pullRequests: [pull(1, pr)], evidence: [{ number: 1, ...facts }] })).rows;
+  const advise = (reviews, priority, extra = {}) =>
+    chooseNextWork({
+      reviews,
+      implementations: priority ? implementations(priority) : [],
+      freeAgents: 5,
+      inventoryComplete: true,
+      ...extra,
+    });
+  const p0 = { ...ready, priority: 'P0' };
+  const aged = { ...ready, priority: 'P1', ci: green() };
+
+  it('names a publish handoff with the exact head, base, scope and tree', () => {
+    for (const priority of ['P1', null]) {
+      const advice = advise(queue(p0), priority);
+      assert.equal(advice.next, 'publish-handoff');
+      assert.deepEqual(advice.item, {
+        number: 1,
+        lane: 'publish-ready',
+        priority: 'P0',
+        headSha: head,
+        baseSha: tip,
+        scope: 's1',
+        tree,
+      });
+    }
+    assert.equal(advise(queue(p0), 'P2', { implementations: null }).next, 'publish-handoff');
+  });
+
+  it('names a ready handoff for a finished reviewed draft, and nothing for an unfinished one', () => {
+    const draft = { isDraft: true };
+    const advice = advise(queue(finished, draft), null);
+    assert.deepEqual([advice.next, advice.item.lane], ['ready-handoff', 'ready-handoff']);
+    const unfinished = { ...finished, handoff: handoff({ scope: 's1' }) };
+    assert.equal(advise(queue(unfinished, draft), null).next, 'idle');
+  });
+
+  it('gives an aged handoff its turn after two implementation picks', () => {
+    const turn = { lastLane: 'implementation', consecutive: 2, inventoryComplete: false };
+    const advice = advise(queue(aged), 'P1', turn);
+    assert.deepEqual([advice.next, advice.reason], ['publish-handoff', 'aged-review-turn']);
+    const back = advise(queue(aged), 'P1', {
+      lastLane: 'publish-handoff',
+      consecutive: 2,
+      implementations: [{ priority: 'P1', ageMinutes: 40, eligible: true }],
+    });
+    assert.equal(back.reason, 'aged-implementation-turn');
+  });
+
+  it('prints the handoff with its tree and says it grants nothing', () => {
+    let stdout = '';
+    const value = input({ evidence: [{ number: 1, ...p0 }], demand: { implementations: [] } });
+    run(['--queue', '-'], {
+      readInput: () => JSON.stringify(value),
+      now: () => NOW,
+      stdout: { write: (chunk) => (stdout += chunk) },
+      stderr: { write: () => {} },
+    });
+    assert.match(stdout, /^next: publish-handoff \(no-eligible-implementation\)$/m);
+    assert.match(stdout, new RegExp(`^take: PR 1 \\| publish-ready .*\\| scope s1 \\| tree ${tree}$`, 'm'));
+    assert.match(stdout, /^handoff only: gives no permission to mark ready, merge or publish;/m);
   });
 });

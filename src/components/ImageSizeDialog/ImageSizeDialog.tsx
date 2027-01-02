@@ -133,13 +133,14 @@ const ImageSizeDialog = ({ currentSize, currentResolution, refusalFor, onApply, 
   };
   const changeUnits = (next: Units) => {
     if (next === units) return;
-    // Physical sides are worth nothing at an unusable resolution, so both ends read the one put back.
-    const resolution = isPhysical(units) || isPhysical(next) ? usablePpi() : ppi.value;
-    const pixels = (side: Side) => {
-      const amount = sidePixels(side, resolution);
-      return Number.isFinite(amount) ? amount : currentSize[side];
-    };
-    setSides(sidesFor({ width: pixels('width'), height: pixels('height') }, next, resolution));
+    // Physical sides are worth nothing at an unusable resolution. The unit stays, with the typed resolution and
+    // its message, and an empty side stays empty: nothing the user has not entered completes the size.
+    if ((isPhysical(units) || isPhysical(next)) && ppiProblem !== null) return;
+    // A pixel entry that is not a positive whole number stays as typed: another unit would round it into a valid
+    // size the user never entered. An empty field has no number to round.
+    const unusable = ({ value }: Field) => Number.isFinite(value) && (!Number.isInteger(value) || value < 1);
+    if (units === 'pixels' && (unusable(sides.width) || unusable(sides.height))) return;
+    setSides(sidesFor({ width: sidePixels('width'), height: sidePixels('height') }, next, ppi.value));
     setUnits(next);
   };
   const changeMethod = (next: ResampleMethod | 'off') => {

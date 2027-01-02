@@ -45,7 +45,8 @@ vi.mock('@/contexts/useHistory.ts', () => ({
 const NO_TOOL = '' as ToolName;
 
 function seed(overrides: Partial<MockStoreState> = {}) {
-  useStore.mockReturnValue([createMockStoreState({ hasImage: true, toolName: 'draw', ...overrides }), storeDispatch]);
+  const state = createMockStoreState({ hasImage: true, toolName: 'draw', ...overrides });
+  useStore.mockReturnValue([{ ...state, getCurrentState: () => state }, storeDispatch]);
 }
 
 const renderWithLayout = (children: ReactNode, stored: Record<string, unknown> = {}) => {

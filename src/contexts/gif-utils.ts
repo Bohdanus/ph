@@ -17,7 +17,7 @@ const MAX_AXIS = 65535;
  * translucent frame is reduced to visible pixels only (PEWORK-633). An opaque frame has no discarded pixels, but a
  * large one can still use the same deterministic sampler to bound palette training (PEWORK-1118). The sample is in
  * raster order and holds at most VISIBLE_SAMPLE_PIXELS, so its extra memory is bounded by 16 MiB instead of another
- * raster. A frame with no visible pixel is returned as is: its palette is never used.
+ * raster. The exported sampler returns a frame with no visible pixel as is; `encodeGif` trains no palette for one.
  */
 const VISIBLE_SAMPLE_PIXELS = 4_194_304;
 
@@ -50,15 +50,19 @@ function blockOffset(block: number, length: number): number {
  * the default.
  */
 export function visiblePixelSample(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE_PIXELS): Uint8ClampedArray {
-  if (!Number.isSafeInteger(cap) || cap < 1) {
-    throw new RangeError('GIF sample cap must be a positive integer');
-  }
+  return visibleSampleOrNull(data, cap) ?? data;
+}
+
+/** `visiblePixelSample`, or null when no pixel is visible: one count answers both. */
+function visibleSampleOrNull(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE_PIXELS): Uint8ClampedArray | null {
+  assertSampleCap(cap);
   const total = data.length >> 2;
   let visible = 0;
   for (let offset = 3; offset < data.length; offset += 4) {
     if (data[offset] > TRANSPARENT_ALPHA_THRESHOLD) visible += 1;
   }
-  if (visible === 0 || (visible === total && visible <= cap)) return data;
+  if (visible === 0) return null;
+  if (visible === total && visible <= cap) return data;
   const blockLength = Math.ceil(visible / cap);
   const blocks = Math.ceil(visible / blockLength);
   // gifenc's quantize reads the whole backing buffer, so the sample is allocated at exactly its final length.
@@ -81,6 +85,34 @@ export function visiblePixelSample(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE
     seen += 1;
   }
   return sample;
+}
+
+/**
+ * `visiblePixelSample` for a frame already known to be fully opaque, where the visible sequence is the raster itself:
+ * the same pixels, read directly instead of found by counting the alpha bytes twice more (PEWORK-2259).
+ */
+function fullyOpaqueSample(data: Uint8ClampedArray, cap = VISIBLE_SAMPLE_PIXELS): Uint8ClampedArray {
+  assertSampleCap(cap);
+  const total = data.length >> 2;
+  if (total <= cap) return data;
+  const blockLength = Math.ceil(total / cap);
+  const blocks = Math.ceil(total / blockLength);
+  const sample = new Uint8ClampedArray(blocks * 4);
+  for (let block = 0; block < blocks; block += 1) {
+    const start = block * blockLength;
+    const offset = (start + blockOffset(block, Math.min(blockLength, total - start))) * 4;
+    sample[block * 4] = data[offset];
+    sample[block * 4 + 1] = data[offset + 1];
+    sample[block * 4 + 2] = data[offset + 2];
+    sample[block * 4 + 3] = data[offset + 3];
+  }
+  return sample;
+}
+
+function assertSampleCap(cap: number): void {
+  if (!Number.isSafeInteger(cap) || cap < 1) {
+    throw new RangeError('GIF sample cap must be a positive integer');
+  }
 }
 
 /** Index of the palette entry closest to the colour, never entry 0 (the reserved transparent slot). */
@@ -139,12 +171,20 @@ export async function encodeGif(canvas: HTMLCanvasElement, sampleCap?: number): 
   const paletteFormat = hasTransparency ? 'rgba4444' : 'rgb565';
   let palette: number[][];
   let index: Uint8Array;
-  if (hasTransparentPixels) {
+  const sample = hasTransparentPixels ? visibleSampleOrNull(data, sampleCap) : null;
+  if (hasTransparentPixels && !sample) {
+    // Nothing is drawn: every pixel takes the transparent slot, so there is nothing to train on or to match.
+    palette = [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ];
+    index = new Uint8Array(width * height);
+  } else if (sample) {
     // Slot 0 is reserved for transparency and the quantiser is shown only the visible pixels,
     // so discarded pixels cannot take palette entries from the colours that are drawn. (`quantize`
     // merges bins on RGB alone, so a transparent pixel left in its input could also be absorbed
     // into an opaque neighbour and leave no zero-alpha entry to search for.)
-    const opaquePalette = quantize(visiblePixelSample(data, sampleCap), 255, {
+    const opaquePalette = quantize(sample, 255, {
       format: paletteFormat,
       oneBitAlpha: true,
     });
@@ -182,7 +222,7 @@ export async function encodeGif(canvas: HTMLCanvasElement, sampleCap?: number): 
   } else {
     // Keep partial-alpha frames on their existing full-raster path. Only fully opaque palette training is sampled;
     // index assignment below still sees every source pixel so omitted colours map through the learned palette.
-    const paletteInput = hasTransparency ? data : visiblePixelSample(data, sampleCap);
+    const paletteInput = hasTransparency ? data : fullyOpaqueSample(data, sampleCap);
     palette = quantize(paletteInput, 256, { format: paletteFormat, oneBitAlpha: hasTransparency });
     index = applyPalette(data, palette, paletteFormat);
   }
@@ -194,8 +234,11 @@ export async function encodeGif(canvas: HTMLCanvasElement, sampleCap?: number): 
     transparentIndex: 0,
   });
   encoder.finish();
-  const bytes = encoder.bytes();
-  const output = new Uint8Array(bytes.length);
-  output.set(bytes);
-  return new Blob([output.buffer], { type: 'image/gif' });
+  // The view, not `bytes()`: nothing more is written, and the Blob takes its own copy of exactly the view's range.
+  const view = encoder.bytesView();
+  const output =
+    view.buffer instanceof ArrayBuffer
+      ? new Uint8Array(view.buffer, view.byteOffset, view.byteLength)
+      : new Uint8Array(view);
+  return new Blob([output], { type: 'image/gif' });
 }

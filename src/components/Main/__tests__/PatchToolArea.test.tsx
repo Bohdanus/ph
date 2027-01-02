@@ -7,6 +7,7 @@ import {
   isDocumentGestureOpen,
   readDocumentGesture,
   resetDocumentGestures,
+  holdsDocumentGesture,
 } from '../../../hooks/document-gesture.ts';
 
 const state = vi.hoisted(() => ({
@@ -282,6 +283,38 @@ describe('PatchToolArea', () => {
   });
 
   describe('pointer move', () => {
+    it.each([
+      [60.25, 60],
+      [60, 59.6],
+      [60.4, 60.4],
+    ])('applies nothing when the donor rounds to the selection itself (%f, %f)', async (clientX, clientY) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      fireEvent.pointerMove(area, { pointerId: 1, clientX, clientY });
+      await act(async () => {
+        fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX, clientY });
+      });
+
+      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      [61, 60],
+      [60, 59],
+      [60.5, 60],
+    ])('still patches once the donor may be another pixel (%f, %f)', async (clientX, clientY) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+      await act(async () => {
+        fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX, clientY });
+      });
+
+      expect(state.updateLayerByTool).toHaveBeenCalledTimes(1);
+    });
+
     it('updates temp layer with donor point during drag', () => {
       const { area } = renderArea();
 
@@ -712,6 +745,36 @@ describe('PatchToolArea', () => {
       expect(isDocumentGestureOpen()).toBe(false);
     });
 
+    // The processor rounds the donor with Math.round, which takes an exact half back up onto the selection.
+    it.each([
+      ['left', -0.5, 0],
+      ['up', 0, -0.5],
+    ])('applies nothing for a drag of exactly half a pixel %s', (_, dx, dy) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, at(60, 60));
+      fireEvent.pointerMove(area, at(60 + dx, 60 + dy));
+      fireEvent.pointerUp(area, at(60 + dx, 60 + dy));
+
+      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+    });
+
+    // A hair under half a pixel above the selection: adding a pixel offset can carry it over to the neighbour, so it is
+    // left to the processor.
+    it.each([
+      ['right', 0.4999999, 0],
+      ['down', 0, 0.4999999],
+    ])('still applies a drag just under half a pixel %s', (_, dx, dy) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, at(60, 60));
+      fireEvent.pointerMove(area, at(60 + dx, 60 + dy));
+      fireEvent.pointerUp(area, at(60 + dx, 60 + dy));
+
+      expect(state.updateLayerByTool).toHaveBeenCalledTimes(1);
+    });
+
     it('still commits a move along one axis only', () => {
       const { area } = renderArea();
 
@@ -834,5 +897,36 @@ describe('PatchToolArea', () => {
       fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
       expect(state.setPointerCapture).toHaveBeenCalled();
     });
+  });
+});
+
+describe('PatchToolArea with its claim taken from it', () => {
+  beforeEach(() => {
+    resetDocumentGestures();
+    vi.clearAllMocks();
+  });
+  afterEach(() => resetDocumentGestures());
+
+  it.each([
+    ['a move', true],
+    ['the release', false],
+  ])('drops the drag at %s and leaves the successor alone', async (_name, moves) => {
+    const { area } = renderArea();
+    fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: 60, clientY: 60 });
+    expect(isDocumentGestureOpen()).toBe(true);
+    resetDocumentGestures();
+    const successor = { current: null };
+    claimDocumentGesture('patch-tool', 1, successor);
+
+    if (moves) {
+      fireEvent.pointerMove(area, { pointerId: 1, clientX: 90, clientY: 90 });
+      expect(state.releasePointerCapture).toHaveBeenCalledWith(1);
+    }
+    fireEvent.pointerUp(area, { button: 0, pointerId: 1, clientX: 90, clientY: 90 });
+    await act(async () => {});
+
+    expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+    expect(state.updateLayerByTool).not.toHaveBeenCalled();
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
   });
 });

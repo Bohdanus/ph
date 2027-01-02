@@ -13,6 +13,8 @@ declare module 'gifenc' {
   type GifEncoder = {
     finish: () => void;
     bytes: () => Uint8Array;
+    /** The written range of the encoder's own storage, not a copy. */
+    bytesView: () => Uint8Array;
     writeFrame: (
       index: Uint8Array,
       width: number,

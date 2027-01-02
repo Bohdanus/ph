@@ -400,6 +400,37 @@ test.describe('the Color Sampler tool', () => {
     await expect(readout(page, 1)).toHaveCount(0);
   });
 
+  test('keeps the grab area the size of the marker when zoomed far out', async ({ page }) => {
+    await selectColorSampler(page);
+    const workspace = page.getByTestId('workspace-container');
+    const screenScale = async () =>
+      Number(await workspace.getAttribute('data-fit-scale')) *
+      Number(await workspace.getAttribute('data-view-effective-zoom'));
+    // Far enough out that 4 screen pixels are more than 8 document pixels.
+    for (let step = 0; step < 12 && (await screenScale()) >= 0.4; step++) {
+      await page.keyboard.press('ControlOrMeta+-');
+    }
+    await expect.poll(screenScale).toBeLessThan(0.4);
+    const bounds = await workspace.boundingBox();
+    if (!bounds) throw new Error('the workspace has no bounds');
+    const x = bounds.x + bounds.width / 2;
+    const y = bounds.y + bounds.height / 2;
+
+    await page.mouse.click(x, y);
+    await expect(readout(page, 1)).toBeVisible();
+
+    // Four screen pixels off the marker takes hold of it.
+    await page.mouse.move(x + 4, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 4, y + 30, { steps: 6 });
+    await page.mouse.up();
+    await expect(readout(page, 2), 'the marker was moved, not joined by a second').toHaveCount(0);
+
+    // Fourteen screen pixels off it is empty canvas.
+    await page.mouse.click(x + 18, y + 30);
+    await expect(readout(page, 2)).toBeVisible();
+  });
+
   test('Sample Size averages the block rather than reading the centre pixel', async ({ page }) => {
     test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
     await drawSlab(page);

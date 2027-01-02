@@ -1,17 +1,25 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { useOptionalWorkspace } from '../../contexts/WorkspaceContext.tsx';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useApp } from '../../hooks/useApp.ts';
-import { getLayerIdByPoint } from '../../contexts/layer-utils.ts';
+import { getLayerIdByPoint, getLiveLayer } from '../../contexts/layer-utils.ts';
+import { sameLayerExceptPresentation } from '../../contexts/layer-presentation.ts';
 import { getLayerIdByPixel } from '../../contexts/layer-pixel-hit.ts';
 import type { Point, Pos, RectXYSorted } from '../../contexts/general-types.ts';
 import { useMarchingAnts } from '../../hooks/useAnts.ts';
 import { useContainScale } from '../../hooks/useContainScale.ts';
 import type { Layer, LayerId } from '../../contexts/layer-types.ts';
 import { useRect } from '../../hooks/useRect.ts';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
-import { posToSortedRect, rotatePointAround, sortedRectToPos } from '../../util/rect.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
+import { useGesturePreview } from '../../hooks/useGesturePreview.ts';
+import { posToSortedRect, sortedRectToPos } from '../../util/rect.ts';
 import type { RepositionToolArgs } from '../../tools/reposition.ts';
 import type { TransformToolArgs } from '../../tools/transform.ts';
 import { invertsAutoSelect, isAutoSelectOn, isSecondaryClick } from '../../tools/move-auto-select.ts';
@@ -19,6 +27,7 @@ import {
   canvasToDocumentPoint,
   canvasToDocumentPos,
   documentFrameFromSize,
+  documentFrameEquals,
   documentToCanvasPos,
 } from '../../contexts/document-frame.ts';
 import {
@@ -39,6 +48,8 @@ const ROTATABLE_SHAPE_TOOL_NAMES: ReadonlySet<string> = new Set([
   'line',
 ]);
 const ROTATION_FRAME_EPSILON = 1e-8;
+// Far above the rounding of a translated edge pair, far below the smallest resize a pointer can express.
+const EXTENT_ROUNDING_NOISE = 1e-6;
 
 function isRotatableShapeLayer(layer: Layer | null | undefined): layer is Layer {
   if (layer?.source?.kind !== 'tool' || !ROTATABLE_SHAPE_TOOL_NAMES.has(layer.source.args.toolName)) return false;
@@ -136,10 +147,18 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       layers,
       totalSize,
       documentFrame: currentFrame,
+      documentId,
+      documentRevision,
+      history,
+      historyIndex,
+      getCurrentState,
+      isStoreMounted,
       viewState,
     },
   ] = useStore();
   const documentFrame = currentFrame ?? documentFrameFromSize(totalSize);
+  const workspace = useOptionalWorkspace();
+  const activationEpoch = workspace?.workspace.getSnapshot().activationEpoch;
   const { tempUpdateLayer, cancelLayerPreview, setActiveLayer, updateLayerByTool, beginTextLayerEdit } = useLayers();
   const { setToolArgs, toolArgs: toolSettings } = useCurrentTool();
   const autoSelect = isAutoSelectOn(toolSettings);
@@ -154,12 +173,16 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
 
   const activeLayer = activeLayerId ? layers[activeLayerId] : null;
   const activeLayerSupportsRotation = isRotatableShapeLayer(activeLayer);
+  // Raised to hand useRect the active layer's box again, after it took another one for a press that was then dropped.
+  const [boxEpoch, restoreActiveBox] = useReducer((epoch: number) => epoch + 1, 0);
   const activeLayerRect = useMemo(
     () =>
       activeLayer && !activeLayer.isBedrock && activeLayer.locked !== true && activeLayer.visible !== false
         ? posToSortedRect(documentToCanvasPos(getLayerRect(activeLayer), documentFrame))
         : null,
-    [activeLayer, documentFrame]
+    // `boxEpoch` is not read: raising it is what makes this a new object for useRect to take.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeLayer, documentFrame, boxEpoch]
   );
 
   const lastHoverRef = useRef<HoverPoint | null>(null);
@@ -184,25 +207,30 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
    * route to name the claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
+  const gesturePreview = useGesturePreview();
 
   function releaseDocumentClaim() {
-    releaseDocumentGesture('layer-transform', claimedPointerIdRef.current);
+    releaseDocumentGesture('layer-transform', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }
 
   /**
    * A layer move and a layer resize both write the document from
    * `onChangeEnd`, which `useRect` calls on release, so the press-to-release
    * window is exactly the window a document-mutating shortcut would corrupt. The
-   * claim is taken only when an interaction is actually active: a press that hit
+   * claim is taken only for a press that will drag a layer: a press that hit
    * no layer starts no gesture. A non-primary or second press never gets this
    * far — `handlePointerDown` returns before it selects or starts anything.
+   * False when the claim is refused, and then nothing may be dragged.
    */
-  function claimDocumentGestureForPress(pointerId: number | null) {
-    if (!isInteractionActiveRef.current) return;
-    if (claimDocumentGesture('layer-transform', pointerId)) {
-      claimedPointerIdRef.current = pointerId;
-    }
+  function claimDocumentGestureForPress(pointerId: number | null, dragsLayer: boolean): boolean {
+    if (!dragsLayer) return true;
+    if (!claimDocumentGesture('layer-transform', pointerId, claimReceiptRef)) return false;
+    claimedPointerIdRef.current = pointerId;
+    gesturePreview.forget();
+    return true;
   }
 
   function getPointerId(event: React.PointerEvent<HTMLDivElement>): number | null {
@@ -230,18 +258,13 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     };
 
     if (isRotatableShapeLayer(layer)) {
-      const { rotation } = getRotatableShapeFrame(layer);
       const originalCenter = {
         x: presentation.x + presentation.width / 2,
         y: presentation.y + presentation.height / 2,
       };
       const resizedCenter = { x: newPos.x + newPos.width / 2, y: newPos.y + newPos.height / 2 };
-      // useRect's delta is in the unrotated frame; convert it to document space, then cancel the affine source-center shift.
-      const frameCenterDelta = rotatePointAround(
-        { x: resizedCenter.x - originalCenter.x, y: resizedCenter.y - originalCenter.y },
-        { x: 0, y: 0 },
-        rotation
-      );
+      // useRect already places a turned box in document space, so only the affine source-center shift is cancelled here.
+      const frameCenterDelta = { x: resizedCenter.x - originalCenter.x, y: resizedCenter.y - originalCenter.y };
       const resizedSourceCenterDelta = {
         x: (resizeWidth - layer.pos.width) / 2,
         y: (resizeHeight - layer.pos.height) / 2,
@@ -305,7 +328,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       onPointerUp: handlePointerUp_useRect,
       onPointerCancel: handlePointerCancel_useRect,
     },
-    rectHandles: { clearSelection },
+    rectHandles: { clearSelection, redraw },
     pointerState: { getLocalCoords, isMouseDown, pointerIdRef },
   } = useRect({
     imageSize: totalSize,
@@ -323,10 +346,10 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     overlayRef: rectOverlayRef,
     onRepaint: (sortedRect: RectXYSorted) => {
       const layerId = interactionLayerIdRef.current;
-      if (!isInteractionActiveRef.current || !layerId) return;
+      if (!isInteractionActiveRef.current || !layerId || !holdsDocumentGesture(claimReceiptRef.current)) return;
 
       const toolArgs = getRotationArgsForInteraction() ?? getArgs(sortedRect, layerId);
-      tempUpdateLayer({ id: layerId, toolArgs });
+      gesturePreview.write(() => tempUpdateLayer({ id: layerId, toolArgs }));
     },
     onChangeEnd: async (sortedRect: RectXYSorted) => {
       const layerId = interactionLayerIdRef.current;
@@ -369,6 +392,11 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     selectedLayerIdRef.current = activeLayer && !activeLayer.isBedrock ? activeLayer.id : null;
   }, [activeLayer]);
 
+  // After useRect has taken the restored box, which its own effect does first: the dropped press painted the other one.
+  useEffect(() => {
+    if (boxEpoch > 0) redraw();
+  }, [boxEpoch, redraw]);
+
   /**
    * The one answer press, hover and release cursor share. With Auto-Select on it is the topmost layer
    * with a pixel under the pointer, then the topmost layer whose box contains it; with it off, or
@@ -386,17 +414,72 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     };
   }
 
+  function currentDocument() {
+    if (!isStoreMounted()) return null;
+    const live = getCurrentState();
+    const frame = live.documentFrame ?? documentFrameFromSize(live.totalSize);
+    if (
+      live.documentId !== documentId ||
+      live.documentRevision !== documentRevision ||
+      !documentFrameEquals(frame, documentFrame) ||
+      (workspace !== null && workspace.workspace.getSnapshot().activationEpoch !== activationEpoch)
+    )
+      return null;
+    return live;
+  }
+
+  /**
+   * A press or double-click is aimed at what is on screen. An accepted edit that React has not drawn yet may have put
+   * other pixels under it, so the History this component rendered must still be the live one.
+   */
+  function isRenderedContentStale() {
+    const live = currentDocument();
+    // The current entry, not the array: the live array is not the rendered one even when nothing has been accepted.
+    return !live || live.historyIndex !== historyIndex || live.history[historyIndex] !== history[historyIndex];
+  }
+
+  function matchesRenderedTarget(id: LayerId | null, rendered: Layer | null, expectedActive = activeLayerId) {
+    const live = currentDocument();
+    if (!live || live.activeLayerId !== expectedActive) return false;
+    if (id === null) return true;
+    const current = getLiveLayer(live, documentId, id);
+    if (
+      !current ||
+      !rendered ||
+      Boolean(current.locked) !== Boolean(rendered.locked) ||
+      (current.visible !== false) !== (rendered.visible !== false) ||
+      Boolean(current.isBedrock) !== Boolean(rendered.isBedrock)
+    )
+      return false;
+    try {
+      const before = getLayerPresentationCorners(rendered);
+      const after = getLayerPresentationCorners(current);
+      return (
+        before.length === after.length &&
+        before.every((point, index) => point.x === after[index]?.x && point.y === after[index]?.y)
+      );
+    } catch {
+      return false;
+    }
+  }
+
   function wasLayerResized(layerId: LayerId, newPos: Pos) {
     const oldPos = interactionStartBoundsRef.current ?? (layers[layerId] && getLayerRect(layers[layerId]));
     if (!oldPos) return false;
 
-    return oldPos.width !== newPos.width || oldPos.height !== newPos.height;
+    // A drag of the body adds one delta to both edges, so the extent comes back off by rounding noise on a fractional
+    // frame. That is not a resize: recorded as one, it would rescale the layer and everything derived from its size.
+    // Written as "not within the noise", so a size that is no number still counts as changed, as it did.
+    return !(
+      Math.abs(oldPos.width - newPos.width) <= EXTENT_ROUNDING_NOISE &&
+      Math.abs(oldPos.height - newPos.height) <= EXTENT_ROUNDING_NOISE
+    );
   }
 
   // todo in future when optimizing this do cache all the layers below the active one and above, to only  reposition the current
 
   function handlePointerDown(event: React.PointerEvent<HTMLDivElement>) {
-    if (moveSelection.isDragging()) return;
+    if (!currentDocument() || moveSelection.isDragging()) return;
     // useRect refuses a second pointer while the owner is still down. Its boolean result also
     // means "accepted, but not a drag handle", so do not use that return value as acceptance.
     // The wrapper must preserve its own layer and pointer snapshots when useRect rejects the press.
@@ -441,14 +524,24 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     // `false` also means "accepted, not a handle", so acceptance is read from the live pointer: a press refused for
     // capture or viewport gets no pointer-up, and nothing may be selected, claimed or recorded for it (PEWORK-1877).
     if (!isMouseDown.current || pointerIdRef.current !== pointerId) return;
+    // A handle resizes the selected layer, whatever lies under the pointer.
+    const pressedLayerId = dragHandleClicked ? selectedLayerIdRef.current : targetLayerId;
+    const pressedLayer = pressedLayerId ? (layers[pressedLayerId] ?? null) : null;
+    if (isRenderedContentStale() || !matchesRenderedTarget(pressedLayerId, pressedLayer)) return dropPress(event);
     if (dragHandleClicked) {
-      startLayerInteraction(selectedLayerIdRef.current, pointerId);
-      // The resize half of the gesture, and the reason this claim is taken on
-      // both exits of the press rather than at the end of this function: the
-      // drag-handle branch returns here, and it is a drag like any other.
-      claimDocumentGestureForPress(pointerId);
+      // The resize half of the gesture, claimed on both exits of the press: it is a drag like any other.
+      if (!claimDocumentGestureForPress(pointerId, pressedLayer !== null)) return dropPress(event);
+      startLayerInteraction(pressedLayerId, pointerId);
       return;
     }
+
+    // The Store may refuse a rendered target after it was removed or the document changed.
+    // Give the accepted pointer capture back before starting any layer interaction.
+    if (targetLayerId !== activeLayerId) {
+      if (setActiveLayer(targetLayerId) === false || !matchesRenderedTarget(targetLayerId, layer, targetLayerId))
+        return dropPress(event);
+    }
+    if (!claimDocumentGestureForPress(pointerId, !isRefused && layer !== null)) return dropPress(event);
 
     if (isRefused) {
       clearSelection();
@@ -463,15 +556,14 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     }
 
     ants.clear();
+  }
 
-    if (targetLayerId !== activeLayerId) {
-      setActiveLayer(targetLayerId);
-    }
-
-    // The selection half. A press on no layer and a press on the bedrock layer
-    // both leave `isInteractionActiveRef` false, so neither takes a claim: there
-    // is no gesture here for the keyboard to wait on.
-    claimDocumentGestureForPress(pointerId);
+  /** Gives back a press the hook accepted and Move will not act on, with the box the hook had before it. */
+  function dropPress(event: React.PointerEvent<HTMLDivElement>) {
+    handlePointerCancel_useRect(event);
+    // An active layer with no box (hidden, locked, Background) gives the hook nothing new to take.
+    clearSelection();
+    restoreActiveBox();
   }
 
   function updateHover(hover: HoverPoint, isInverted: boolean) {
@@ -500,7 +592,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       return;
     }
     if (isMouseDown.current) {
-      handlePointerMove_useRect(event);
+      if (isRevokedInteraction(event)) abandonInteraction(() => handlePointerCancel_useRect?.(event));
+      else handlePointerMove_useRect(event);
       return;
     }
 
@@ -557,6 +650,12 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     const isOwningRelease =
       event.button === 0 && pointerIdRef.current !== null && pointerIdRef.current === getPointerId(event);
 
+    // `handlePointerUp_useRect` commits, so a claim taken from this drag is asked about first.
+    if (isOwningRelease && isRevokedInteraction(event)) {
+      abandonInteraction(() => handlePointerCancel_useRect?.(event));
+      return;
+    }
+
     handlePointerUp_useRect(event);
 
     // `useRect` calls onChangeEnd before its final repaint. Clear a no-op preview
@@ -592,6 +691,15 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     containerRef.current!.classList.remove('cursor-grabbing');
   }
 
+  /** Whether this pointer's layer drag has lost the document claim it was started under. */
+  function isRevokedInteraction(event: React.PointerEvent<HTMLDivElement>) {
+    return (
+      isInteractionActiveRef.current &&
+      interactionPointerIdRef.current === getPointerId(event) &&
+      !holdsDocumentGesture(claimReceiptRef.current)
+    );
+  }
+
   function abandonInteraction(restoreOverlay?: () => void) {
     const previewLayerId = isInteractionActiveRef.current ? interactionLayerIdRef.current : null;
     // Restoring the rectangle repaints the overlay. Stop that repaint from publishing a layer preview.
@@ -609,7 +717,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       interactionStartRotationRef.current = null;
       interactionCurrentRotationRef.current = null;
       try {
-        if (previewLayerId) cancelLayerPreview(previewLayerId);
+        if (previewLayerId && gesturePreview.mayDrop(claimReceiptRef.current)) cancelLayerPreview(previewLayerId);
       } finally {
         releaseDocumentClaim();
         containerRef.current?.classList.remove('cursor-grabbing');
@@ -645,6 +753,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function handleDoubleClick(event: React.MouseEvent<HTMLDivElement>) {
+    if (isRenderedContentStale()) return;
     const point = canvasToDocumentPoint(
       getLocalCoords(event as unknown as React.PointerEvent<HTMLDivElement>),
       documentFrame
@@ -654,12 +763,26 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     const isAuto = autoSelect !== invertsAutoSelect(event);
     const layerId = getLayerIdByPoint(isAuto || !activeLayer ? layers : { [activeLayer.id]: activeLayer }, point);
     const layer = layerId && (isAuto || layerId === activeLayerId) ? layers[layerId] : undefined;
-    const target = layer ? textLayerEditTarget(layer, documentFrame) : null;
+    if (!layer) return;
+    const liveTarget = (expectedActive: LayerId | null) => {
+      if (!matchesRenderedTarget(layer.id, layer, expectedActive)) return null;
+      const live = currentDocument();
+      const current = live ? getLiveLayer(live, documentId, layer.id) : undefined;
+      // beginTextLayerEdit uses the rendered layer. Refuse logical changes while allowing
+      // disposable presentation caches to advance independently.
+      if (!current || !sameLayerExceptPresentation(layer, current) || current.locked || current.visible === false)
+        return null;
+      return textLayerEditTarget(current, live!.documentFrame ?? documentFrameFromSize(live!.totalSize));
+    };
+    const target = liveTarget(activeLayerId);
     if (!target) return;
     if (goToTool('text') === false) return;
+    if (!liveTarget(activeLayerId)) return;
     if (setActiveLayer(target.layerId) === false) return;
+    if (!liveTarget(target.layerId)) return;
     beginTextLayerEdit(target.layerId);
-    setToolArgs(target.args);
+    const accepted = liveTarget(target.layerId);
+    if (accepted) setToolArgs(accepted.args);
   }
 
   useEffect(() => {
@@ -668,7 +791,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     // leaked claim to the mount that leaked it.
     return () => {
       const layerId = interactionLayerIdRef.current;
-      if (isInteractionActiveRef.current && layerId) cancelLayerPreviewRef.current(layerId);
+      if (isInteractionActiveRef.current && layerId && gesturePreview.mayDrop(claimReceiptRef.current))
+        cancelLayerPreviewRef.current(layerId);
       releaseDocumentClaim();
       interactionPointerIdRef.current = null;
       isInteractionActiveRef.current = false;
@@ -680,7 +804,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       interactionStartRotationRef.current = null;
       interactionCurrentRotationRef.current = null;
     };
-  }, []);
+  }, [gesturePreview]);
 
   return (
     <div

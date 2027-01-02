@@ -1978,10 +1978,10 @@ function flattenedPngFromSvg(root: Element, width: number, height: number, sourc
   }
 
   const href = image.getAttribute('href') ?? '';
-  const base64 = /^data:image\/png;base64,((?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/i.exec(
-    href
-  )?.[1];
-  if (!base64) return undefined;
+  // One run over the alphabet and a length test, not a repeated group of four: the matcher keeps a backtracking frame
+  // per group, which overflows the stack for a PNG of a few megabytes.
+  const base64 = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/i.exec(href)?.[1];
+  if (!base64 || base64.length % 4 !== 0) return undefined;
   const canonicalSource = `<svg xmlns="${SVG_NAMESPACE}" width="${rootWidth}" height="${rootHeight}" viewBox="0 0 ${width} ${height}"><image href="${href}" width="${rootWidth}" height="${rootHeight}" /></svg>`;
   if (sourceText !== canonicalSource) return undefined;
 
@@ -2018,10 +2018,11 @@ function flattenedPngFromSvg(root: Element, width: number, height: number, sourc
     return undefined;
   }
   if (binary.length !== decodedLength) return undefined;
-  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  // An indexed loop into one array of exactly this length, whose buffer goes to the Blob as it is.
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   if (!isCompleteStaticPng(bytes)) throw new Error('SVG flattened PNG must be a complete, non-animated PNG');
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  return new Blob([buffer], { type: 'image/png' });
+  return new Blob([bytes.buffer], { type: 'image/png' });
 }
 
 async function rejectOversizedPng(file: File, existingHeader?: Uint8Array, isWanted?: () => boolean): Promise<void> {
@@ -2477,7 +2478,8 @@ export const loadImageFile = async (
 
   // These formats stay on the native decoder path after their existing admission checks, so
   // opening a GIF does not create a base64 copy of the complete source.
-  if (isGif || isPng || isWebp || isJpeg) {
+  // A flattened self-export is already a checked PNG: an object URL decodes it without a second base64 copy.
+  if (flattenedPng || isGif || isPng || isWebp || isJpeg) {
     const loadImage = (url: string): Promise<HTMLImageElement> =>
       new Promise((resolve, reject) => {
         const img = new Image();

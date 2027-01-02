@@ -731,6 +731,12 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       if (width === 0 || height === 0) {
         // return null if nothing selected or if selection is degenerate
         setCurrentCropArgs({ ...overlayKeysRef.current.args, rect: null, preRatioRect: null });
+        // With nothing to fall back to, the collapsed box is refused: taken, it would stay painted and hit-testable
+        // although the tool holds no crop (PEWORK-2310).
+        if (!initialRect) {
+          setPainted(null);
+          return false;
+        }
       } else {
         setCurrentCropArgs({ ...overlayKeysRef.current.args, rect: newRect, preRatioRect: null });
       }
@@ -743,8 +749,14 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     ...pointerHandlers,
     onPointerDown: (event: PointerEvent<HTMLDivElement>) =>
       void rectClaim.press(event, pointerHandlers.onPointerDown, isPressed),
+    onPointerMove: (event: PointerEvent<HTMLDivElement>) =>
+      void rectClaim.unlessRevoked(event, pointerHandlers.onPointerMove, pointerHandlers.onPointerCancel),
     onPointerUp: (event: PointerEvent<HTMLDivElement>) =>
-      void rectClaim.settle(event, pointerHandlers.onPointerUp, isPressed),
+      void rectClaim.unlessRevoked(
+        event,
+        (release) => rectClaim.settle(release, pointerHandlers.onPointerUp, isPressed),
+        pointerHandlers.onPointerCancel
+      ),
     onPointerCancel: (event: PointerEvent<HTMLDivElement>) =>
       void rectClaim.settle(event, pointerHandlers.onPointerCancel, isPressed),
   };

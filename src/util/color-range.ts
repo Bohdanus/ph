@@ -590,17 +590,15 @@ export function selectColorRange(
   const { width, height } = image;
   const connectivity = options.connectivity ?? 4;
   checkConnectivity(connectivity);
-  let coverage = classify(image, samples, options);
+  const coverage = classify(image, samples, options);
   if (options.contiguous) {
     if (!options.seed) throw new RangeError('a contiguous selection needs a seed');
     const seedX = Math.floor(options.seed.x);
     const seedY = Math.floor(options.seed.y);
     const inside = seedX >= 0 && seedY >= 0 && seedX < width && seedY < height;
-    const labeling = labelComponents(supportOf(coverage), width, height, connectivity, options.tile);
+    const labeling = labelComponents(coverage, width, height, connectivity, options.tile);
     const wanted = inside ? labeling.labels[seedY * width + seedX] : 0;
-    const kept = new Float32Array(width * height);
-    for (let i = 0; i < kept.length; i += 1) if (labeling.labels[i] === wanted) kept[i] = coverage[i];
-    coverage = kept;
+    for (let i = 0; i < coverage.length; i += 1) if (labeling.labels[i] !== wanted) coverage[i] = 0;
   }
   const { bounds, count } = boundsOf(coverage, width, height);
   return { width, height, coverage, selectedPixelCount: count, bounds };

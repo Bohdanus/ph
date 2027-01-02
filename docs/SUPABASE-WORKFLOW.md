@@ -15,7 +15,7 @@ GPT Dots is the coordinator chat and routine routing surface; this Supabase work
 - For inserts, use an existing unique operation key or constraint; do not add schema under this workflow. When using an operation-key column, generate a fresh random key per logical operation and preserve it across retries; it is an idempotency handle, not authorization. Never overwrite on conflict. Treat a conflict as non-success unless the full canonical request and an immutable receipt/event prove an exact replay; a mutable current row alone is not replay proof. Compare free text by exact validated UTF-8 bytes. For JSON or structured inputs, reject duplicate keys and use an explicitly defined canonical form; if none exists, do not treat a conflict as an exact replay. If the schema cannot verify an exact replay, stop. If no operation key exists, do not blindly retry an insert with an unknown outcome.
 - Before commit, read back the full relevant row and exact expected event set. On an error, wrong row count, missing or unexpected event, or mismatched readback, roll back and report; never widen a predicate. For an unknown commit outcome, reconcile the exact operation key, full row and event on the authoritative primary; if any are missing or uncertain, stop for operator help.
 - Follow the documented transition and lease rules, and never alter another agent's claim, attempt or ACK. Dispatch admission may require protected receipts for retries or resumptions; follow [the rollout rules](DISPATCH-ADMISSION-ROLLOUT.md). Never create or bypass receipts through shared SQL. Recheck conflicts before retrying. Coordination access does not authorize schema, grant, RLS or production-provisioning changes.
-- Record evidence and remaining work. Mark Done only after applicable review, publication and CI.
+- Record evidence and remaining work. Mark implementation Done as [Completion](../AGENTS.md#completion) says: a reviewed exact candidate and focused checks. Record publication and CI separately, and do not treat Done as published.
 
 ## Database access boundary
 
@@ -318,12 +318,12 @@ node scripts/king-pr-intake.mjs SNAPSHOT.json
 
 `--help` summarises the input; `repository` is required too, and `scripts/lib/king-pr-intake.mjs` gives the fields of each record. Exit 3 means access was incomplete, or the `origin` and `mirror` tips were missing or differ, so the report cannot show that nothing is waiting. A lead is a suggestion for the owner's normal intake: it creates no ticket, claim or skip. Read its card first, because the report can name a lead for an unowned card that is already in `Review`.
 
-`--queue INPUT.json` takes the handoff input described below and puts each open PR in a lane: repair, review, CI waiting, publish ready, unknown, blocked or draft, delivered. It prints a bounded summary (counts, the item to take and a few alternatives); `--full` and `--json` list every row. It does not list small changes that the local publisher takes without a PR. It is a read-only projection: a PR counts as review or repair work only with an explicit handoff fact, a released writer and a complete card list. `--help` and `scripts/lib/king-pr-queue.mjs` list the facts.
+`--queue INPUT.json` takes the handoff input described below and puts each open PR in a lane: repair, review, ready handoff, publish ready, CI waiting, unknown, blocked or draft, delivered. It prints a bounded summary (counts, the item to take and a few alternatives); `--full` and `--json` list every row. It does not list small changes that the local publisher takes without a PR. It is a read-only projection: a PR counts as work only with an explicit handoff fact, a released writer and a complete card list. Set `evidenceInventoryComplete: true` only when the evidence read reached its end, and give every open PR, one with no handoff included, an evidence row with a `coverage` record of that read. Without them the counts are withheld and the advice does not send a worker to implementation below P0; the same holds when the PR list reached its limit. A ready or publish handoff names a next step and gives no permission to mark ready, merge or publish. `--help` and `scripts/lib/king-pr-queue.mjs` list the facts.
 
 To turn that report into tickets (the coordination loop's job, once per normal run), use the handoff. It plans and prints SQL; it runs nothing.
 
 1. `node scripts/king-pr-intake.mjs --cards-sql PEWORK-12,...` prints a read-only query; name the parent cards your leads use. Run it, and take `cards` and `cardTotal` from its result.
-2. `gh pr list -R Bohdanus/ph --state open --limit 200 --json <fields in --help>` gives `pullRequests`; record the limit used. Take `originTip` and `mirrorTip` from `git ls-remote <remote> refs/heads/main`.
+2. `gh pr list -R Bohdanus/ph --state open --limit 500 --json <fields in --help>` gives `pullRequests`; record the limit used. Take `originTip` and `mirrorTip` from `git ls-remote <remote> refs/heads/main`.
 3. For each PR you have actually checked, add one evidence row: `number`, `observedHeadSha`, `kind`, the `ancestry` receipt, and a `lead` (parent card, scope, receipts, changed paths). A title is never evidence of kind or scope.
 4. `node scripts/king-pr-intake.mjs --handoff AGENT_UUID INPUT.json` prints `actions` with their `sql`, plus `held` and `skipped`. Run each statement as printed; sending one again after a lost reply does nothing. Read a new card back and check that it is `Proposed`, unowned and returned by the picking query above.
 
@@ -343,7 +343,7 @@ A card that passes still needs an overlap check (`git log` on its files, other a
 
 ## Implementation and publication
 
-- Work in a task worktree. Bring current canonical `origin/main` into the candidate, review the combined tree, and use the repository's pinned `main:landing` procedure.
+- Work in a task worktree. Bring current canonical `origin/main` into the candidate and review the combined tree. Then take the [delivery route](ORCHESTRATION.md#choosing-the-delivery-route) the change needs: the pinned `main:landing` procedure for a small confident change, or a pull request with hosted checks for a larger or risky one.
 - Report local landing, origin publication, mirror synchronization, and CI separately. Origin remains canonical; mirror is secondary and follows origin so Sonnet has current collaboration context.
 - Never infer completion from a Supabase status, model response, or message alone. Verify the commit, reviewed tree, remote refs, and applicable gates independently.
 

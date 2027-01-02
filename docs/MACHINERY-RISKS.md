@@ -10,7 +10,7 @@ from a source-level possibility alone. Recheck live state before acting on any r
 The default landing mode is legacy. The ticketed CAS path can use the attempt fence through an approved runtime adapter.
 The default path remains unfenced until the runtime requires tickets and supplies that adapter. A released or reassigned
 attempt can therefore retain a reviewed candidate and land it after ownership changes. The PEWORK-340 incident is
-recorded in [the landing design](ORCHESTRATION.md#attempt-fence-at-the-compare-and-set-pework-389-built-and-tested-not-yet-wired).
+recorded in [the landing design](ORCHESTRATION-DETAIL.md#attempt-fence-at-the-compare-and-set-pework-389-built-and-tested-not-yet-wired).
 The [fence](../scripts/lib/landing/attempt-fence.mjs) also documents a residual race between a King read and Git's ref
 update, even when wired.
 

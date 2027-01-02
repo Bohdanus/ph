@@ -153,6 +153,19 @@ export function rotatePointAround(point: Point, center: Point, degrees: number):
   return { x: center.x + x * cos - y * sin, y: center.y + x * sin + y * cos };
 }
 
+/**
+ * A box is drawn turned about its own centre, so one that changes size in its unturned frame carries everything with it.
+ * This moves `after` so that what did not change between `before` and `after` stays where it was on screen.
+ */
+export function keepTurnedBoxStill(before: RectXY, after: RectXY, angle: number): RectXY {
+  if (!angle) return after;
+  const center = rectCenter(before);
+  const turned = rotatePointAround(center, rectCenter(after), angle);
+  const dx = center.x - turned.x;
+  const dy = center.y - turned.y;
+  return { x1: after.x1 + dx, y1: after.y1 + dy, x2: after.x2 + dx, y2: after.y2 + dy };
+}
+
 export function angleFromCenter(center: Point, point: Point): number {
   return (Math.atan2(point.y - center.y, point.x - center.x) * 180) / Math.PI;
 }
@@ -242,7 +255,9 @@ function atLeastMinParagraphWidth(rect: RectXYSorted, isParagraph: boolean): Rec
 export const calculateNewRect = (
   newArgs: TextToolArgs,
   canvasRef: RefObject<HTMLCanvasElement | null>,
-  imageSize: Size
+  imageSize: Size,
+  /** The text's layer has a transform measured from its origin, so a new height must leave the origin where it is. */
+  keepOrigin = false
 ): RectXYSorted | null => {
   const { text, rect } = newArgs;
   // No rect means the text has not been placed on the canvas yet, and there is nothing to
@@ -257,6 +272,11 @@ export const calculateNewRect = (
   // Resolved before the `!text` branch, which needs the kind for the one-pixel question below and
   // not for anything else.
   const isParagraph = resolveTextKind(newArgs) === 'paragraph';
+  // A turned box's edges are measured in its own unturned frame, where the document's edges say nothing about what is on
+  // screen, and cutting the box there would move the whole of it (PEWORK-2212). So a turned box is not clamped.
+  const angle = newArgs.angle ?? 0;
+  const isTurned = angle % 360 !== 0;
+  const holdsFirstLine = isTurned && isParagraph && !keepOrigin;
 
   // The empty draft is a box with NO ink in it, so nothing can be lost by clamping all four of its
   // edges into the document — and clamping is what stops the frame jumping on the first keystroke.
@@ -282,11 +302,12 @@ export const calculateNewRect = (
     // `new OffscreenCanvas`. `resolveTextStyle` is the one seam that folds both, and every other
     // measurement in this file already goes through it.
     const { fontSize: size, lineHeight } = resolveTextStyle(newArgs);
-    const draft = atLeastMinParagraphWidth(
-      trimRect2({ ...rect, x1: rect.x1 - inset, x2: rect.x2 + inset }, imageSize),
-      isParagraph
-    );
-    return { ...draft, y2: draft.y1 + size * lineHeight + 2 * TEXT_PADDING };
+    const inkRect = { ...rect, x1: rect.x1 - inset, x2: rect.x2 + inset };
+    const dragged = isTurned ? sortRect(inkRect) : trimRect2(inkRect, imageSize);
+    const draft = atLeastMinParagraphWidth(dragged, isParagraph);
+    const oneLine = { ...draft, y2: draft.y1 + size * lineHeight + 2 * TEXT_PADDING };
+    // Measured from the dragged box, so widening to the minimum is held still along with the new height.
+    return holdsFirstLine ? keepTurnedBoxStill(dragged, oneLine, angle) : oneLine;
   }
 
   // A paragraph box's width is the width the user dragged, so it is clamped BEFORE anything is
@@ -297,9 +318,9 @@ export const calculateNewRect = (
   //
   // `trimRect2` returns a `RectXY` and never null, so the `?? rect` this line once carried was a
   // provable no-op.
-  const placed = isParagraph ? trimRect2(rect, imageSize) : rect;
+  const placed = isParagraph && !isTurned ? trimRect2(rect, imageSize) : rect;
 
-  let newRect = clampTextOrigin(placed, imageSize);
+  let newRect = isTurned ? sortRect(placed) : clampTextOrigin(placed, imageSize);
 
   const ctx2d = canvasRef.current?.getContext('2d');
   if (ctx2d) {
@@ -324,8 +345,13 @@ export const calculateNewRect = (
       // the box, so two bands were cropped out of the committed layer rather than merely mislaid.
       const lineCount = layoutText(ctx2d as Ctx2D, style, text, wrapWidth(newRect, isParagraph)).lines.length;
       const requiredHeight = requiredHeightForLines(ctx2d as Ctx2D, style, lineCount);
-      if (requiredHeight > newRect.y2 - newRect.y1) {
-        newRect = { ...newRect, y2: newRect.y1 + requiredHeight };
+      // An unturned box is cut at the document below. A turned one is not, so its growth stops at the document's
+      // diagonal: a long paste must not ask for an enormous layer, and the lines left out are reported as overflow.
+      const reach = isTurned ? Math.ceil(Math.hypot(imageSize.width, imageSize.height)) : requiredHeight;
+      const height = Math.min(requiredHeight, reach);
+      if (height > newRect.y2 - newRect.y1) {
+        const taller = { ...newRect, y2: newRect.y1 + height };
+        newRect = holdsFirstLine ? keepTurnedBoxStill(newRect, taller, angle) : taller;
       }
     } else {
       /**
@@ -351,15 +377,16 @@ export const calculateNewRect = (
        * at all, so this is the closer of the two behaviours, and the handle belongs to `HANDOFF.md`'s
        * transform question rather than to point type.
        *
-       * `clampEdge` still applies to the calculated left edge. A click close to the document edge may
-       * therefore lose perfect centring to keep the layer origin inside the document.
+       * `clampEdge` still applies to an unturned box's left edge. A click close to the document edge
+       * may therefore lose perfect centring to keep the layer origin inside the document.
        */
       const requiredWidth = getTextWidth(ctx2d, newArgs) + TEXT_PADDING * 2;
       // `newRect` has already been clamped for the document frame. Use the incoming rect's centre
       // instead: after the first keystroke its left edge is no longer the placement point, and using
       // it as the next centre makes the box drift left by half its previous width on every edit.
       const centerX = (placed.x1 + placed.x2) / 2;
-      const x1 = clampEdge(centerX - requiredWidth / 2, imageSize.width);
+      const left = centerX - requiredWidth / 2;
+      const x1 = isTurned ? left : clampEdge(left, imageSize.width);
       newRect = { ...newRect, x1, x2: x1 + requiredWidth };
     }
   }
@@ -376,7 +403,8 @@ export const calculateNewRect = (
   if (!isParagraph) {
     const pointRequiredHeight = hardBreakHeight(ctx2d, newArgs, text);
     const centerY = (placed.y1 + placed.y2) / 2;
-    const y1 = clampEdge(centerY - pointRequiredHeight / 2, imageSize.height);
+    const top = centerY - pointRequiredHeight / 2;
+    const y1 = isTurned ? top : clampEdge(top, imageSize.height);
     newRect = { ...newRect, y1, y2: y1 + pointRequiredHeight };
   }
 
@@ -388,7 +416,10 @@ export const calculateNewRect = (
   //
   // A POINT box is not clamped: its extent is what the content required, and the ink past the
   // document edge belongs to the layer even though the canvas cannot show it.
-  return isParagraph ? trimRect2(atLeastMinParagraphWidth(newRect, true), imageSize) : newRect;
+  if (!isParagraph) return newRect;
+  const widened = atLeastMinParagraphWidth(newRect, true);
+  if (!isTurned) return trimRect2(widened, imageSize);
+  return holdsFirstLine ? keepTurnedBoxStill(newRect, widened, angle) : widened;
 };
 
 /** The wrap width a box of this kind offers its text: the box's own for paragraph, unbounded for point. */
