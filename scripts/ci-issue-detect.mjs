@@ -1106,16 +1106,28 @@ export function runBisectForPush(
 }
 
 /**
- * Every trial uses the packages installed in the source checkout, not the ones its own lockfile names. When the lockfile
- * is not the same throughout, a dependency change can look like a code regression, or hide one.
+ * Every trial uses the packages installed in the source checkout, and nothing shows which lockfile installed them. The
+ * caveat always says so, and says more when the lockfiles are known to differ or could not be compared.
  */
 function borrowedDependencyCaveat(range, sourceRoot, bisectRoot, step) {
-  const read = (args, cwd) => step('dependency record', MAX_GIT_STEP_MS)('git', args, { cwd }).stdout?.trim() ?? '';
+  // null when git fails, so that a failed read is not taken for an absent file.
+  const read = (args, cwd) => {
+    const result = step('dependency record', MAX_GIT_STEP_MS)('git', args, { cwd });
+    return result.status === 0 ? (result.stdout?.trim() ?? '') : null;
+  };
   const installed = existsSync(join(sourceRoot, LOCKFILE)) ? read(['hash-object', LOCKFILE], sourceRoot) : '';
-  const atGood = read(['rev-parse', '--verify', '--quiet', `${range.good}:${LOCKFILE}`], bisectRoot);
-  const changedInRange = read(['log', '-1', '--format=%H', `${range.good}..${range.bad}`, '--', LOCKFILE], bisectRoot);
-  if (installed === atGood && changedInRange === '') return undefined;
-  return `Every commit was tested with the packages installed in the source checkout, and ${LOCKFILE} is not the same in that checkout and throughout the range. A dependency change can look like a code regression, or hide one.`;
+  const listed = read(['ls-tree', range.good, '--', LOCKFILE], bisectRoot);
+  // `<mode> blob <hash>`, or nothing when the commit has no lockfile.
+  const atGood = listed === null ? null : (listed.split(/\s+/)[2] ?? '');
+  const changes = ['log', '-1', '--format=%H', '--full-history', `${range.good}..${range.bad}`, '--', LOCKFILE];
+  const changedInRange = read(changes, bisectRoot);
+  const borrowed =
+    'Every commit was tested with the packages already installed in the source checkout, and what is installed there was not verified.';
+  const unread = installed === null || atGood === null || changedInRange === null;
+  if (changedInRange || (installed !== null && atGood !== null && installed !== atGood)) {
+    return `${borrowed} ${LOCKFILE} is not the same in that checkout and throughout the range: a dependency change can look like a code regression, or hide one.`;
+  }
+  return unread ? `${borrowed} The ${LOCKFILE} files could not be compared.` : borrowed;
 }
 
 /** The work of one session; every process goes through `step`, so none outlasts the work deadline. */

@@ -1788,10 +1788,28 @@ describe('runBisectForPush', () => {
     expect(readFileSync(dependencySentinel, 'utf8')).toBe('source dependencies must survive clone cleanup');
   });
 
-  it('says nothing about dependencies while the lockfile is the same everywhere', () => {
+  it('says nothing about dependencies when none were borrowed from the checkout', () => {
+    expect(bisect()).not.toHaveProperty('dependencyCaveat');
+  });
+
+  it('says the packages were borrowed and unverified even while the lockfile is the same everywhere', () => {
     mkdirSync(join(repo.dir, 'node_modules'));
 
-    expect(bisect()).not.toHaveProperty('dependencyCaveat');
+    const result = bisect();
+
+    expect(result.dependencyCaveat).toMatch(/not verified/);
+    expect(result.dependencyCaveat).not.toMatch(/package-lock/);
+  });
+
+  it('says the lockfiles could not be compared when git cannot read one', () => {
+    mkdirSync(join(repo.dir, 'node_modules'));
+    const { run: recordedRun } = recording();
+    const run = (cmd, args, opts) =>
+      cmd === 'git' && args[0] === 'ls-tree'
+        ? { status: 128, stdout: '', stderr: 'fatal' }
+        : recordedRun(cmd, args, opts);
+
+    expect(bisect(push(), reproduction, { run }).dependencyCaveat).toMatch(/could not be compared/);
   });
 
   it('warns when the installed packages were resolved from another lockfile than the range', () => {
@@ -1802,7 +1820,7 @@ describe('runBisectForPush', () => {
     const result = bisect();
 
     expect(result.firstBadCommit).toBe(repo.shas[2]);
-    expect(result.dependencyCaveat).toMatch(/package-lock\.json/);
+    expect(result.dependencyCaveat).toMatch(/package-lock\.json is not the same/);
   });
 
   it('warns when a commit inside the range changed the lockfile, even if it was changed back', () => {
@@ -1820,7 +1838,7 @@ describe('runBisectForPush', () => {
     const info = push();
     const range = { ...info, afterSha: removed, commitsInPush: [...info.commitsInPush, added, removed] };
 
-    expect(bisect(range).dependencyCaveat).toMatch(/package-lock\.json/);
+    expect(bisect(range).dependencyCaveat).toMatch(/package-lock\.json is not the same/);
   });
 
   it('cleans the temporary checkout if linking source dependencies fails', () => {
