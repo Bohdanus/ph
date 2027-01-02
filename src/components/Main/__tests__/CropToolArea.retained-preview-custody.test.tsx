@@ -1,9 +1,8 @@
 /**
  * PEWORK-2330: the preview of retained pixels (a non-destructive crop, reopened) composes the whole layer stack onto its
- * own canvas from an effect. It asks nobody first, and closing the tool hands neither backing store back.
- *
- * The two `it.fails` cases state what should happen. Turn them into `it` with the fix. The renderer is the real one; only
- * the canvas contexts are stand-ins, so what is counted is backing-store writes and draws, not pixel colours.
+ * own canvas from an effect. It asks for the page first and hands both backing stores back when it goes (PEWORK-2347).
+ * The renderer is the real one; only the canvas contexts are stand-ins, so what is counted is backing-store writes and
+ * draws, not pixel colours.
  */
 import { act, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -182,11 +181,10 @@ describe('Crop retained-pixel preview custody (PEWORK-2330)', () => {
     expect([source.width, source.height]).toEqual([1, 1]);
   });
 
-  it.fails('allocates and draws nothing while other heavy work holds the page, then renders once', () => {
+  it('allocates and draws nothing while other heavy work holds the page, then renders once', () => {
     const release = openPhysicalScope().holdHeavy('independent decode')!;
     mountAndPaint();
 
-    // Fails today: a staging surface, the source and the visible preview are all sized and drawn while the page is held.
     expect(fullSizeWrites()).toEqual([]);
     expect(layerDraws()).toHaveLength(0);
 
@@ -194,14 +192,13 @@ describe('Crop retained-pixel preview custody (PEWORK-2330)', () => {
     expect(layerDraws()).toHaveLength(1);
   });
 
-  it.fails('hands back both backing stores when the Crop tool is closed', () => {
+  it('hands back both backing stores when the Crop tool is closed', () => {
     const view = mountAndPaint();
     const source = composedSource();
     const preview = view.preview()!;
 
     view.unmount();
 
-    // Fails today: both keep their full size until the garbage collector reaches them.
     expect([source.width * source.height <= 1, preview.width * preview.height <= 1]).toEqual([true, true]);
   });
 });

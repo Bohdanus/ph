@@ -5,10 +5,8 @@ import { forgetPaintedDocument, markPaintedDocument } from '../../../contexts/pa
 import { CropToolArea } from '../CropToolArea.tsx';
 
 /**
- * PEWORK-2331, open: the composition guide takes its colour from a sample of the shared document canvas. That canvas is
- * reused from photo to photo and can still hold the previous photo's pixels, and the sampler reads it without asking
- * whose they are. Only the guide's colour is affected; no pixel or history entry changes. Each `it.fails` states the
- * wanted behaviour and becomes an ordinary test with the fix.
+ * PEWORK-2331: the composition guide takes its colour from a sample of the shared document canvas. That canvas is reused
+ * from photo to photo and can still hold the previous photo's pixels, so the sampler asks whose they are (PEWORK-2347).
  */
 
 const NEUTRAL = 'rgba(255, 255, 255, 0.8)';
@@ -161,7 +159,7 @@ describe('CropToolArea composition guide sample (PEWORK-2331)', () => {
     expect(sampled).toEqual([]);
   });
 
-  it.fails('does not read a canvas that holds another photo', () => {
+  it('does not read a canvas that holds another photo', () => {
     h.documentId = 'photo-b';
     const area = mount();
     runFrames();
@@ -170,7 +168,7 @@ describe('CropToolArea composition guide sample (PEWORK-2331)', () => {
     expect(area.stroke()).toBe(NEUTRAL);
   });
 
-  it.fails('drops the sample of the photo that was switched away from', () => {
+  it('drops the sample of the photo that was switched away from', () => {
     const area = mount();
     runFrames();
 
@@ -182,7 +180,7 @@ describe('CropToolArea composition guide sample (PEWORK-2331)', () => {
     expect(area.stroke()).toBe(NEUTRAL);
   });
 
-  it.fails('samples the next photo when its paint arrives with the same size and layers', () => {
+  it('samples the next photo when its paint arrives with the same size and layers', () => {
     const area = mount();
     runFrames();
 
@@ -195,7 +193,7 @@ describe('CropToolArea composition guide sample (PEWORK-2331)', () => {
     expect(area.stroke()).toBe(guideOver(DARK));
   });
 
-  it.fails('never shows the last photo once the next one is painted after the sample frame', () => {
+  it('never shows the last photo once the next one is painted after the sample frame', () => {
     const area = mount();
     runFrames();
 
