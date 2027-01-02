@@ -2,9 +2,12 @@
  * PEWORK-1928: the Store refuses an edit while another file is being opened. `updateLayerByTool` answers by the Store's
  * receipt (PEWORK-1255), so Filter Gallery's OK answers no and stays open instead of reporting success.
  *
- * Still open: the filter runs while another file already holds the page. The `it.fails` case states the wanted behaviour
- * and turns red once it holds. The real Store, layer writer and dialog session run; the filter processor is stubbed (jsdom
- * has no GPU) and the other file's Open is its real custody in the page's scope, with no file decoded.
+ * A filter whose GPU questions would have to start the runner is refused while another file holds the page (PEWORK-2306; the
+ * questions are injected here, so the case shows the refusal, and the native starts are counted in
+ * `filter-cold-gpu-admission.store`). Still open: with the GPU runner already there, the filter runs while another file already
+ * holds the page. The `it.fails` case states the wanted behaviour and turns red once it holds. The real Store, layer writer and
+ * dialog session run; the filter processor is stubbed (jsdom has no GPU) and the other file's Open is its real custody in the
+ * page's scope, with no file decoded.
  */
 import { act, render } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
@@ -13,6 +16,12 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { StoreProvider, useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { openPhysicalScope, resetOpenPhysicalScopeForTests } from '../../contexts/open-physical-scope.ts';
+import { fakeGl, installCanvas } from '../../__tests__/fixtures/fake-webgl2.ts';
+import {
+  getGpuState,
+  getWebGL2FilterRunner,
+  resetWebGL2FilterRunnerForTests,
+} from '../../filters/webgl2-filter-runner.ts';
 import { toolProcessors } from '../../tools/toolProcessors.ts';
 import { forgetFilterDialogParamsForTests, useFilterDialog } from '../useFilterDialog.ts';
 
@@ -67,9 +76,19 @@ function finishOtherOpen() {
   otherOpen = undefined;
 }
 
+/** A GPU runner that is already there, as after the first filter of a session: the questions of a run then create nothing. */
+function warmGpu() {
+  const real = globalThis.OffscreenCanvas;
+  installCanvas(() => fakeGl({ maxTextureSize: 16384 }));
+  expect(getWebGL2FilterRunner()).not.toBeNull();
+  vi.stubGlobal('OffscreenCanvas', real);
+}
+
 afterEach(() => {
   finishOtherOpen();
   resetOpenPhysicalScopeForTests();
+  resetWebGL2FilterRunnerForTests();
+  vi.unstubAllGlobals();
   closed.mockClear();
   vi.restoreAllMocks();
   forgetFilterDialogParamsForTests();
@@ -148,11 +167,33 @@ describe('filter OK while the Store refuses edits', () => {
   }
 
   // Separate from the answer: nothing new should be computed while another file holds the page.
-  it.fails('PEWORK-1928: does not run the filter while a file is already decoding', async () => {
+  it('PEWORK-2306: with no GPU runner yet, does not run the filter while a file is already decoding', async () => {
     const { outcome, processed } = openSession();
     beginOtherOpen();
 
     await outcome();
     expect(processed).not.toHaveBeenCalled();
   });
+
+  // The fixture of the case below, without the Open: the runner is there, and the filter runs once.
+  it('control: with the GPU runner already there, the filter runs once on an idle page', async () => {
+    warmGpu();
+    expect(getGpuState().state).toBe('available');
+    const { outcome, processed } = openSession();
+
+    expect(await outcome()).toEqual(APPLIED);
+    expect(processed).toHaveBeenCalledTimes(1);
+  });
+
+  it.fails(
+    'PEWORK-1928: with the GPU runner already there, does not run the filter while a file is decoding',
+    async () => {
+      warmGpu();
+      const { outcome, processed } = openSession();
+      beginOtherOpen();
+
+      await outcome();
+      expect(processed).not.toHaveBeenCalled();
+    }
+  );
 });

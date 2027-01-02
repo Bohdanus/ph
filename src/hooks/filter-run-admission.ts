@@ -9,7 +9,8 @@ import type { RasterMaskSize } from '../filters/filter-memory-plan.ts';
 import type { FilterParams, RegisteredFilterType } from '../filters/filter-registry.ts';
 import type { FilterStack } from '../filters/filter-stack.ts';
 import type { GpuLifecycleSnapshot } from '../filters/gpu-runner-lifecycle.ts';
-import { getWebGL2FilterRunner } from '../filters/webgl2-filter-runner.ts';
+import { getWebGL2FilterRunner, gpuRetryDueInMs, peekWebGL2FilterRunner } from '../filters/webgl2-filter-runner.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
 import {
   rasterCommandBudgetRefusal,
   rasterCommandFailure,
@@ -133,6 +134,70 @@ export function filterGalleryAdmissionRefusal(
   return admission.ok ? null : filterAdmissionRefusal(admission.reason, admission.message, input.purpose, label);
 }
 
+/** What the GPU questions of a filter run answer, in one shape whoever asks. The side is null with no usable runner. */
+export type GpuAnswer = Readonly<{ available: boolean; maxSide: number | null }>;
+
+const NO_RUNNER: GpuAnswer = Object.freeze({ available: false, maxSide: null });
+
+/**
+ * The ports that answer them: the runner's, or the ones a test injects. The runner's own `gpuAvailable` and `gpuMaxSide` ask it for
+ * itself, which may create it, so the helper calls them only on a page it holds. `gpuPeek` is the answer of a runner already in hand,
+ * asked of nothing that can create one (its limit is read from the runner it found); it is what the helper uses where the lifecycle
+ * says a runner is there or can never be made.
+ */
+export type GpuQuestions = Readonly<{
+  gpuState: () => Pick<GpuLifecycleSnapshot, 'state'>;
+  gpuAvailable: () => boolean;
+  gpuMaxSide: () => number | null;
+  gpuPeek: () => GpuAnswer;
+}>;
+
+/** Asks the runner whether it is there, and for its texture limit only when it is (one more question of the same runner). */
+function askRunner(live: Pick<GpuQuestions, 'gpuAvailable' | 'gpuMaxSide'>): GpuAnswer {
+  const available = live.gpuAvailable();
+  return available ? { available, maxSide: live.gpuMaxSide() ?? null } : NO_RUNNER;
+}
+
+/**
+ * The GPU questions of a filter run (PEWORK-2306), asked on a page that admits a producer. Asking the runner for itself can create or
+ * rebuild it, which is native work (a context, a vertex array, textures), so when the lifecycle is `unknown`, `restoring`, or `lost`
+ * with a retry due or none that will become due, the questions are asked while the page is held for heavy work, for the questions
+ * alone, and the run is refused before anything is created, staged or run when an Open, a reservation, a command, another heavy
+ * producer, a release or memory still owed holds the page. A `lost` runner still inside its backoff answers "no runner" from the
+ * lifecycle alone and the runner is not asked, so no later read of the clock can allow a creation the first one did not; the GPU
+ * refusal on screen stays, and whatever asks again next asks the lifecycle again. An `available` runner and a `blocked` lifecycle are
+ * only looked at, through `gpuPeek`, which never drops, creates or rebuilds anything, and the page is not asked. */
+export function gpuProbeOnAdmittedPage(
+  label: string,
+  live: GpuQuestions
+): Readonly<{ ok: true; value: GpuAnswer }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }> {
+  const { state } = live.gpuState();
+  if (state === 'available' || state === 'blocked') return { ok: true, value: live.gpuPeek() };
+  if (state === 'lost') {
+    const due = gpuRetryDueInMs();
+    if (due !== null && due > 0) return { ok: true, value: NO_RUNNER };
+  }
+  const page = pageView().releaseExecuting() ? null : pageView().holdHeavy('Filter GPU probe');
+  if (!page) {
+    // Asking for the hold has just retried what is owed, so memory still unconfirmed will not free itself by waiting.
+    return {
+      ok: false,
+      refusal: pageView().hasUnsettledMemory()
+        ? rasterCommandBudgetRefusal(
+            'over-memory-budget',
+            label,
+            `${label} did not start: memory from an earlier operation could not be released, so editing and saving may be blocked. If you have to reload the page, unsaved changes may be lost.`
+          )
+        : rasterCommandFailure('filter', 'busy', label),
+    };
+  }
+  try {
+    return { ok: true, value: askRunner(live) };
+  } finally {
+    page();
+  }
+}
+
 /** A runner probe that never throws: whether the WebGL2 path can run now. */
 export const runnerGpuAvailable = (): boolean => {
   try {
@@ -150,3 +215,28 @@ export const runnerGpuMaxSide = (): number | null => {
     return null;
   }
 };
+
+/** What the runner already in hand answers, asked of nothing that can create one; never throws. Its limit is read from that runner. */
+export const runnerGpuPeek = (): GpuAnswer => {
+  try {
+    const runner = peekWebGL2FilterRunner();
+    return runner ? { available: true, maxSide: runner.maxTextureSize } : NO_RUNNER;
+  } catch {
+    return NO_RUNNER;
+  }
+};
+
+/**
+ * The peek that goes with a pair of questions, port by port: a question that is the runner's own is answered from one look at the
+ * runner in hand (never by the creating getter), and one a caller injected is called as it is, since it is the caller's and not the
+ * runner. The texture limit is asked only of a runner that is there, as `askRunner` does.
+ */
+export const gpuPeekOf =
+  (gpuAvailable: () => boolean, gpuMaxSide: () => number | null): (() => GpuAnswer) =>
+  () => {
+    let look: GpuAnswer | null = null;
+    const looked = () => (look ??= runnerGpuPeek());
+    const available = gpuAvailable === runnerGpuAvailable ? looked().available : gpuAvailable();
+    if (!available) return NO_RUNNER;
+    return { available, maxSide: (gpuMaxSide === runnerGpuMaxSide ? looked().maxSide : gpuMaxSide()) ?? null };
+  };

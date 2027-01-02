@@ -34,8 +34,11 @@ import { filterDialogGpuRefusal, filterGpuRefusal, filterMenuGpuRefusal } from '
 import {
   filterGalleryAdmissionRefusal,
   filterLiveGpuState,
+  gpuPeekOf,
+  gpuProbeOnAdmittedPage,
   runnerGpuAvailable,
   runnerGpuMaxSide,
+  type GpuAnswer,
   type LiveFilterRunPurpose,
 } from './filter-run-admission.ts';
 import { useGpuState } from './useGpuState.ts';
@@ -78,6 +81,8 @@ export type FilterGalleryOptions = Readonly<{
   gpuMaxSide?: () => number | null;
   /** The GPU lifecycle, for the reason the GPU cannot run; `getGpuState` unless a test supplies another. */
   gpuState?: () => GpuLifecycleSnapshot;
+  /** What a runner already in hand answers, asked of nothing that can create one; the runner's own unless a test supplies the questions. */
+  gpuPeek?: () => GpuAnswer;
 }>;
 
 /**
@@ -117,6 +122,7 @@ export const useFilterGallery = ({
   gpuAvailable = runnerGpuAvailable,
   gpuMaxSide = runnerGpuMaxSide,
   gpuState = getGpuState,
+  gpuPeek = gpuPeekOf(gpuAvailable, gpuMaxSide),
 }: FilterGalleryOptions = {}) => {
   const [
     {
@@ -141,7 +147,15 @@ export const useFilterGallery = ({
   const [draftVersion, setDraftVersion] = useState(0);
   const mountedRef = useRef(false);
   const applyingVersionRef = useRef<number | null>(null);
-  const liveRef = useRef({ getCurrentState, layerCallbacks, onDraftDiscarded, gpuAvailable, gpuMaxSide, gpuState });
+  const liveRef = useRef({
+    getCurrentState,
+    layerCallbacks,
+    onDraftDiscarded,
+    gpuAvailable,
+    gpuMaxSide,
+    gpuState,
+    gpuPeek,
+  });
   const advanceDraftVersion = useCallback(() => {
     const next = draftVersionRef.current + 1;
     draftVersionRef.current = next;
@@ -149,7 +163,15 @@ export const useFilterGallery = ({
     return next;
   }, []);
   useLayoutEffect(() => {
-    liveRef.current = { getCurrentState, layerCallbacks, onDraftDiscarded, gpuAvailable, gpuMaxSide, gpuState };
+    liveRef.current = {
+      getCurrentState,
+      layerCallbacks,
+      onDraftDiscarded,
+      gpuAvailable,
+      gpuMaxSide,
+      gpuState,
+      gpuPeek,
+    };
   });
 
   /** Whether `draft` is still this document's draft on the active layer, holding its own preview. */
@@ -253,9 +275,13 @@ export const useFilterGallery = ({
       const size = rasterCommandSize(target);
       const needsGpu = filterStackNeedsGpu(stack);
       const live = liveRef.current;
-      const available = needsGpu && live.gpuAvailable();
-      const maxSide = available ? (live.gpuMaxSide() ?? null) : null;
+      let available = false;
+      let maxSide: number | null = null;
       if (needsGpu) {
+        const probed = gpuProbeOnAdmittedPage(GALLERY_LABEL, live);
+        if (!probed.ok) return probed.refusal;
+        available = probed.value.available;
+        maxSide = probed.value.maxSide;
         const noGpu = filterDialogGpuRefusal(
           { gpuAvailable: available, gpuState: live.gpuState(), ...size, gpuMaxSide: maxSide },
           GALLERY_LABEL
