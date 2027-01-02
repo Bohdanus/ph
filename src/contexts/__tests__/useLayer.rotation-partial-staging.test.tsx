@@ -91,8 +91,10 @@ beforeEach(() => {
 afterEach(() => {
   plan.command?.();
   plan.healed = true;
-  pageView().retryUnsettledMemory();
+  // A debt that the heal does not settle is a finding of the row, not something to hide by resetting the scope.
+  const unsettled = pageView().retryUnsettledMemory();
   resetOpenPhysicalScopeForTests();
+  expect(unsettled).toBe(false);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -236,6 +238,11 @@ describe('a document rotation over three raster layers', () => {
     expect(stored.borrowed!.operations).toHaveLength(1);
     expect(owed()).toBe(false);
     expect(editor.result.current.store.history).toHaveLength(1);
+    // What was published is kept: no canvas of an accepted layer is emptied, and the layers' own canvases are as they were.
+    expect(rotationCanvases().map(zeroings)).toEqual(['0w/0h', '0w/0h', '0w/0h']);
+    editor.own.forEach((canvas, index) => {
+      if (canvas) expect(Array.from(readPixelSource(canvas)!.data)).toEqual(editor.pixels[index]);
+    });
   });
 
   describe.each(SCHEDULES)('when $label', ({ ordinal, how }) => {
@@ -352,24 +359,46 @@ describe('a document rotation over three raster layers', () => {
     const attempt = () => {
       const editor = setup();
       plan.commandAt = 2;
-      const layersBefore = editor.result.current.store.layers;
-      rotate(editor);
+      const { store } = editor.result.current;
+      const before = {
+        layers: store.layers,
+        history: store.history,
+        frame: store.documentFrame,
+        branch: store.branchRevision,
+        dirty: store.hasUnsavedChanges,
+        active: store.activeLayerId,
+      };
+      const applied = rotate(editor);
       plan.command?.();
       plan.command = null;
-      return { editor, layersBefore };
+      return { editor, layersBefore: before.layers, before, applied };
     };
 
     it('control: publishes nothing, the layers\u2019 own canvases untouched', () => {
-      const { editor, layersBefore } = attempt();
+      const { editor, layersBefore, before } = attempt();
+      const { store } = editor.result.current;
 
-      expect(editor.result.current.store.layers).toBe(layersBefore);
-      expect(editor.result.current.store.history).toHaveLength(0);
+      expect(store.layers).toBe(layersBefore);
+      expect(store.history).toBe(before.history);
+      expect(store.documentFrame).toBe(before.frame);
+      expect(store.branchRevision).toBe(before.branch);
+      expect(store.hasUnsavedChanges).toBe(before.dirty);
+      expect(store.activeLayerId).toBe(before.active);
+      // The made canvases were not adopted by any layer the store holds.
+      const held = new Set<unknown>(Object.values(store.layers).map((layer) => layer.tmpCanvas));
+      expect(rotationCanvases().some((canvas) => held.has(canvas))).toBe(false);
       expect(rotationCanvases()).toHaveLength(3);
       editor.own.forEach((canvas, index) => {
         if (!canvas) return;
         expect(zeroings(canvas)).toBe('0w/0h');
         expect(Array.from(readPixelSource(canvas)!.data)).toEqual(editor.pixels[index]);
       });
+    });
+
+    it.fails('answers false, as it does for every other refusal, when the store did not take the commit', () => {
+      const { applied } = attempt();
+
+      expect(applied).toBe(false);
     });
 
     it.fails('gives the three canvases it made back through one receipt each, and owes nothing', () => {
