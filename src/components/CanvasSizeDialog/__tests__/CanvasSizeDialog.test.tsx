@@ -56,6 +56,36 @@ describe('CanvasSizeDialog', () => {
     expect(width()).toHaveValue(850);
   });
 
+  // PEWORK-2286: an emptied field stays empty across the switch, and the other axis keeps its value.
+  it.each([
+    [false, '900', '300'],
+    [true, '300', '900'],
+  ])('keeps an empty width empty when Relative is switched from %s', (startRelative, before, after) => {
+    const { onApply, onClose } = setup();
+    if (startRelative) fireEvent.click(screen.getByLabelText('Relative'));
+    type(width(), '');
+    type(height(), before);
+    fireEvent.click(screen.getByLabelText('Relative'));
+
+    expect(width()).toHaveValue(null);
+    expect(height()).toHaveValue(Number(after));
+    submit();
+    expect(onApply).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+
+    type(width(), startRelative ? '825' : '25');
+    submit();
+    expect(onApply).toHaveBeenCalledExactlyOnceWith({ width: 825, height: 900 }, 'center');
+  });
+
+  it('keeps a refused fractional size as it is across the switch', () => {
+    setup();
+    type(width(), '850.5');
+    fireEvent.click(screen.getByLabelText('Relative'));
+    expect(width()).toHaveValue(50.5);
+    expect(screen.getByRole('alert')).not.toBeEmptyDOMElement();
+  });
+
   it.each([
     ['an empty field', '', false],
     ['zero', '0', false],

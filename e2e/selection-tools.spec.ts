@@ -1287,6 +1287,39 @@ test.describe('Rectangular Marquee Tool', () => {
     }
   });
 
+  test('typed marquee numbers are used by a canvas click without leaving the field', async ({ page }) => {
+    await clickToolButton(page, 'rectangular-selection');
+    const style = marqueeBar(page);
+
+    // Real keystrokes: the browser reports an empty value for the half-typed "0.", which must not be overwritten.
+    await style.selectOption('fixed-ratio');
+    const ratio = page.getByRole('spinbutton', { name: 'Ratio' });
+    await ratio.selectText();
+    await ratio.press('Backspace');
+    await ratio.pressSequentially('0.5');
+    await expect(ratio).toHaveValue('0.5');
+
+    await style.selectOption('fixed-size');
+    const width = page.getByRole('spinbutton', { name: 'Width' });
+    const height = page.getByRole('spinbutton', { name: 'Height' });
+    await width.selectText();
+    await width.pressSequentially('320');
+    await height.selectText();
+    await height.press('Backspace');
+    await expect(height).toHaveValue('');
+    await height.pressSequentially('160');
+    await expect(height).toBeFocused();
+
+    const fitScale = Number(await page.getByTestId('workspace-container').getAttribute('data-fit-scale'));
+    const box = await measureCanvas(page);
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await waitForCommittedAnts(page, 'the committed border after the fixed-size click');
+    const outline = await committedOutline(page);
+    expect(outline, 'the click should have committed a border').not.toBeNull();
+    expect(Math.abs(outlineWidth(outline!) - 320 * fitScale)).toBeLessThanOrEqual(OUTLINE_BOUNDS_TOLERANCE_PX);
+    expect(Math.abs(outlineHeight(outline!) - 160 * fitScale)).toBeLessThanOrEqual(OUTLINE_BOUNDS_TOLERANCE_PX);
+  });
+
   test('holding Shift constrains a rectangular marquee drag to a square', async ({ page }) => {
     await clickToolButton(page, 'rectangular-selection');
     const box = await measureCanvas(page);
