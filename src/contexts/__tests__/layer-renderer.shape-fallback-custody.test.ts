@@ -519,7 +519,6 @@ const exportTarget = () =>
   }) as unknown as HTMLCanvasElement;
 const frame = documentFrameFromSize({ width: WIDTH, height: HEIGHT });
 
-const blankLayer = (): Layer => ({ ...shapeLayer(), id: 'blank', source: undefined, bitmap: null, tmpCanvas: null });
 const isFlat = (target: HTMLCanvasElement, colour: number[]) => {
   const { pixels: written } = (target as unknown as { ctx: { pixels: Uint8ClampedArray } }).ctx;
   return written.every((value, index) => value === colour[index % 4]);
@@ -574,43 +573,45 @@ describe('a file written while the surface of a sharp render is owed', () => {
 
       expect(done).toBe(false);
       expect(isFlat(target, RED)).toBe(false);
+      // Nothing was written to the display at all: not its size, not a pixel.
+      expect((target as unknown as { events: unknown[] }).events).toEqual([]);
       expect(owed()).toBe(true);
     }
   );
 
-  /** An earlier draw left its surface owed, and it stays owed through the paint that follows: not this paint's own debt. */
+  /** An earlier draw left its surface owed, and it stays owed until the surface is healed. */
   const owePreviously = () => {
     refusing(0, ['width', 'height'], 'ignored');
     expect(draw(shapeLayer())).toMatchObject({ drawn: true });
     expect(owed()).toBe(true);
   };
 
-  it.each(['ignored', 'thrown'] as const)(
-    'keeps what it can on the display when the page owed memory before and the surface %s on emptying',
-    (mode) => {
+  it.each(['display', 'export'] as const)(
+    'is refused before anything is made while the page owes memory that one retry does not settle (%s)',
+    (purpose) => {
       owePreviously();
-      plan.failFills = 1;
-      plan.refuseFilled = mode;
+      const before = made.length;
 
-      expect(render('display').done).toBe(true);
+      const { done, target } = render(purpose);
 
+      expect(done).toBe(false);
+      expect(isFlat(target, RED)).toBe(false);
+      // Only the target the test made: no staging canvas, no shape surface, no private copy.
+      expect(made.length - before).toBe(1);
       expect(owed()).toBe(true);
     }
   );
 
-  it.each(['ignored', 'thrown'] as const)(
-    'is refused in a file when the page owed memory before and the surface %s on emptying',
-    (mode) => {
-      owePreviously();
-      plan.failFills = 1;
-      plan.refuseFilled = mode;
+  it.each(['display', 'export'] as const)('paints once the retry it asks for settles what was owed (%s)', (purpose) => {
+    owePreviously();
+    plan.healed = true;
 
-      const { done, target } = render('export');
+    const { done, target } = render(purpose);
 
-      expect(done).toBe(false);
-      expect(isFlat(target, RED)).toBe(false);
-    }
-  );
+    expect(done).toBe(true);
+    expect(isFlat(target, RED)).toBe(true);
+    expect(owed()).toBe(false);
+  });
 
   it('control: writes a file whose shape has no geometry to draw while the page owes nothing', () => {
     const base = shapeLayer();
@@ -624,23 +625,6 @@ describe('a file written while the surface of a sharp render is owed', () => {
     expect(done).toBe(true);
     expect(owed()).toBe(false);
   });
-
-  it.each(['ignored', 'thrown'] as const)(
-    'still writes a file whose other layers are not shapes when the page owed memory before and the surface %s on emptying',
-    (mode) => {
-      owePreviously();
-      plan.failFills = 1;
-      plan.refuseFilled = mode;
-      // The shape holds a raster it can draw; the blank layer has nothing, as it never did.
-      const held = shapeLayer({ tmpCanvas: lent(BLUE) });
-
-      const { done, target } = render('export', [held, blankLayer()]);
-
-      expect(done).toBe(true);
-      expect(isFlat(target, BLUE)).toBe(true);
-      expect(owed()).toBe(true);
-    }
-  );
 });
 
 describe('a renderer with no offscreen canvas, where a DOM canvas takes its size in two steps', () => {

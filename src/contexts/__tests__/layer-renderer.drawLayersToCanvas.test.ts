@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { drawLayersToCanvas } from '../layer-renderer.ts';
+import { pageView } from '../open-physical-scope.ts';
 import { getLayerRenderTelemetrySummary } from '../render-telemetry.ts';
 import { documentFrameSize, type DocumentFrame } from '../document-frame.ts';
 import { MAX_AFFINE_PIXELS, type AffineTransform } from '../affine-transform.ts';
@@ -1095,6 +1096,7 @@ describe('drawLayersToCanvas', () => {
     const target = createTargetCanvas(8, 6);
     const createElement = document.createElement.bind(document);
     let stage: HTMLCanvasElement | undefined;
+    let refusing = true;
     vi.spyOn(document, 'createElement').mockImplementation(((tag: string) => {
       const element = createElement(tag);
       if (tag !== 'canvas' || stage) return element;
@@ -1106,7 +1108,7 @@ describe('drawLayersToCanvas', () => {
           return descriptor.get!.call(this);
         },
         set(value: number) {
-          if (value === 0) throw new Error('width cleanup refused');
+          if (value === 0 && refusing) throw new Error('width cleanup refused');
           descriptor.set!.call(this, value);
         },
       });
@@ -1117,6 +1119,11 @@ describe('drawLayersToCanvas', () => {
     expect(stage?.height).toBe(0);
     expect([target.canvas.width, target.canvas.height]).toEqual([8, 6]);
     expect(consoleError).not.toHaveBeenCalled();
+    // The stage stays owed to the page until a retry finds it empty; the next test starts with the page owing nothing.
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    refusing = false;
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(stage?.width).toBe(0);
   });
 
   it('releases a DOM snapshot if sizing throws before ownership transfers', () => {

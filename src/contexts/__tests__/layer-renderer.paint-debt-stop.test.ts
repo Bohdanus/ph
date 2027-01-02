@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { composeDocumentSample, drawLayerSource, drawLayersToCanvas } from '../layer-renderer.ts';
+import { composeDocumentSample, drawLayerSource, drawLayersToCanvas, prepareLayersPaint } from '../layer-renderer.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import type { Layer } from '../layer-types.ts';
 import { pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
@@ -147,6 +147,15 @@ const heal = () => {
   expect(owed()).toBe(false);
 };
 
+/** An earlier draw left its surface owed, and it stays owed until the surface is healed. */
+const owePreviously = () => {
+  plan.modes.set('0:width', 'ignored');
+  plan.modes.set('0:height', 'ignored');
+  const destination = new PixelContext(WIDTH, HEIGHT);
+  expect(drawLayerSource(destination as unknown as CanvasRenderingContext2D, shapeLayer('earlier'))).toBe(true);
+  expect(owed()).toBe(true);
+};
+
 const REFUSALS = ['ignored', 'thrown'] as const;
 const PURPOSES = ['display', 'export'] as const;
 
@@ -208,13 +217,30 @@ describe('a paint whose layer draw left a surface owed', () => {
       heal();
     });
 
-    it('goes on when the page already owed memory that this work did not create', () => {
-      // An earlier draw left its surface owed, and the surface stays owed through this paint.
-      plan.modes.set('0:width', 'ignored');
-      plan.modes.set('0:height', 'ignored');
-      const destination = new PixelContext(WIDTH, HEIGHT);
-      expect(drawLayerSource(destination as unknown as CanvasRenderingContext2D, shapeLayer('earlier'))).toBe(true);
+    it('is refused before anything is made while the page owes memory that one retry does not settle', () => {
+      owePreviously();
+      const before = made.length;
+
+      const { done, canvas } = paint([shapeLayer('a'), shapeLayer('b')], purpose);
+
+      expect(done).toBe(false);
+      expect(isFlat(canvas, RED)).toBe(false);
+      // Only the target the test made: no staging canvas, no shape surface, no private copy.
+      expect(made.length - before).toBe(1);
+      expect(made[before]!.events).toEqual([]);
       expect(owed()).toBe(true);
+      expect(pageRefusesHeavyWork()).toBe(true);
+
+      heal();
+      const again = paint([shapeLayer('a'), shapeLayer('b')], purpose);
+      expect(again.done).toBe(true);
+      expect(isFlat(again.canvas, RED)).toBe(true);
+    });
+
+    it('goes on when the one retry it asks for settles the memory that was owed', () => {
+      owePreviously();
+      // What made the surface refuse has passed: the page's retry at the start empties it.
+      plan.healed = true;
       const before = made.length;
 
       const { done, canvas } = paint([shapeLayer('a'), shapeLayer('b')], purpose);
@@ -222,8 +248,7 @@ describe('a paint whose layer draw left a surface owed', () => {
       expect(done).toBe(true);
       expect(isFlat(canvas, RED)).toBe(true);
       expect(made.length - before).toBe(5);
-      expect(owed()).toBe(true);
-      heal();
+      expect(owed()).toBe(false);
     });
   });
 });
@@ -266,16 +291,48 @@ describe('a sample whose layer draw left a surface owed', () => {
     heal();
   });
 
-  it('goes on when the page already owed memory that this work did not create', () => {
-    plan.modes.set('0:width', 'ignored');
-    plan.modes.set('0:height', 'ignored');
-    const destination = new PixelContext(WIDTH, HEIGHT);
-    expect(drawLayerSource(destination as unknown as CanvasRenderingContext2D, shapeLayer('earlier'))).toBe(true);
+  it('is refused before anything is made while the page owes memory that one retry does not settle', () => {
+    owePreviously();
+    const before = made.length;
+
+    expect(composeDocumentSample([shapeLayer('a'), shapeLayer('b')], frame)).toBeNull();
+
+    expect(made.length).toBe(before);
     expect(owed()).toBe(true);
+    heal();
+    expect(composeDocumentSample([shapeLayer('a'), shapeLayer('b')], frame)).not.toBeNull();
+  });
 
-    const sample = composeDocumentSample([shapeLayer('a'), shapeLayer('b')], frame);
+  it('goes on when the one retry it asks for settles the memory that was owed', () => {
+    owePreviously();
+    plan.healed = true;
+    const before = made.length;
 
-    expect(sample).not.toBeNull();
+    expect(composeDocumentSample([shapeLayer('a'), shapeLayer('b')], frame)).not.toBeNull();
+
+    expect(made.length - before).toBe(3);
+    expect(owed()).toBe(false);
+  });
+});
+
+describe('a paint whose owner admits it and leaves memory owed in doing so', () => {
+  it('makes no staging canvas, draws nothing and touches nothing', () => {
+    const canvas = target();
+    const before = made.length;
+    const admit = () => {
+      // The owner's own code drew something and its surface will not empty.
+      plan.modes.set(`${made.length}:width`, 'ignored');
+      plan.modes.set(`${made.length}:height`, 'ignored');
+      drawLayerSource(new PixelContext(WIDTH, HEIGHT) as unknown as CanvasRenderingContext2D, shapeLayer('owner'));
+      return true;
+    };
+
+    const result = prepareLayersPaint(canvas, [shapeLayer('a')], frame, undefined, 1, false, { admit });
+
+    expect(result).toBeNull();
+    // The target the test made, and the one surface the owner's draw left owed: no staging canvas, no shape surface.
+    expect(made.length - before).toBe(1);
+    expect(made[before - 1]!.events).toEqual([]);
     expect(owed()).toBe(true);
     heal();
   });

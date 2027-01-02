@@ -185,16 +185,6 @@ function hasLostRaster(layer: Layer): boolean {
   return Boolean(layer.tmpCanvas || layer.bitmap);
 }
 
-/**
- * A visible retained vector layer (a shape) while the page owes memory. Nothing is made beside an owed surface, so a
- * shape whose raster is not held is left undrawn by that debt: a file must not be written without it.
- */
-function mayBeLeftUndrawnByDebt(layer: Layer): boolean {
-  if (!(layer.pos.width > 0 && layer.pos.height > 0)) return false;
-  const source = layer.source;
-  return source?.kind === 'tool' && vectorToolNames.has(source.args.toolName) && pageView().hasUnsettledMemory();
-}
-
 function hasDrawRasterAtBackingScale(bitmap: BitmapSource | null, position: Pos, backingScale: number): boolean {
   if (!hasUsableRaster(bitmap) || !Number.isFinite(backingScale) || backingScale <= 0) return false;
   // The Draw processor constructs OffscreenCanvas from `size * backingScale`; Web IDL
@@ -549,16 +539,17 @@ export function drawLayer(
  */
 export function composeDocumentSample(layers: readonly Layer[], documentFrame: DocumentFrame): DocumentSample | null {
   const size = documentFrameSize(documentFrame);
+  // The sample is a surface of its own: none is made beside memory the page owes.
+  if (pageOwesMemory()) return null;
   const canvas = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
   let sampled = false;
   try {
     const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
     if (!context) return null;
     context.imageSmoothingEnabled = false;
-    const owedBefore = pageView().hasUnsettledMemory();
     for (const layer of layers) {
       // A sample that left memory owed takes nothing more: no layer after it, and the surface goes back below.
-      if (startedOwing(owedBefore)) return null;
+      if (debtStands()) return null;
       if (!layer.visible) continue;
       try {
         // A layer the presentation would skip (no bitmap, a filter this browser cannot apply)
@@ -569,7 +560,7 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
         throw error;
       }
     }
-    if (startedOwing(owedBefore)) return null;
+    if (debtStands()) return null;
     sampled = true;
     return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
   } finally {
@@ -581,12 +572,20 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
 type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;
 
 /**
-/**
- * Whether the page owes memory that was not owed when `owedBefore` was read. A layer draw can succeed and still leave a
- * surface it drew through owed to the page; the next layer, and the private copy of the target, would each allocate beside it.
+ * Whether the page still owes memory after it has been asked once to settle it, as every allocating producer asks first. A
+ * paint or a sample allocates a surface of its own, so neither is begun beside memory the page owes: it is refused, and the
+ * last accepted display is left as it was.
  */
-function startedOwing(owedBefore: boolean): boolean {
-  return !owedBefore && pageView().hasUnsettledMemory();
+function pageOwesMemory(): boolean {
+  return pageView().retryUnsettledMemory();
+}
+
+/**
+ * Whether the page owes memory now, without asking it again. A layer draw can succeed and still leave a surface it drew
+ * through owed; the next layer, and the private copy of the target, would each allocate beside it.
+ */
+function debtStands(): boolean {
+  return pageView().hasUnsettledMemory();
 }
 
 /**
@@ -977,6 +976,11 @@ function prepareLayersPaintAttempt(
     if (telemetry) telemetry.outcome = 'target-stale';
     return null;
   }
+  // Nothing is reserved, staged or drawn beside memory the page owes: the last accepted display stays, an export is refused.
+  if (pageOwesMemory()) {
+    if (telemetry) telemetry.outcome = 'admission-refused';
+    return null;
+  }
   if (preparation.admit) {
     const next = backingOf(size, backingScale);
     const needed: PaintAdmission = {
@@ -994,6 +998,11 @@ function prepareLayersPaintAttempt(
       if (telemetry) telemetry.outcome = 'target-stale';
       return null;
     }
+  }
+  // The owner's admission is its own code and may have left memory owed: the staging surface is not made beside it.
+  if (debtStands()) {
+    if (telemetry) telemetry.outcome = 'admission-refused';
+    return null;
   }
   const stagingCanvas = document.createElement('canvas');
   let snapshot: SnapshotSurface | null = null;
@@ -1019,11 +1028,10 @@ function prepareLayersPaintAttempt(
     }
 
     let skippedLayers = 0;
-    const owedBefore = pageView().hasUnsettledMemory();
     // A draw that succeeded can still have left its surface owed: the paint stops where it is, before the next layer or the
     // private copy of the target allocates beside it. Nothing has touched the target, and a file is refused, not written short.
     const stoppedByDebt = (): boolean => {
-      if (!startedOwing(owedBefore)) return false;
+      if (!debtStands()) return false;
       if (telemetry) telemetry.outcome = 'composition-failed';
       reportQuietly('Stopped a paint: a layer draw left memory owed to the page');
       return true;
@@ -1044,7 +1052,7 @@ function prepareLayersPaintAttempt(
             if (
               requireVisibleLayerBitmaps ||
               preparation.requireComplete ||
-              (purpose === 'export' && (hasLostRaster(layer) || mayBeLeftUndrawnByDebt(layer)))
+              (purpose === 'export' && hasLostRaster(layer))
             ) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;

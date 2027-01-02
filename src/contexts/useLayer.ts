@@ -544,7 +544,11 @@ export const useLayers = () => {
     }
     releaseDocumentSample();
     const sample = composeDocumentSample(stack, frame);
-    documentSampleRef.current = { layers: layersRecord, frame, depth: stack.length, sample };
+    // A sample refused because the page owes memory is not kept as this gesture's answer: once the debt settles, the next
+    // preview composes one. Any other refusal is kept, so a pointer move does not ask for it again.
+    if (sample || !pageView().hasUnsettledMemory()) {
+      documentSampleRef.current = { layers: layersRecord, frame, depth: stack.length, sample };
+    }
     return sample ?? undefined;
   };
   // Lets a live Smudge preview resume from the previous pointer move (`smudge-preview-session.ts`). It decides by
