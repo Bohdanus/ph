@@ -744,6 +744,21 @@ describe('PatchToolArea', () => {
       expect(isDocumentGestureOpen()).toBe(false);
     });
 
+    // The processor rounds the donor with Math.round, which takes an exact half back up onto the selection.
+    it.each([
+      ['left', -0.5, 0],
+      ['up', 0, -0.5],
+    ])('applies nothing for a drag of exactly half a pixel %s', (_, dx, dy) => {
+      const { area } = renderArea();
+
+      fireEvent.pointerDown(area, at(60, 60));
+      fireEvent.pointerMove(area, at(60 + dx, 60 + dy));
+      fireEvent.pointerUp(area, at(60 + dx, 60 + dy));
+
+      expect(state.tempUpdateLayer).not.toHaveBeenCalled();
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+    });
+
     it('still commits a move along one axis only', () => {
       const { area } = renderArea();
 
