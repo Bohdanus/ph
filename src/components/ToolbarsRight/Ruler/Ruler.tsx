@@ -17,8 +17,8 @@ const DISTANCE_READOUT_STYLE: React.CSSProperties = {
 const ANGLE_READOUT_STYLE: React.CSSProperties = {
   display: 'flex',
   flexDirection: 'column',
-  width: '4rem',
-  flex: '0 0 4rem',
+  width: '4.5rem',
+  flex: '0 0 4.5rem',
 };
 const VALUE_CLASS =
   'h-7 rounded border border-gray-300 bg-white px-2 text-xs tabular-nums dark:border-gray-600 dark:bg-gray-800';
