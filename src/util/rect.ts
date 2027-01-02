@@ -174,9 +174,9 @@ const TURNED_TEXT_RASTER_FLOOR = 1 << 20;
  * the whole pixels around it as it is drawn. A linear transform is measured from the layer's origin, so `origin` keeps
  * that corner and only the far edges move.
  *
- * A long line turned between the quarters covers far more pixels than it paints. Past the document's own size (with a
- * floor for small documents) the box is left unturned, which cuts the text as it always did, rather than ask for that
- * backing.
+ * A long line turned between the quarters covers far more pixels than it paints. Past the document's own size, the box's
+ * own, and a floor for small documents, the raster keeps the unturned size (at `origin`, if given), which cuts the text as
+ * it always did rather than ask for that backing.
  */
 export function textRasterBox(box: RectXY, angle: number, document: Size, origin: Point | null = null): RectXY {
   const sorted = sortRect(box);
@@ -196,12 +196,15 @@ export function textRasterBox(box: RectXY, angle: number, document: Size, origin
   const y1 = origin ? origin.y : Math.floor(Math.min(...ys) + slack);
   const x2 = Math.max(Math.ceil(Math.max(...xs) - slack), x1 + 1);
   const y2 = Math.max(Math.ceil(Math.max(...ys) - slack), y1 + 1);
-  const limit = Math.max(
-    document.width * document.height,
-    (sorted.x2 - sorted.x1) * (sorted.y2 - sorted.y1),
-    TURNED_TEXT_RASTER_FLOOR
-  );
-  return (x2 - x1) * (y2 - y1) > limit ? sorted : { x1, y1, x2, y2 };
+  const width = sorted.x2 - sorted.x1;
+  const height = sorted.y2 - sorted.y1;
+  const limit = Math.max(document.width * document.height, width * height, TURNED_TEXT_RASTER_FLOOR);
+  // Measured before rounding out to whole pixels, so a quarter turn never counts as more than its own box.
+  const covered =
+    Math.max(0, Math.max(...xs) - (origin?.x ?? Math.min(...xs))) *
+    Math.max(0, Math.max(...ys) - (origin?.y ?? Math.min(...ys)));
+  if (covered <= limit * (1 + slack)) return { x1, y1, x2, y2 };
+  return origin ? { x1: origin.x, y1: origin.y, x2: origin.x + width, y2: origin.y + height } : sorted;
 }
 
 export function angleFromCenter(center: Point, point: Point): number {

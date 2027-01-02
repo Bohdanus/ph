@@ -1236,6 +1236,28 @@ describe('calculateNewRect', () => {
       // A document that large has room for it.
       expect(textRasterBox(long, 45, { width: 8000, height: 8000 })).not.toEqual(long);
     });
+
+    it('turns a line larger than the document and the floor by a quarter, whole pixels and all', () => {
+      // 1,073,148 pixels: over 800 x 600 and over the floor, and rounding out adds a column and a row.
+      const wide = { x1: 0, y1: 0, x2: 2900.4, y2: 370 };
+      const turned = textRasterBox(wide, 90, page);
+
+      expect(turned.x2 - turned.x1).toBeLessThan(372);
+      expect(turned.y2 - turned.y1).toBeGreaterThanOrEqual(2900);
+    });
+
+    it('turns a short line on a document smaller than it', () => {
+      const short = { x1: 0, y1: 0, x2: 500, y2: 40 };
+      const turned = textRasterBox(short, 45, { width: 100, height: 100 });
+
+      expect(turned.y2 - turned.y1).toBeGreaterThan(300);
+    });
+
+    it('keeps a transform origin where it is when the box is too large to turn', () => {
+      const long = { x1: 0, y1: 200, x2: 10000, y2: 280 };
+
+      expect(textRasterBox(long, 45, page, { x: 30, y: -50 })).toEqual({ x1: 30, y1: -50, x2: 10030, y2: 30 });
+    });
   });
 
   describe('a turned paragraph box (PEWORK-2212)', () => {
