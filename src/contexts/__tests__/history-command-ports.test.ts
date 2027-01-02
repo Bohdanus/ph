@@ -337,6 +337,25 @@ describe('whether a plan still holds: the way back is judged by it', () => {
     }
   });
 
+  it('does not hold when the Workspace moved on beside a Store that did not: its revision or its branch alone', () => {
+    for (const changed of [observing({ revision: 5 }), observing({ branchRevision: 10 })]) {
+      const { w, made } = planned();
+      // The Store still says what the plan was made against: only what the Workspace observes differs.
+      w.now.observation = changed;
+      expect(w.ports.stillPlanned(made), JSON.stringify(changed)).toBe(false);
+    }
+  });
+
+  it("holds again when what the Workspace observes is the plan's once more, and for the same observation read anew", () => {
+    const { w, made } = planned();
+    w.now.observation = observing({ revision: 5 });
+    expect(w.ports.stillPlanned(made)).toBe(false);
+    w.now.observation = observing();
+    expect(w.ports.stillPlanned(made)).toBe(true);
+    w.now.observation = { ...observing() };
+    expect(w.ports.stillPlanned(made)).toBe(true);
+  });
+
   it('does not hold for a plan that these ports did not make, even over the same state', () => {
     const { w } = planned();
     const foreign = { base: { ...w.now.state }, request: { kind: 'jump', historyId: 'a' } } as never;
