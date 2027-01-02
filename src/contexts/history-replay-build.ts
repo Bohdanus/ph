@@ -62,6 +62,8 @@ function lostWork(
   replayBefore: (observe: (step: ReplayedRasterStep) => void) => unknown
 ): 'lost' | 'unchecked' | null {
   let lost = false;
+  // Set only when the replay is ended on purpose, because the answer is found: that end is not a failure.
+  let ended = false;
   const stopIfOwed = stopWhenMemoryBecomesOwed();
   try {
     replayBefore((step) => {
@@ -70,12 +72,14 @@ function lostWork(
         lost = worksOnlyOutside(step, present);
         stopIfOwed();
         // One step that would be lost refuses the switch, whatever the rest of the timeline does: its steps need not run.
-        if (lost) throw new Error('A step of the switch would be lost');
+        if (lost) {
+          ended = true;
+          throw new Error('A step of the switch would be lost');
+        }
       }
     });
   } catch (error) {
-    // The answer was found, and the replay ended on purpose: nothing failed.
-    if (!lost) reportQuietly('History replay: checking a switch against the timeline before it failed', error);
+    if (!ended) reportQuietly('History replay: checking a switch against the timeline before it failed', error);
     return lost ? 'lost' : 'unchecked';
   }
   return lost ? 'lost' : null;

@@ -213,6 +213,20 @@ describe('buildHistoryReplay: a switch whose comparison failed', () => {
     expect(console.error).not.toHaveBeenCalled();
   });
 
+  it('still reports a comparison that left memory owed when its own answer was that the step would be lost', () => {
+    script.timelines.set(oldTimeline, timeline('old', ['a', 'b']));
+    script.idleOnSmallerRaster.mockImplementation(() => true);
+    script.worksOnlyOutside.mockImplementation(() => {
+      oweMemory();
+      return true;
+    });
+    const error = refusal();
+    expect(error).toMatchObject({ unchecked: false });
+    expect(ran).toEqual(['new:a', 'new:b', 'old:a']);
+    // A failure that is not the deliberate end is not swallowed because an answer was found before it.
+    expect(console.error).toHaveBeenCalledTimes(1);
+  });
+
   it('keeps comparing the steps before a lost one, and a step that is not lost does not end the replay', () => {
     script.timelines.set(newTimeline, timeline('new', ['a', 'b', 'c']));
     script.timelines.set(oldTimeline, timeline('old', ['a', 'b', 'c']));
