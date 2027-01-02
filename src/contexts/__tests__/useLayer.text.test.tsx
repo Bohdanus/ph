@@ -1231,19 +1231,24 @@ describe('useLayers text commit idempotency boundary', () => {
     expect(commit(makeTextArgs({ rect: line, angle: 45, editingLayerId: 'mock-layer-1' }))).toBeNull();
     expect(createLayerSource).toHaveBeenCalledTimes(1);
 
-    // A conversion keeps the raster and shrinks the box in it, so nothing new is asked for, however large.
-    const large = makeTextArgs({ rect: { x1: 0, y1: 0, x2: 5000, y2: 4000 }, editingLayerId: 'mock-layer-1' });
-    expect(commit(large)).not.toBeNull();
-    const held = result.current.store.layers['mock-layer-1']!;
-    let converted: unknown;
-    act(() => {
-      converted = result.current.layers.replaceLayerSource('mock-layer-1', {
-        kind: 'tool',
-        args: { ...(makeTextArgs() as TextToolArgs), rect: { x1: 0, y1: 0, x2: 100, y2: 50 } },
-        pos: { ...held.pos },
+    // A conversion keeps a large raster and shrinks the box in it. 80M pixels at the screen's scale: upright, it is not
+    // held; turned, it is drawn afresh and refused, however large the layer it replaces.
+    const replace = (angle: number) => {
+      let replaced: unknown;
+      act(() => {
+        replaced = result.current.layers.replaceLayerSource('mock-layer-1', {
+          kind: 'tool',
+          args: { ...(makeTextArgs({ angle }) as TextToolArgs), rect: { x1: 0, y1: 0, x2: 100, y2: 50 } },
+          pos: { x: 0, y: 0, width: 5000, height: 4000 },
+        });
       });
-    });
-    expect(converted).not.toBeNull();
+      return replaced;
+    };
+    expect(replace(0)).not.toBeNull();
+    expect(result.current.store.layers['mock-layer-1']?.pos).toMatchObject({ width: 5000, height: 4000 });
+    const drawn = vi.mocked(createLayerSource).mock.calls.length;
+    expect(replace(45)).toBeNull();
+    expect(createLayerSource).toHaveBeenCalledTimes(drawn);
     vi.unstubAllGlobals();
   });
 

@@ -1116,15 +1116,13 @@ export const useLayers = () => {
     }
   };
   /**
-   * A turned text raster too large to allocate is refused before anything is built; the draft and the layer stay as they
-   * were. Measured at the scale History redraws it at. Replay never asks: what History holds was admitted when recorded.
+   * A turned text raster too large to allocate is refused before anything is built, however large the layer it replaces,
+   * and the draft and the layer stay as they were. Measured at the scale History redraws it at. Replay does not ask, so
+   * History recorded before this check redraws as it did.
    */
-  const refusesTurnedText = (source: ToolLayerSource, current?: Size): boolean => {
+  const refusesTurnedText = (source: ToolLayerSource): boolean => {
     if (source.kind !== 'tool' || source.args.toolName !== 'text' || !('pos' in source)) return false;
-    // A raster that does not grow, as after Convert to Point Text, was admitted with the layer.
-    if (current && source.pos.width * source.pos.height <= current.width * current.height) return false;
-    const box = (source.args as TextToolArgs).rect;
-    return Boolean(box) && !textRasterFits(source.pos, box!, source.backingScale ?? dpr);
+    return !textRasterFits(source.pos, (source.args as TextToolArgs).angle ?? 0, source.backingScale ?? dpr);
   };
 
   const reportTurnedTextRefusal = () =>
@@ -1269,7 +1267,7 @@ export const useLayers = () => {
     ) {
       return layer;
     }
-    if (refusesTurnedText(nextSource, layer.pos)) return null;
+    if (refusesTurnedText(nextSource)) return null;
     // Render the replacement before returning it so export uses the same source and raster.
     let rebuilt: Layer;
     try {
@@ -1316,7 +1314,7 @@ export const useLayers = () => {
     const currentLayers = current.layers;
     const layer = currentLayers[id];
     const nextLayer = buildReplacementLayerSource(id, source, currentLayers);
-    if (!nextLayer && refusesTurnedText(source, currentLayers[id]?.pos)) reportTurnedTextRefusal();
+    if (!nextLayer && refusesTurnedText(source)) reportTurnedTextRefusal();
     if (!layer || !nextLayer) return null;
     if (nextLayer === layer) {
       delete previewLayersRef.current[id];
@@ -2278,7 +2276,7 @@ export const useLayers = () => {
           pos,
         };
         // A draft that cannot be drawn is not saved; the committed layers still are.
-        if (refusesTurnedText(source, activeLayer.pos)) return layers;
+        if (refusesTurnedText(source)) return layers;
         const replaced = buildReplacementLayerSource(activeLayer.id, source);
         return replaced ? { ...layers, [activeLayer.id]: replaced } : null;
       }
@@ -3084,7 +3082,7 @@ export const useLayers = () => {
 
       const width = Math.ceil(position.width);
       const height = Math.ceil(position.height);
-      if (width <= 0 || height <= 0 || !textRasterFits(position, localRect, 1)) {
+      if (width <= 0 || height <= 0 || !textRasterFits(position, args.angle ?? 0, 1)) {
         return clearAndReportUnavailable();
       }
 

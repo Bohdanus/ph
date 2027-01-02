@@ -1187,20 +1187,18 @@ describe('calculateNewRect', () => {
   });
 
   describe('textRasterFits', () => {
-    const box = (width: number, height: number) => ({ x1: 0, y1: 0, x2: width, y2: height });
-
-    it('holds a raster larger than its box to one materialization, counting the backing scale', () => {
+    it('holds a turned raster to one materialization, counting the backing scale', () => {
       // 8192 square is exactly what one materialization may ask for.
-      const long = box(11_000, 80);
-      expect(textRasterFits({ width: 8192, height: 8192 }, long, 1)).toBe(true);
-      expect(textRasterFits({ width: 8192.5, height: 8192 }, long, 1)).toBe(false);
-      expect(textRasterFits({ width: 5040, height: 5040 }, long, 2)).toBe(false);
+      expect(textRasterFits({ width: 8192, height: 8192 }, 45, 1)).toBe(true);
+      expect(textRasterFits({ width: 8192.5, height: 8192 }, 45, 1)).toBe(false);
+      expect(textRasterFits({ width: 5040, height: 5040 }, -30, 2)).toBe(false);
+      expect(textRasterFits({ width: Number.NaN, height: 80 }, 45, 1)).toBe(false);
     });
 
-    it('leaves a raster no larger than its box to the limits the box already has', () => {
-      // Upright, and turned a quarter with the pixel that whole-pixel rounding adds to each side.
-      expect(textRasterFits({ width: 20_000, height: 1600 }, box(20_000, 1600), 2)).toBe(true);
-      expect(textRasterFits({ width: 1602, height: 20_001 }, box(19_999.6, 1600), 2)).toBe(true);
+    it('leaves upright and quarter-turned text to the limits its box already has', () => {
+      for (const angle of [0, 90, -90, 180, 270, 360]) {
+        expect(textRasterFits({ width: 20_000, height: 1600 }, angle, 2)).toBe(true);
+      }
     });
   });
 

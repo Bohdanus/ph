@@ -168,13 +168,13 @@ export function keepTurnedBoxStill(before: RectXY, after: RectXY, angle: number)
 }
 
 /**
- * Whether a text raster may be allocated. A long line turned between the quarters covers far more pixels than it paints,
- * so a raster larger than its own box, whole pixels aside, is held to what one materialization may ask for.
+ * Whether a text raster may be allocated. A quarter turn covers no more than the box the text is laid out in; turned
+ * between the quarters a long line covers far more pixels than it paints, so its raster is held to what one
+ * materialization may ask for.
  */
-export function textRasterFits(raster: Size, box: RectXY, backingScale: number): boolean {
-  const ownPixels = (Math.abs(box.x2 - box.x1) + 2) * (Math.abs(box.y2 - box.y1) + 2);
+export function textRasterFits(raster: Size, angle: number, backingScale: number): boolean {
   return (
-    raster.width * raster.height <= ownPixels ||
+    angle % 90 === 0 ||
     Math.ceil(raster.width * backingScale) * Math.ceil(raster.height * backingScale) <= MAX_AFFINE_PIXELS
   );
 }
