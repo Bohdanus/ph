@@ -6,10 +6,11 @@ import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { refuseWhilePageOperationHeld } from '../../../contexts/foreground-authority.ts';
 import { saveTextToolPreferences } from '../../../util/settings.ts';
-import { canvasToDocumentPos, documentFrameFromSize, documentToCanvasPos } from '../../../contexts/document-frame.ts';
+import { canvasToDocumentPos, documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import {
   isTextLayerSource,
   isTextOriginPinned,
+  pinnedRasterOrigin,
   startsAtTextOrigin,
   isValidTextLayerGeometry,
   isValidTextRect,
@@ -367,7 +368,7 @@ const Text: React.FC<{}> = () => {
       : (calculateNewRect(commitArgs, canvasRef, totalSize, pinned) ?? commitArgs.rect);
     if (!isValidTextRect(measuredRect)) return;
     const frame = currentDocumentFrame ?? documentFrameFromSize(totalSize);
-    const keptOrigin = pinned ? documentToCanvasPos(activeTextLayer!.pos, frame) : null;
+    const keptOrigin = pinnedRasterOrigin(activeTextLayer ?? undefined, measuredRect);
     const localPos = sortedRectToPos(textRasterBox(measuredRect, commitArgs.angle ?? 0, keptOrigin));
     const pos = canCommitEmptyEdit && activeTextLayer ? activeTextLayer.pos : canvasToDocumentPos(localPos, frame);
     const { editingLayerId: _editingLayerId, ...persistedArgs } = commitArgs;

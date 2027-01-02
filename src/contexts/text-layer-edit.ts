@@ -55,6 +55,21 @@ export function isValidTextLayerGeometry(
 }
 
 /**
+ * Where a layer with a linear transform keeps its raster's corner, in canvas space; null when it may go wherever the text
+ * needs it. The corner stays as far from the text box as it is now, so moving the box moves the layer with it, and typing,
+ * which leaves the box's origin, leaves the origin the transform is measured from.
+ */
+export function pinnedRasterOrigin(layer: Layer | undefined, box: RectXY): Point | null {
+  const source = layer?.source;
+  if (!isTextOriginPinned(layer) || source?.kind !== 'tool' || source.args.toolName !== 'text') return null;
+  const local = (source.args as TextToolArgs).rect;
+  if (!local) return null;
+  const held = sortRect(local);
+  const drafted = sortRect(box);
+  return { x: drafted.x1 - held.x1, y: drafted.y1 - held.y1 };
+}
+
+/**
  * Whether a draft's box starts where the layer's text box does. The raster's own corner does not say: turning the text
  * moves it.
  */
