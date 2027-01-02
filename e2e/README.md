@@ -401,7 +401,7 @@ Version 8 replaces the YIQ colour distance with an OKLab one, so the same `thres
 different gate. Measured on 8.0.0 against 7.2.0 (PEWORK-2376, 2 January 2027):
 
 - At the export threshold 0.01, the largest single-channel step forgiven and then caught goes from 4 red,
-  3 green and 7 blue steps to 48, 23 and 46 in saturated colours. Over a 16-level colour grid, version 7
+  3 green and 7 blue steps to 48, 23 and 46 in saturated colours. Over an 18-level colour grid (steps of 15), version 7
   catches all 16,524 single-channel +8 steps and version 8 misses 3,665 of them.
 - The change is not one-way: near black, version 8 counts a 2-step difference that version 7 forgives.
 - No version 8 threshold reproduces today's gate. Catching everything version 7 catches needs about 0.0005,
