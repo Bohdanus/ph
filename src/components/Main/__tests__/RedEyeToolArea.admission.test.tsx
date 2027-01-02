@@ -342,20 +342,26 @@ describe('a Red Eye press under a workspace ledger', () => {
 });
 
 describe('a Red Eye press on a layer it may not write (PEWORK-2409)', () => {
+  afterEach(() => {
+    setExportMemoryPolicy(null);
+  });
+
   const expectUntouched = () => {
     expect(staged.results).toHaveLength(0);
     expect(reads).toBe(0);
     expect(updates).not.toHaveBeenCalled();
-    // The page was never taken for it.
-    expect(pageView().holdHeavy('other work')).not.toBeNull();
   };
 
-  it('reads nothing from a locked layer', () => {
+  it('reads nothing from a locked layer, and does not ask for the page', () => {
     storeState.layers = { a: { ...layer(), locked: true } };
+    const press = mount();
+    const other = pageView().holdHeavy('other work')!;
 
-    mount()();
+    press();
+    other();
 
     expectUntouched();
+    expect(screen.queryByText(BUSY)).not.toBeInTheDocument();
   });
 
   it.each([
@@ -368,5 +374,28 @@ describe('a Red Eye press on a layer it may not write (PEWORK-2409)', () => {
     press();
 
     expectUntouched();
+  });
+
+  it('asks again after admission, which can replace what is accepted', () => {
+    const ledger = installLedger(1 << 20);
+    const reserve = ledger.tryReserve.bind(ledger);
+    vi.spyOn(ledger, 'tryReserve').mockImplementation((...args) => {
+      storeState.layers = { a: { ...layer(), locked: true } };
+      return reserve(...args);
+    });
+
+    mount()();
+
+    expectUntouched();
+    expect(ledger.snapshot().openReservations).toBe(0);
+  });
+
+  it('still corrects after a cache promotion swapped the bitmap', () => {
+    const press = mount();
+    storeState.layers = { a: layer() };
+
+    press();
+
+    expect(updates).toHaveBeenCalledTimes(1);
   });
 });
