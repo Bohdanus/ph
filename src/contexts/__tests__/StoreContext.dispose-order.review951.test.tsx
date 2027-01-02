@@ -449,19 +449,23 @@ describe('a parked photo keeps its memory charge until it is really released (PE
     expect(returned).not.toHaveBeenCalled();
   });
 
-  it('returns a charge still held by a failed release when the provider unmounts, after closing what is left', () => {
+  it('retains a failed parked release across unmount until the physical bitmap settles', () => {
     const { result, unmount, id, returned } = parkedWithFailingBitmap('down');
     expect(() => release(result, id)).toThrow(BOOM);
     const closed = vi.spyOn(DocumentPresentationScope.prototype, 'releaseDocument');
 
     unmount();
 
+    expect(returned).not.toHaveBeenCalled();
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    for (const recover of faultRecovery) recover();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
     expect(returned).toHaveBeenCalledTimes(1);
     const own = closed.mock.calls.findIndex(([documentId]) => documentId === id);
     expect(closed.mock.invocationCallOrder[own]!).toBeLessThan(returned.mock.invocationCallOrder[0]!);
   });
 
-  it('returns the charge at unmount also when a retry had already removed the photo', () => {
+  it('retains a failed parked release after a logical retry and unmount until physical settlement', () => {
     const { result, unmount, id, returned } = parkedWithFailingBitmap('retried');
     expect(() => release(result, id)).toThrow(BOOM);
     release(result, id);
@@ -469,6 +473,10 @@ describe('a parked photo keeps its memory charge until it is really released (PE
 
     unmount();
 
+    expect(returned).not.toHaveBeenCalled();
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    for (const recover of faultRecovery) recover();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
     expect(returned).toHaveBeenCalledTimes(1);
   });
 });
@@ -607,6 +615,53 @@ describe('the live photo keeps its memory charge until its bitmap is closed (PEW
     expect(view.memory.canReserve()).toBe(true);
   });
 
+  it.each([false, true])('keeps parked charge through failed retirement and teardown (retry=%s)', (retry) => {
+    const view = mount();
+    const id = `p2032-retry-${retry}-a`;
+    const photo = openCharged(view.result, view.memory, id, { fault: BOOM });
+    openPhoto(view.result, `p2032-retry-${retry}-b`, 'B', true);
+
+    expect(() => release(view.result, id)).toThrow(BOOM);
+    expect(photo.ticket.state).toBe('adopted');
+    expect(view.memory.canReserve()).toBe(false);
+    if (retry) release(view.result, id);
+    view.unmount();
+
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    expect(photo.ticket.state).toBe('adopted');
+    expect(view.memory.canReserve()).toBe(false);
+    for (const recover of faultRecovery) recover();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(2);
+    expect(photo.admittedDuringClose).toEqual([false, false]);
+    expect(photo.ticket.state).toBe('released');
+    expect(view.memory.canReserve()).toBe(true);
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not strand an unrelated charge while a parked retirement is unsettled', () => {
+    const view = mount();
+    const other = onePhotoLedger();
+    const broken = openCharged(view.result, view.memory, 'p2032-other-a', { fault: BOOM });
+    const sound = openCharged(view.result, other, 'p2032-other-b', { retain: true });
+    expect(() => release(view.result, 'p2032-other-a')).toThrow(BOOM);
+    view.unmount();
+
+    expect(sound.ticket.state).toBe('released');
+    expect(sound.admittedDuringClose).toEqual([false]);
+    expect(other.canReserve()).toBe(true);
+    expect(broken.ticket.state).toBe('adopted');
+    expect(view.memory.canReserve()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    for (const recover of faultRecovery) recover();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(broken.admittedDuringClose).toEqual([false, false]);
+    expect(broken.ticket.state).toBe('released');
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
   it('keeps the charge until teardown when the closing disposal tombstones and then throws', () => {
     const view = mount();
     const photo = openCharged(view.result, view.memory, 'p1457-partial');
@@ -669,9 +724,9 @@ describe('the live photo keeps its memory charge until its bitmap is closed (PEW
   });
 
   /** A and a retained B publish one bitmap, charged to A. */
-  function sharedPair(tag: string) {
+  function sharedPair(tag: string, fault?: Error) {
     const view = mount();
-    const photo = openCharged(view.result, view.memory, `p1457-${tag}-a`);
+    const photo = openCharged(view.result, view.memory, `p1457-${tag}-a`, { fault });
     openPhoto(view.result, `p1457-${tag}-b`, 'B', true);
     act(() => {
       view.result.current.store.adoptLayerBitmaps([asBitmap(photo.bitmap)]);
@@ -688,6 +743,27 @@ describe('the live photo keeps its memory charge until its bitmap is closed (PEW
 
     close(view.result);
     expect(photo.admittedDuringClose).toEqual([false]);
+    expect(view.memory.canReserve()).toBe(true);
+  });
+
+  it('retains the shared charge when the last owner fails to retire the bitmap', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { view, photo, a } = sharedPair('shared-fault', BOOM);
+    release(view.result, a);
+    expect(photo.bitmap.close).not.toHaveBeenCalled();
+    expect(view.memory.canReserve()).toBe(false);
+
+    close(view.result);
+    expect(photo.bitmap.close).toHaveBeenCalledTimes(1);
+    expect(photo.ticket.state).toBe('adopted');
+    expect(view.memory.canReserve()).toBe(false);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    view.unmount();
+    expect(view.memory.canReserve()).toBe(false);
+    for (const recover of faultRecovery) recover();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(photo.admittedDuringClose).toEqual([false, false]);
+    expect(photo.ticket.state).toBe('released');
     expect(view.memory.canReserve()).toBe(true);
   });
 
