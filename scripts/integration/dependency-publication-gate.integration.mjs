@@ -263,6 +263,13 @@ test('a card without dependencies is claimed as before', async () => {
   await item('PEWORK-1');
   assert.deepEqual(await blockers('PEWORK-1'), []);
   assert.equal((await pickup()).code, 'PEWORK-1');
+  await item('PEWORK-2');
+  await service.query(
+    `update work_items set state='Claimed', owner_agent_id=$1, claimed_until=now()+interval '1 hour', lane='editor'
+     where code='PEWORK-2'`,
+    [ACTOR]
+  );
+  assert.equal((await row('PEWORK-2')).state, 'Claimed');
 });
 
 test('no prerequisite state satisfies a dependency without a receipt', async () => {

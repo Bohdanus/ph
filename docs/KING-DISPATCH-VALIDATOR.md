@@ -146,14 +146,14 @@ On application, every card with a `PEWORK-` dependency is refused until each edg
 
    It returns the `accepted_scope_id`. Cite that number in the handoff: it is the scope generation. **Whenever the accepted commit or required paths change, record a new scope, also when the card stays settled.** The newest scope is the current one and every receipt for an earlier one stops counting at once. Going back to work also spends the scope.
 
-2. **Declare the edge.** Read the dependent's card and `select public.card_declaration_mark('PEWORK-2');`, the fingerprint of its title, body, lane and dependencies. For implementation work, name the paths the dependent needs, as they are in one accepted scope:
+2. **Declare the edge.** Read the dependent's card and its fingerprint in one statement, `select title, body, lane, dependencies, public.card_declaration_mark(code) from public.work_items where code = 'PEWORK-2';`, so that an edit in between cannot attach the new fingerprint to what was read before it. For implementation work, name the paths the dependent needs, as they are in one accepted scope:
 
    ```sql
    insert into public.dependency_requirements (dependent_code, dependency_code, work_scope, accepted_scope_id, required_paths, declared_for, declared_by)
    values ('PEWORK-2', 'PEWORK-1', 'implementation', 12, array['scripts/lib/a.mjs'], '<fingerprint>', '<agent uuid>');
    ```
 
-   A row counts only for the dependent as it was when declared. Once its title, body, lane or dependencies change, even by a typo fix, the blocker is `publication-requirement-outdated`: read the card, then delete the row and declare it again. Claims, new attempts, resumes and evidence do not change the fingerprint. Work already running goes on, and its next start is judged again.
+   A row counts only for the dependent as it was when declared. Once its title, body, lane or dependencies change, even by a typo fix, the blocker is `publication-requirement-outdated`: read the card, then delete the row and declare it again. Claims, new attempts, resumes and evidence do not change the fingerprint. A card already `Claimed`, even one whose work has not started, and work already running go on; the next start is judged again.
 
    A later scope of the prerequisite satisfies the edge only if it still has the same git object at each of these paths. Otherwise the blocker is `required-scope-changed`, and somebody has to look at the change and declare the edge again.
 

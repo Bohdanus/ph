@@ -306,7 +306,9 @@ begin
   if tg_op = 'UPDATE' then
     if old.state in ('Claimed', 'In progress') then return new; end if;
     -- The predicate reads the card as it was before this update.
-    if (new.title, new.body, new.lane, new.dependencies) is distinct from (old.title, old.body, old.lane, old.dependencies) then
+    -- A card with no dependencies before or after has nothing declared, so its text is free to change.
+    if cardinality(old.dependencies) + cardinality(new.dependencies) > 0
+       and (new.title, new.body, new.lane, new.dependencies) is distinct from (old.title, old.body, old.lane, old.dependencies) then
       raise exception 'dependency publication: a claim or resume cannot change the title, body, lane or dependencies of %', new.code
         using errcode = 'check_violation';
     end if;
