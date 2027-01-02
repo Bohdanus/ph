@@ -519,15 +519,25 @@ const exportTarget = () =>
   }) as unknown as HTMLCanvasElement;
 const frame = documentFrameFromSize({ width: WIDTH, height: HEIGHT });
 
+const blankLayer = (): Layer => ({ ...shapeLayer(), id: 'blank', source: undefined, bitmap: null, tmpCanvas: null });
+const isFlat = (target: HTMLCanvasElement, colour: number[]) => {
+  const { pixels: written } = (target as unknown as { ctx: { pixels: Uint8ClampedArray } }).ctx;
+  return written.every((value, index) => value === colour[index % 4]);
+};
+
 describe('a file written while the surface of a sharp render is owed', () => {
-  const render = (purpose: 'display' | 'export') =>
-    drawLayersToCanvas(exportTarget(), [shapeLayer()], frame, undefined, 1, false, purpose);
+  const render = (purpose: 'display' | 'export', layers: readonly Layer[] = [shapeLayer()]) => {
+    const target = exportTarget();
+    return { done: drawLayersToCanvas(target, layers, frame, undefined, 1, false, purpose), target };
+  };
 
   it('control: makes the raster again and writes the layer when the surface emptied', () => {
     plan.failFills = 1;
 
-    expect(render('export')).toBe(true);
+    const { done, target } = render('export');
 
+    expect(done).toBe(true);
+    expect(isFlat(target, RED)).toBe(true);
     expect(owed()).toBe(false);
   });
 
@@ -537,8 +547,10 @@ describe('a file written while the surface of a sharp render is owed', () => {
       plan.failFills = 1;
       plan.refuseFilled = mode;
 
-      expect(render('export')).toBe(false);
+      const refused = render('export');
 
+      expect(refused.done).toBe(false);
+      expect(isFlat(refused.target, RED)).toBe(false);
       expect(owed()).toBe(true);
       expect(pageRefusesHeavyWork()).toBe(true);
 
@@ -546,7 +558,9 @@ describe('a file written while the surface of a sharp render is owed', () => {
       expect(pageView().retryUnsettledMemory()).toBe(false);
       expect(owed()).toBe(false);
       // Asked again, the file is written with the layer.
-      expect(render('export')).toBe(true);
+      const again = render('export');
+      expect(again.done).toBe(true);
+      expect(isFlat(again.target, RED)).toBe(true);
     }
   );
 
@@ -556,8 +570,37 @@ describe('a file written while the surface of a sharp render is owed', () => {
       plan.failFills = 1;
       plan.refuseFilled = mode;
 
-      expect(render('display')).toBe(true);
+      expect(render('display').done).toBe(true);
 
+      expect(owed()).toBe(true);
+    }
+  );
+
+  it('control: writes a file whose shape has no geometry to draw while the page owes nothing', () => {
+    const base = shapeLayer();
+    const unusable = {
+      ...base,
+      source: { ...base.source!, args: { ...(base.source as { args: object }).args, end: { x: Number.NaN, y: 0 } } },
+    } as Layer;
+
+    const { done } = render('export', [unusable]);
+
+    expect(done).toBe(true);
+    expect(owed()).toBe(false);
+  });
+
+  it.each(['ignored', 'thrown'] as const)(
+    'still writes a file whose other layers are not shapes when the surface %s on emptying',
+    (mode) => {
+      plan.failFills = 1;
+      plan.refuseFilled = mode;
+      // The shape holds a raster it can draw; the blank layer has nothing, as it never did.
+      const held = shapeLayer({ tmpCanvas: lent(BLUE) });
+
+      const { done, target } = render('export', [held, blankLayer()]);
+
+      expect(done).toBe(true);
+      expect(isFlat(target, BLUE)).toBe(true);
       expect(owed()).toBe(true);
     }
   );
@@ -652,7 +695,7 @@ describe('a renderer with no offscreen canvas, where a DOM canvas takes its size
   });
 });
 
-describe('the private copy of a strict paint in a renderer with no offscreen canvas', () => {
+describe('the private copy a paint keeps of its target in a renderer with no offscreen canvas', () => {
   // The target is the first canvas, the staging surface the second, the private copy the third.
   it('control: takes the copy, paints, and owes nothing', () => {
     vi.stubGlobal('OffscreenCanvas', undefined);
@@ -675,6 +718,7 @@ describe('the private copy of a strict paint in a renderer with no offscreen can
 
       expect(made).toHaveLength(3);
       expect(made[0]!.events).toEqual([]);
+      expect(made.map(zeroings)[2]).toBe('1w/1h');
       expect(owed()).toBe(true);
       expect(pageView().retirementStarted(made[2]!)).toBe(true);
       expect(pageRefusesHeavyWork()).toBe(true);

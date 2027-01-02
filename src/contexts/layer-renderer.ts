@@ -185,6 +185,16 @@ function hasLostRaster(layer: Layer): boolean {
   return Boolean(layer.tmpCanvas || layer.bitmap);
 }
 
+/**
+ * A visible retained vector layer (a shape) while the page owes memory. Nothing is made beside an owed surface, so a
+ * shape whose raster is not held is left undrawn by that debt: a file must not be written without it.
+ */
+function mayBeLeftUndrawnByDebt(layer: Layer): boolean {
+  if (!(layer.pos.width > 0 && layer.pos.height > 0)) return false;
+  const source = layer.source;
+  return source?.kind === 'tool' && vectorToolNames.has(source.args.toolName) && pageView().hasUnsettledMemory();
+}
+
 function hasDrawRasterAtBackingScale(bitmap: BitmapSource | null, position: Pos, backingScale: number): boolean {
   if (!hasUsableRaster(bitmap) || !Number.isFinite(backingScale) || backingScale <= 0) return false;
   // The Draw processor constructs OffscreenCanvas from `size * backingScale`; Web IDL
@@ -1011,7 +1021,7 @@ function prepareLayersPaintAttempt(
             if (
               requireVisibleLayerBitmaps ||
               preparation.requireComplete ||
-              (purpose === 'export' && (hasLostRaster(layer) || pageView().hasUnsettledMemory()))
+              (purpose === 'export' && (hasLostRaster(layer) || mayBeLeftUndrawnByDebt(layer)))
             ) {
               if (telemetry) {
                 telemetry.failedLayerId = layer.id;
