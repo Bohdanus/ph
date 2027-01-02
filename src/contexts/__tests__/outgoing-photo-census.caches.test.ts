@@ -146,6 +146,22 @@ describe('module caches', () => {
     unregister();
   });
 
+  // Before the cases below, which leave memory owed for good: the page then admits no new outline.
+  it('notices a cache that changes during the walk', () => {
+    const sources = open();
+    let exposure = 0.25;
+    const changes = [
+      () => decodeRasterSelectionMask(mask(17, 9)),
+      () => createSelectionRasterOutlineCanvas(mask(19, 7)),
+      () =>
+        dodgeBurnLinear(
+          { r: 0.5, g: 0.5, b: 0.5 },
+          { tool: 'burn', range: 'shadows', exposureEV: (exposure += 0.125), weight: 1 }
+        ),
+    ];
+    for (const change of changes) expect(changedDuringWalk(sources, change)).toBe('changed');
+  });
+
   it.each(['a cancelled publication', 'a failed preparation'])(
     'refuses for good once %s leaves a canvas that may not be freed',
     (how) => {
@@ -251,21 +267,6 @@ describe('module caches', () => {
     );
 
     expect(census(sources).totals.workspace.cpu - before).toBeGreaterThanOrEqual(200_000);
-  });
-
-  it('notices a cache that changes during the walk', () => {
-    const sources = open();
-    let exposure = 0.25;
-    const changes = [
-      () => decodeRasterSelectionMask(mask(17, 9)),
-      () => createSelectionRasterOutlineCanvas(mask(19, 7)),
-      () =>
-        dodgeBurnLinear(
-          { r: 0.5, g: 0.5, b: 0.5 },
-          { tool: 'burn', range: 'shadows', exposureEV: (exposure += 0.125), weight: 1 }
-        ),
-    ];
-    for (const change of changes) expect(changedDuringWalk(sources, change)).toBe('changed');
   });
 
   it('refuses once an FFT plan is cached, whose arrays it cannot reach', () => {

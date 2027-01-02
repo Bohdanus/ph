@@ -252,22 +252,48 @@ function buildSelectionOutline(
   return null;
 }
 
-/** Create the bounded edge image used by the animated raster-mask overlay. */
-export function createSelectionRasterOutlineCanvas(mask: RasterSelectionMask): SelectionRasterOutline | null {
-  const readBoundary = readRasterSelectionBoundary(mask);
-  if (!readBoundary || typeof document === 'undefined') return null;
+/** The cached outline of a committed mask: nothing is decoded and nothing is allocated. */
+function cachedSelectionOutline(mask: RasterSelectionMask): SelectionRasterOutline | null {
+  const entries = selectionOutlineCache.get(mask.data);
+  const cached = entries?.find((entry) => entry.width === mask.width && entry.height === mask.height);
+  if (!cached || !entries) return null;
+  selectionOutlineCache.delete(mask.data);
+  selectionOutlineCache.set(mask.data, entries);
+  return cached.outline;
+}
 
-  const cachedEntries = selectionOutlineCache.get(mask.data);
-  const cached = cachedEntries?.find((entry) => entry.width === mask.width && entry.height === mask.height);
-  if (cached && cachedEntries) {
-    selectionOutlineCache.delete(mask.data);
-    selectionOutlineCache.set(mask.data, cachedEntries);
-    return cached.outline;
+/**
+ * The outline of a committed mask. A miss decodes and allocates only under an optional hold on the page: `'deferred'` while
+ * the page is busy or a canvas reset is owed, `null` when no outline can be made.
+ */
+function committedSelectionOutline(mask: RasterSelectionMask): SelectionRasterOutline | 'deferred' | null {
+  const cached = cachedSelectionOutline(mask);
+  if (cached) return cached;
+
+  const page = pageView();
+  // Debt is asked about first: `holdHeavy` would retry it, and the end of that retry would wake the caller again.
+  const release =
+    page.releaseExecuting() || page.hasUnsettledMemory()
+      ? null
+      : page.holdHeavy('selection outline', { optional: true });
+  if (!release) return 'deferred';
+  try {
+    const readBoundary = readRasterSelectionBoundary(mask);
+    if (!readBoundary || typeof document === 'undefined') return null;
+    const outline = buildSelectionOutline(mask, readBoundary);
+    // A failure that left a canvas to reset is worth one more try once it has been reset.
+    if (!outline) return page.hasUnsettledMemory() ? 'deferred' : null;
+    cacheSelectionOutline(mask, outline);
+    return outline;
+  } finally {
+    release();
   }
+}
 
-  const outline = buildSelectionOutline(mask, readBoundary);
-  if (outline) cacheSelectionOutline(mask, outline);
-  return outline;
+/** Create the bounded edge image used by the animated raster-mask overlay; `null` while the page will not admit one. */
+export function createSelectionRasterOutlineCanvas(mask: RasterSelectionMask): SelectionRasterOutline | null {
+  const outline = committedSelectionOutline(mask);
+  return outline === 'deferred' ? null : outline;
 }
 
 /**
@@ -377,6 +403,8 @@ export function useSelectionMarchingAnts({
   // shared offset wrapped by either cycle would jump the other.
   const vectorOffsetRef = useRef(0);
   const shapesRef = useRef<AntsShape[]>([]);
+  // The raster outlines of the current shapes only, so that one whose selection is gone is let go.
+  const builtRef = useRef(new Map<RasterSelectionMask, SelectionRasterOutline>());
   const documentFrameRef = useRef(documentFrame);
   const rasterPatternRef = useRef<{ canvas: HTMLCanvasElement; pattern: CanvasPattern | null } | null>(null);
 
@@ -386,10 +414,8 @@ export function useSelectionMarchingAnts({
     return selections.flatMap<AntsShape>((selection): AntsShape[] => {
       if (!selection.isActive) return [];
 
-      if (selection.rasterMask) {
-        const rasterOutline = createSelectionRasterOutlineCanvas(selection.rasterMask);
-        return rasterOutline ? [{ id: selection.id, selection, path: null, rasterOutline }] : [];
-      }
+      // A raster outline is filled in by the effect below: a miss allocates, which render must not do.
+      if (selection.rasterMask) return [{ id: selection.id, selection, path: null, rasterOutline: null }];
 
       const path = shapePath(selection, documentFrame);
 
@@ -550,16 +576,71 @@ export function useSelectionMarchingAnts({
     [clearCanvas, overlayRef, scaleRef, viewZoomRef]
   );
 
-  // Every render, no dependency list: `shapes` is a fresh array whenever the store
-  // or the frame changes identity, and the frames must follow it without the loop
-  // being torn down. Declared before the effect below so a re-render's shapes are
-  // already in the ref when that effect decides whether a loop is needed. The frame is
-  // mirrored for the same reason: a dragged preview is rebuilt per pointermove without a
+  // The frame is mirrored because a dragged preview is rebuilt per pointermove without a
   // re-render, so `shapePath` inside the loop cannot close over the value from render.
   useEffect(() => {
-    shapesRef.current = shapes;
     documentFrameRef.current = documentFrame;
   });
+
+  // `shapes` is a fresh array whenever the store or the frame changes identity, and the frames must
+  // follow it without the loop being torn down. Declared before the effect below so the shapes are
+  // already in the ref when that effect decides whether a loop is needed. A raster outline the page
+  // will not admit yet is asked for again when a holder or a release callback ends (PEWORK-2382).
+  useEffect(() => {
+    const failed = new Set<RasterSelectionMask>();
+    let stop: (() => void) | null = null;
+    let queued = false;
+    let ended = false;
+
+    const resolve = () => {
+      const built = new Map<RasterSelectionMask, SelectionRasterOutline>();
+      let deferred = false;
+      shapesRef.current = shapes.map((shape) => {
+        const mask = shape.selection.rasterMask;
+        if (!mask || failed.has(mask)) return shape;
+        const outline = builtRef.current.get(mask) ?? committedSelectionOutline(mask);
+        if (outline === 'deferred') {
+          deferred = true;
+          return shape;
+        }
+        if (!outline) {
+          failed.add(mask);
+          return shape;
+        }
+        built.set(mask, outline);
+        return { ...shape, rasterOutline: outline };
+      });
+      builtRef.current = built;
+
+      if (!deferred) {
+        stop?.();
+        stop = null;
+      } else if (!stop) {
+        const page = pageView();
+        const idle = page.watchIdle(wake, wake);
+        const released = page.watchReleaseEnd(wake);
+        stop = () => {
+          idle();
+          released();
+        };
+      }
+    };
+    // From a microtask: the notice can come from inside the release that freed the page.
+    function wake() {
+      if (queued) return;
+      queued = true;
+      queueMicrotask(() => {
+        queued = false;
+        if (!ended) resolve();
+      });
+    }
+
+    resolve();
+    return () => {
+      ended = true;
+      stop?.();
+    };
+  }, [shapes]);
 
   useEffect(() => {
     if (shapes.length === 0) {
