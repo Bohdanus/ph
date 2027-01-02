@@ -395,6 +395,23 @@ npm run test:e2e:update-baselines
   because this spec reads its baseline with `readFile` rather than through a
   Playwright snapshot assertion.
 
+### Why `pixelmatch` stays on 7
+
+Version 8 replaces the YIQ colour distance with an OKLab one, so the same `threshold` number means a
+different gate. Measured on 8.0.0 against 7.2.0 (PEWORK-2376, 2 January 2027):
+
+- At the export threshold 0.01, the largest single-channel step forgiven and then caught goes from 4 red,
+  3 green and 7 blue steps to 48, 23 and 46 in saturated colours. Over a 16-level colour grid, version 7
+  catches all 16,524 single-channel +8 steps and version 8 misses 3,665 of them.
+- The change is not one-way: near black, version 8 counts a 2-step difference that version 7 forgives.
+- No version 8 threshold reproduces today's gate. Catching everything version 7 catches needs about 0.0005,
+  which also fails a 1-step change on black.
+- On macOS the current Chrome exports are pixel-identical to the committed baselines, so both versions pass
+  today; the difference appears only when an export regresses. Linux and Windows captures were not compared.
+
+The pinned boundaries in `helpers/__tests__/image-comparison*.unit.test.ts` fail on version 8. Do not re-pin
+them to make a dependency bump pass: adopting version 8 means choosing and reviewing a new oracle.
+
 ### Baseline layout
 
 Committed baselines live under `e2e/export/visual-regression.spec.ts-snapshots/`.
