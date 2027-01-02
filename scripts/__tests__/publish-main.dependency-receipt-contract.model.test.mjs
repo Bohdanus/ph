@@ -269,7 +269,7 @@ function preparePublication(state, candidate) {
     }
     if (!changed) continue;
     events.push(`withdraw:${row.id}`);
-    if (candidate.revocationAcks?.[row.id] === 'unknown') {
+    if (candidate.revocationAcks?.[row.id] !== 'confirmed') {
       quarantinedTickets.add(row.ticket);
       unknownProof = true;
       events.push(`quarantine:${row.id}`);
@@ -412,7 +412,11 @@ const candidateFor = (state, overrides = {}) => ({
   scopeManifest: { ...state.currentScope.manifest },
   tree: { ...state.currentScope.manifest, 'src/core.ts': entry('c') },
   unreadablePaths: [],
-  revocationAcks: {},
+  revocationAcks: Object.fromEntries(
+    state.receipts
+      .filter((row) => row.status === 'published' && latestReceipt(state, row.ticket)?.id === row.id)
+      .map((row) => [row.id, 'confirmed'])
+  ),
   recordedBy: RECORDED_BY,
   ...overrides,
 });
@@ -523,6 +527,20 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
     expect(staged.state.quarantinedTickets).toEqual(['PEWORK-2']);
     expect(latestReceipt(staged.state, 'PEWORK-2')?.id).toBe(102);
     expect(dependentMayStart(staged.state, 'PEWORK-2')).toBe(false);
+  });
+
+  it('fails closed when the affected revocation acknowledgement is missing or not exact', () => {
+    for (const revocationAcks of [{}, { 102: 'success' }, { 102: false }]) {
+      const state = initialState();
+      const candidate = candidateFor(state, { revocationAcks });
+      const staged = preparePublication(state, candidate);
+
+      expect(staged.ok).toBe(false);
+      expect(staged.events).not.toContain('publisher:push');
+      expect(staged.state.quarantinedTickets).toEqual(['PEWORK-2']);
+      expect(latestReceipt(staged.state, 'PEWORK-2')?.id).toBe(102);
+      expect(dependentMayStart(staged.state, 'PEWORK-2')).toBe(false);
+    }
   });
 
   it('clears lost-revocation quarantine only when a fresh exact readback proves the old receipt remains latest', () => {
