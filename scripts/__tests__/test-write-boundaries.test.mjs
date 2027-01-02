@@ -1042,6 +1042,11 @@ const REVIEWED = {
       'Disposable work repository, linked worktree, two local bare remotes and their hooks, created under one unique OS temporary directory per test and removed afterwards; scripts and approved workflow fixture bytes are copied from this repository (read-only source). Children are git, npm, node and the fixture hooks, with an isolated HOME and git config and every inherited GIT_*/PH_* variable removed; the one hook that kills a process kills its own parent receive-pack. No network. Skipped on Windows.',
     patterns: `filesystem-write:chmodSync=3 filesystem-write:cpSync=3 filesystem-write:mkdirSync=4 filesystem-write:mkdtempSync=1 filesystem-write:rmSync=3 filesystem-write:writeFileSync=17 subprocess:execFileSync=1 subprocess:spawnSync=6`,
   },
+  'recovery-clone.test.mjs': {
+    scope:
+      'Disposable author repository, local bare remotes, and recovery clones in a unique OS temporary directory per test. Git runs with isolated configuration and no hosted network. Poisoned environment values point inside the temporary test directory.',
+    patterns: `filesystem-write:mkdtempSync=1 filesystem-write:rmSync=1 filesystem-write:writeFileSync=2 subprocess:spawnSync=1`,
+  },
   'pinned-git-transport.test.mjs': {
     scope:
       'Disposable local Git repositories, rewrite configuration and gate receipts live only in unique OS temporary directories removed after each test; subprocesses run Git and a test-owned hook without network access.',
