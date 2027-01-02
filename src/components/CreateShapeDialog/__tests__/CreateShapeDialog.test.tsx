@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { describe, expect, it, vi } from 'vitest';
 import CreateShapeDialog, { type CreateShapeParams } from '../CreateShapeDialog.tsx';
 
@@ -212,8 +213,7 @@ describe('CreateShapeDialog', () => {
       expect(onCreate).not.toHaveBeenCalled();
     });
 
-    // An emptied `<input type="number">` reports NaN through React, not 0, which is why
-    // `Number.isFinite` is in the guard alongside the range test.
+    // An emptied `<input type="number">` reports '', which `Number` would read as 0.
     it('refuses to submit on an emptied field', () => {
       const { onCreate } = renderDialog();
 
@@ -232,6 +232,133 @@ describe('CreateShapeDialog', () => {
 
       setNumber('create-shape-width-input', '10');
       expect(screen.getByTestId('create-shape-dialog-submit-button')).toBeEnabled();
+    });
+  });
+
+  describe('a field being typed', () => {
+    const input = (field: 'width' | 'height' | 'radius') => screen.getByTestId(`create-shape-${field}-input`);
+    const okButton = () => screen.getByTestId('create-shape-dialog-submit-button');
+    const directSubmit = () => fireEvent.submit(screen.getByTestId('create-shape-dialog-form'));
+
+    /** What a browser reports for `-` or `1e`: an empty value marked `badInput`, which jsdom cannot produce. */
+    const typeUnreadable = (field: 'width' | 'height' | 'radius') => {
+      Object.defineProperty(input(field), 'validity', { configurable: true, get: () => ({ badInput: true }) });
+      // `input` only: the value stays '', so React raises no `onChange` for it.
+      fireEvent.input(input(field));
+    };
+
+    const expectRefused = async (onCreate: ReturnType<typeof vi.fn>) => {
+      expect(okButton()).toBeDisabled();
+      await userEvent.click(okButton());
+      directSubmit();
+      expect(onCreate).not.toHaveBeenCalled();
+    };
+
+    it.each(['width', 'height'] as const)('shows an emptied %s as blank and refuses it', async (field) => {
+      const { onCreate } = renderDialog();
+
+      await userEvent.click(input(field));
+      await userEvent.keyboard('{End}{Backspace}{Backspace}{Backspace}');
+
+      expect(input(field)).toHaveValue(null);
+      expect(input(field)).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByRole('alert')).toHaveTextContent('Width and Height must be whole numbers of 1 px or more.');
+      await expectRefused(onCreate);
+    });
+
+    it('submits a size typed digit by digit exactly once', async () => {
+      const { onCreate, onClose } = renderDialog({ figure: 'oval' });
+
+      await userEvent.clear(input('width'));
+      await userEvent.type(input('width'), '12');
+      await userEvent.clear(input('height'));
+      await userEvent.type(input('height'), '240');
+      await userEvent.click(okButton());
+
+      expect(onCreate.mock.calls).toEqual([[{ width: 12, height: 240, fromCenter: false }]]);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it.each(
+      (['width', 'height'] as const).flatMap((field) => ['0', '-3', '1.5', '1e400'].map((value) => [field, value]))
+    )('refuses a %s of %s', async (field, value) => {
+      const { onCreate } = renderDialog();
+
+      setNumber(`create-shape-${field}-input`, value as string);
+
+      await expectRefused(onCreate);
+    });
+
+    it.each(['width', 'height'] as const)('refuses a %s the browser cannot read', async (field) => {
+      const { onCreate } = renderDialog();
+
+      await userEvent.clear(input(field));
+      typeUnreadable(field);
+
+      await expectRefused(onCreate);
+    });
+
+    it.each([
+      ['an emptied', ''],
+      ['a zero', '0'],
+      ['a negative', '-5'],
+    ])('commits %s radius as a square corner, keeping the text until then', async (_label, text) => {
+      const { onCreate } = renderDialog({ cornerRadius: 9 });
+
+      await userEvent.clear(input('radius'));
+      if (text !== '') await userEvent.type(input('radius'), text);
+      expect(input('radius')).toHaveValue(text === '' ? null : Number(text));
+      await userEvent.click(okButton());
+
+      expect(onCreate.mock.calls).toEqual([[{ width: 100, height: 100, fromCenter: false, cornerRadius: 0 }]]);
+    });
+
+    it('refuses a radius the browser cannot read rather than committing 0', async () => {
+      const { onCreate } = renderDialog({ cornerRadius: 9 });
+
+      await userEvent.clear(input('radius'));
+      typeUnreadable('radius');
+
+      expect(input('radius')).toHaveAttribute('aria-invalid', 'true');
+      expect(screen.getByRole('alert')).toHaveTextContent('Corner Radius must be a whole number.');
+      await expectRefused(onCreate);
+    });
+
+    it.each(['2.5', '-2.5'])('refuses a radius of %s', async (value) => {
+      const { onCreate } = renderDialog();
+
+      setNumber('create-shape-radius-input', value);
+
+      await expectRefused(onCreate);
+    });
+
+    it('keeps the typed text through a refused write, and one retry calls once', async () => {
+      const { onCreate, onClose } = renderDialog({ cornerRadius: 9 });
+      onCreate.mockReturnValueOnce(false);
+
+      await userEvent.clear(input('radius'));
+      await userEvent.type(input('radius'), '-5');
+      await userEvent.click(okButton());
+
+      expect(input('radius')).toHaveValue(-5);
+      expect(screen.getByRole('alert')).toHaveTextContent('The shape could not be applied.');
+      expect(onClose).not.toHaveBeenCalled();
+
+      await userEvent.click(okButton());
+      expect(onCreate).toHaveBeenCalledTimes(2);
+      expect(onClose).toHaveBeenCalledTimes(1);
+    });
+
+    it('drops the refusal notice for an edit that only the browser can see', async () => {
+      const { onCreate } = renderDialog({ cornerRadius: 9 });
+      onCreate.mockReturnValue(false);
+
+      await userEvent.clear(input('radius'));
+      await userEvent.click(okButton());
+      typeUnreadable('radius');
+
+      expect(screen.getAllByRole('alert')).toHaveLength(1);
+      expect(screen.getByRole('alert')).toHaveTextContent('Corner Radius must be a whole number.');
     });
   });
 

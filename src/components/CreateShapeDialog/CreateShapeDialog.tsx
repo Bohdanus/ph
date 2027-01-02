@@ -60,6 +60,36 @@ export interface CreateShapeParams {
   cornerRadius?: number;
 }
 
+/**
+ * A number field is kept as text, so it can be emptied or hold a partial number while it is edited. The browser
+ * reports text it cannot read, such as `-` or `1e`, as an empty value; `badInput` tells that from an emptied field.
+ */
+interface NumberDraft {
+  text: string;
+  badInput: boolean;
+}
+
+const numberDraft = (value: number): NumberDraft => ({ text: String(value), badInput: false });
+
+/** A width or height: a whole number of 1 px or more, or `null` when the field does not hold one. */
+const parseSide = ({ text, badInput }: NumberDraft): number | null => {
+  const value = Number(text);
+  return !badInput && Number.isInteger(value) && value >= 1 ? value : null;
+};
+
+/** A radius: a whole number, or `null`. An emptied or negative field is a square corner. */
+const parseRadius = ({ text, badInput }: NumberDraft): number | null => {
+  const value = Number(text);
+  return !badInput && Number.isInteger(value) ? Math.max(0, value) : null;
+};
+
+/** Both events: React drops a `change` whose value stayed '', which is what typing `-` into an empty field is. */
+const draftHandlers = (setDraft: (draft: NumberDraft) => void) => {
+  const read = ({ currentTarget }: React.FormEvent<HTMLInputElement>) =>
+    setDraft({ text: currentTarget.value, badInput: currentTarget.validity.badInput });
+  return { onInput: read, onChange: read };
+};
+
 interface CreateShapeDialogProps {
   figure: CreateShapeFigure;
   /** Seeds the Corner Radius field, and is the rectangle bar's live radius. */
@@ -90,22 +120,28 @@ const CreateShapeDialog = ({
   onClose,
   onCreate,
 }: CreateShapeDialogProps) => {
-  const [width, setWidth] = useState(DIALOG_DEFAULTS.width);
-  const [height, setHeight] = useState(DIALOG_DEFAULTS.height);
+  const [widthDraft, setWidthDraft] = useState(() => numberDraft(DIALOG_DEFAULTS.width));
+  const [heightDraft, setHeightDraft] = useState(() => numberDraft(DIALOG_DEFAULTS.height));
   const [fromCenter, setFromCenter] = useState(initialFromCenter);
-  const [radius, setRadius] = useState(cornerRadius);
+  const [radiusDraft, setRadiusDraft] = useState(() => numberDraft(cornerRadius));
   // Refused attempts since the last edit. It also keys the notice, so that a second refusal inserts a new one and
   // is announced again.
   const [refusals, setRefusals] = useState(0);
 
-  // A field that cannot describe a drawable shape is not a field. `min="1"` on the inputs
-  // is the browser's half of this; this is the half that also covers an emptied input,
-  // whose value arrives as NaN rather than as 0.
-  const isDrawable = Number.isFinite(width) && Number.isFinite(height) && width >= 1 && height >= 1;
+  const width = parseSide(widthDraft);
+  const height = parseSide(heightDraft);
+  // A figure with no radius field has nothing there to refuse.
+  const radius = figure === 'rectangle' ? parseRadius(radiusDraft) : 0;
+  const problem =
+    width === null || height === null
+      ? 'Width and Height must be whole numbers of 1 px or more.'
+      : radius === null
+        ? 'Corner Radius must be a whole number.'
+        : null;
 
   const handleCreate = (event: React.FormEvent) => {
     event.preventDefault();
-    if (!isDrawable) return;
+    if (width === null || height === null || radius === null) return;
     const accepted = onCreate({
       width,
       height,
@@ -158,7 +194,12 @@ const CreateShapeDialog = ({
               <span className="relative top-[-7px] block h-6 w-6 text-2xl">×</span>
             </button>
           </div>
-          <form onSubmit={handleCreate} onChange={() => setRefusals(0)} data-testid="create-shape-dialog-form">
+          <form
+            onSubmit={handleCreate}
+            onInput={() => setRefusals(0)}
+            onChange={() => setRefusals(0)}
+            data-testid="create-shape-dialog-form"
+          >
             <div className="relative flex-auto p-6">
               <div className="mb-4">
                 <label
@@ -172,8 +213,10 @@ const CreateShapeDialog = ({
                   id="create-shape-width"
                   min="1"
                   step="1"
-                  value={width}
-                  onChange={(e) => setWidth(Number(e.target.value))}
+                  value={widthDraft.text}
+                  {...draftHandlers(setWidthDraft)}
+                  aria-invalid={width === null}
+                  aria-describedby={width === null ? 'create-shape-problem' : undefined}
                   className="w-full rounded border px-3 py-2 leading-tight text-gray-700 shadow focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
                   data-testid="create-shape-width-input"
                 />
@@ -190,8 +233,10 @@ const CreateShapeDialog = ({
                   id="create-shape-height"
                   min="1"
                   step="1"
-                  value={height}
-                  onChange={(e) => setHeight(Number(e.target.value))}
+                  value={heightDraft.text}
+                  {...draftHandlers(setHeightDraft)}
+                  aria-invalid={height === null}
+                  aria-describedby={height === null ? 'create-shape-problem' : undefined}
                   className="w-full rounded border px-3 py-2 leading-tight text-gray-700 shadow focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
                   data-testid="create-shape-height-input"
                 />
@@ -207,10 +252,14 @@ const CreateShapeDialog = ({
                   <input
                     type="number"
                     id="create-shape-radius"
-                    min="0"
+                    // A negative radius is accepted, so the floor follows it down: a fixed min="0" would have
+                    // the browser block that submit.
+                    min={Math.min(0, Math.trunc(Number(radiusDraft.text)))}
                     step="1"
-                    value={radius}
-                    onChange={(e) => setRadius(Math.max(0, Number(e.target.value) || 0))}
+                    value={radiusDraft.text}
+                    {...draftHandlers(setRadiusDraft)}
+                    aria-invalid={radius === null}
+                    aria-describedby={radius === null ? 'create-shape-problem' : undefined}
                     className="w-full rounded border px-3 py-2 leading-tight text-gray-700 shadow focus:outline-none focus:ring-2 focus:ring-blue-500 dark:border-gray-600 dark:bg-gray-700 dark:text-gray-200"
                     data-testid="create-shape-radius-input"
                   />
@@ -225,6 +274,11 @@ const CreateShapeDialog = ({
                 />
                 From Center
               </label>
+              {problem !== null && (
+                <p id="create-shape-problem" role="alert" className="mb-0 mt-4 text-sm text-red-700 dark:text-red-400">
+                  {problem}
+                </p>
+              )}
               {refusals > 0 && (
                 <p key={refusals} role="alert" className="mb-0 mt-4 text-sm text-red-700 dark:text-red-400">
                   The shape could not be applied. Nothing was changed.
@@ -243,7 +297,7 @@ const CreateShapeDialog = ({
               <button
                 className={`${PRIMARY_BUTTON} px-10 ml-3`}
                 type="submit"
-                disabled={!isDrawable}
+                disabled={problem !== null}
                 data-testid="create-shape-dialog-submit-button"
               >
                 OK
