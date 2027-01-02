@@ -1035,7 +1035,8 @@ describe('Text toolbar', () => {
       // edge published a box that began a pixel outside the document, while `useRect`'s `drawMask`
       // painted it clamped to `[0, 1]`. The frame the user was looking at and the box the first
       // keystroke grew from were therefore different boxes, and the frame jumped on that keystroke.
-      expect(rect).toMatchObject({ x1: 0, y1: 0, x2: 11 });
+      // The box already has a width, so it is kept: only a click is widened (PEWORK-2393).
+      expect(rect).toMatchObject({ x1: 0, y1: 0, x2: 10 });
       expect(rect.y2).toBeCloseTo(64 * 1.1 + 2 * 5, 10);
     });
   });

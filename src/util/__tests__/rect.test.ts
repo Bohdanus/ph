@@ -566,6 +566,57 @@ describe('calculateNewRect', () => {
     expect(result).toEqual({ x1: 0, y1: 0, x2: 1, y2: 16 * 1.2 + 2 * 5 });
   });
 
+  it('keeps the centre of an emptied point box, upright or turned', () => {
+    const emptied = (kind: 'point' | 'paragraph', angle: number, y1 = 100, y2 = 220, fontSize = 20, x2 = 90) =>
+      calculateNewRect(
+        {
+          ...baseArgs,
+          text: '',
+          kind,
+          angle,
+          fontSize,
+          lineHeight: 1,
+          rect: { x1: 40, y1, x2, y2 },
+          align: 'left',
+        } as TextToolArgs,
+        makeCanvasRef(0),
+        imageSize
+      )!;
+
+    // One 20px line and the padding, in the middle of the four lines that were deleted.
+    expect(emptied('point', 0)).toMatchObject({ y1: 145, y2: 175 });
+    expect(emptied('point', 90)).toMatchObject({ y1: 145, y2: 175 });
+    // A size set back up grows about the same centre.
+    expect(emptied('point', 0, 145, 175, 60)).toMatchObject({ y1: 125, y2: 195 });
+    // A box reaching past the bottom edge keeps its own centre, not the one of the part on the canvas.
+    const below = imageSize.height;
+    expect(emptied('point', 0, below - 200, below + 100)).toMatchObject({ y1: below - 65, y2: below - 35 });
+    // Nor is it cut at the right edge.
+    expect(emptied('point', 0, 100, 220, 20, imageSize.width + 40)).toMatchObject({ x1: 40, x2: imageSize.width + 40 });
+    // Sizes changed one after another over an empty box never widen it, even against the left edge.
+    let held = { x1: 0, y1: 100, x2: 100, y2: 220 };
+    for (const size of [20, 60, 20, 60]) {
+      const next = calculateNewRect(
+        { ...baseArgs, text: '', fontSize: size, lineHeight: 1, rect: held, align: 'left' } as TextToolArgs,
+        makeCanvasRef(0),
+        imageSize
+      )!;
+      expect(next).toMatchObject({ x1: 0, x2: 100 });
+      held = next;
+    }
+    // A box wholly left of the canvas is held at its edge, never turned inside out.
+    const outside = calculateNewRect(
+      { ...baseArgs, text: '', rect: { x1: -300, y1: 100, x2: -200, y2: 220 } } as TextToolArgs,
+      makeCanvasRef(0),
+      imageSize
+    )!;
+    expect(outside.x2).toBeGreaterThanOrEqual(outside.x1);
+    // A click has no height, and its line starts where it was pressed.
+    expect(emptied('point', 0, 100, 100)).toMatchObject({ y1: 100, y2: 130 });
+    // A paragraph box is the one the user dragged, and fills from its top.
+    expect(emptied('paragraph', 0)).toMatchObject({ y1: 100, y2: 130 });
+  });
+
   it('keeps an empty draft box inside the document when the press is in the letterbox', () => {
     const canvasRef = makeCanvasRef(0);
     const result = calculateNewRect(
