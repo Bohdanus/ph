@@ -98,7 +98,11 @@ trusting a figure stored here.
   source and its detached views share, never the state's own source object. What the command
   reports it reports quietly (a logger that throws changes no decision and skips no cleanup), and
   what it composed belongs to the accepted state from the moment the Store accepts the action,
-  before anything is reported. The reducer accepts
+  before anything is reported. The canvases its replay made are the command's to give back
+  when it publishes nothing (a refusal, a throw): once it is over, the Store asks the replay
+  to release those that no layer it holds, no deleted layer and no staged preview still holds,
+  the way the hook's navigation does for a replay it did not accept. A publication gives nothing
+  back: the layers it installed are the replay's own. The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
 - **The reducer has 40 case arms**, covering the public and internal kinds. The

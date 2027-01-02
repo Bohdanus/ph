@@ -71,7 +71,7 @@ import {
 import type { ToolArgs, ToolName } from './tool-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import { updateHistoryTimeline, type HistoryTimeline } from './history-timeline.ts';
-import { buildHistoryReplay } from './history-replay-build.ts';
+import { buildHistoryReplay, type HistoryReplayBuild } from './history-replay-build.ts';
 import { detachLayersForPaint } from './paint-view.ts';
 import { RasterFrameMismatchError } from './raster-frame.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
@@ -3672,6 +3672,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     );
   };
   /**
+   * Gives back the canvases a command's replay made that nothing holds, for a command that published nothing (a refusal, a throw): the
+   * layers of the replay were never installed, and what the Store holds is asked when the command is over and not of the state the
+   * replay started from. The accepted layers, the deleted layers and the layers a staged preview draws from keep theirs, as for the
+   * hook's navigation with a replay it did not accept. A publication gives nothing back: the layers it installed are the replay's own
+   * and hold what the replay made (a raster is in `bitmap` and `tmpCanvas` alike, so a composed layer still holds it in `bitmap`),
+   * and what the replay made and a later step displaced the builder has already released. It cannot throw: whatever goes wrong
+   * while holders are read is reported quietly and the outcome stays as it was.
+   */
+  const giveBackReplayScratch = (scratch: { current?: HistoryReplayBuild }) => {
+    const built = scratch.current;
+    if (!built) return;
+    scratch.current = undefined;
+    try {
+      const { layers, deletedLayers } = latestStateRef.current;
+      built.releaseUnheld([
+        ...Object.values(layers),
+        ...Object.values(deletedLayers ?? {}),
+        ...Object.values(previewLayersRef.current).flatMap(({ layer, baseLayer }) =>
+          baseLayer ? [layer, baseLayer] : [layer]
+        ),
+      ]);
+    } catch (error) {
+      reportQuietly('Unable to give back the canvases a History replay made', error);
+    }
+  };
+  /**
    * The private History command's one publication (PEWORK-1672): the plan's timeline and the presentation of its target as ONE
    * transition, under the page the command holds. Nothing is published unless `operation` is this Store's, ready, and the accepted
    * document is the one the plan was made against, at the start, after the composition and at the commit; what it refuses, it
@@ -3688,7 +3714,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const runHistoryPlan = async (
     offered: HistoryPlan,
     operation: EditorOperation,
-    paint: (layers: LayersRecord, frame: DocumentFrame) => boolean
+    paint: (layers: LayersRecord, frame: DocumentFrame) => boolean,
+    scratch: { current?: HistoryReplayBuild }
   ): Promise<HistoryPlanOutcome> => {
     const refused = (
       reason: Exclude<Extract<HistoryPlanOutcome, { status: 'refused' }>['reason'], 'replay'>
@@ -3726,7 +3753,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     // The replay is the Store's own, made in the same synchronous step that judged the plan, from the accepted state that step read:
     // the builder the hook's navigation calls, over the rows this Store holds. Nothing a caller could offer enters it.
     const accepted = latestStateRef.current;
-    let replayRun: ReturnType<typeof buildHistoryReplay>;
+    let replayRun: HistoryReplayBuild;
     try {
       replayRun = buildHistoryReplay({
         accepted,
@@ -3740,6 +3767,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       reportQuietly('History replay is unavailable', error);
       return { status: 'refused', reason: 'replay', failure: historyReplayFailure(error) };
     }
+    // From here the replay's canvases are the command's to give back, whichever way it ends (see `publishHistoryPlan`).
+    scratch.current = replayRun;
     // Asked again where the replay is over and before the conversion, which registers assets of its own: the replay is native work, and
     // what it did (a command it ended, a debt it left) is not for the conversion to find out after it has registered them.
     const afterReplay = judge() ?? (pageView().hasUnsettledMemory() ? 'memory' : null);
@@ -3915,7 +3944,16 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       return { status: 'refused', reason: 'operation' };
     }
     historyPlans.attempted.add(operation);
-    return await runHistoryPlan(plan, operation, paint);
+    const scratch: { current?: HistoryReplayBuild } = {};
+    let published = false;
+    try {
+      const outcome = await runHistoryPlan(plan, operation, paint, scratch);
+      published = outcome.status === 'published';
+      return outcome;
+    } finally {
+      // After every exit that published nothing, a throw included, and after the command's own cleanups.
+      if (!published) giveBackReplayScratch(scratch);
+    }
   };
   const beginHistoryReplayPresentation = (documentId: string, documentRevision: number): number => {
     // A foreground Open owns the document from its reservation: a replay attempt is a mutation of the presentation, and a number

@@ -10,7 +10,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMockImageBitmap, createMockOffscreenCanvas } from '../../__tests__/fixtures/canvas.ts';
 import { createMockLayer } from '../../__tests__/fixtures/layer.ts';
-import { OPEN_DOCUMENT_ACTION, SET_DOCUMENT_FRAME_ACTION, SET_LAYER_OPACITY_ACTION } from '../../util/constants.ts';
+import {
+  NEW_LAYER_ACTION,
+  OPEN_DOCUMENT_ACTION,
+  SET_DOCUMENT_FRAME_ACTION,
+  SET_LAYER_OPACITY_ACTION,
+} from '../../util/constants.ts';
 import * as durableCompositor from '../durable-compositor.ts';
 import { DurableCompositionRefusal, type DurableComposite } from '../durable-compositor.ts';
 import { submitOwnWrite, type EditorAuthority, type EditorOperation } from '../editor-authority.ts';
@@ -58,7 +63,11 @@ const replayProbe = vi.hoisted(() => ({
   fail: undefined as unknown,
   diagnostics: undefined as unknown,
   /** Runs once the real replay has been made, before the Store goes on: what happens between the replay and the drawing. */
-  after: undefined as (() => void) | undefined,
+  after: undefined as ((built: { updates: { layers: LayersRecord } }) => void) | undefined,
+  /** The replays that were made, in order, as the real builder returned them. */
+  builds: [] as { updates: { layers: LayersRecord }; releaseUnheld: (holders: readonly Layer[]) => void }[],
+  /** Stands in for the replay's give-back, which the real one then does not run: it is asked what the Store says is held. */
+  giveBack: undefined as ((holders: readonly Layer[]) => void) | undefined,
 }));
 vi.mock('../history-replay-build.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../history-replay-build.ts')>();
@@ -67,8 +76,10 @@ vi.mock('../history-replay-build.ts', async (importOriginal) => {
     buildHistoryReplay: (input: Parameters<typeof actual.buildHistoryReplay>[0]) => {
       replayProbe.calls.push(input);
       if (replayProbe.fail !== undefined) throw replayProbe.fail;
-      const built = actual.buildHistoryReplay(input);
-      replayProbe.after?.();
+      const real = actual.buildHistoryReplay(input);
+      replayProbe.builds.push(real);
+      replayProbe.after?.(real);
+      const built = replayProbe.giveBack ? { ...real, releaseUnheld: replayProbe.giveBack } : real;
       return replayProbe.diagnostics ? { ...built, diagnostics: replayProbe.diagnostics as never } : built;
     },
   };
@@ -111,7 +122,14 @@ type Mounted = {
 };
 
 /** A mounted real Store with one document open and one accepted crop (the cursor is on it), and the editor authority its provider created. */
-function mountOpen(documentId = 'plan-doc', layerIds: readonly string[] = [layerId]): Mounted {
+function mountOpen(
+  documentId = 'plan-doc',
+  layerIds: readonly string[] = [layerId],
+  /** Layers the document made after it was opened (a replay of the rows makes a canvas for each); the others are in the opening row. */
+  madeAfter: readonly string[] = [],
+  /** Layers the accepted state keeps as deleted. */
+  deleted: LayersRecord = {}
+): Mounted {
   const before = created.authorities.length;
   const ref: { current: ReturnType<typeof useStore> | null } = { current: null };
   const renders: string[] = [];
@@ -129,14 +147,23 @@ function mountOpen(documentId = 'plan-doc', layerIds: readonly string[] = [layer
     </StoreProvider>
   );
   const layers: LayersRecord = Object.fromEntries(layerIds.map((id, order) => [id, layer(id, order)]));
+  const opened: LayersRecord = Object.fromEntries(Object.entries(layers).filter(([id]) => !madeAfter.includes(id)));
+  const madeRows: HistoryItem[] = [
+    ...madeAfter.map((id): HistoryItem => ({
+      id: `${documentId}-new-${id}`,
+      actionName: NEW_LAYER_ACTION,
+      layerId: id,
+      layerSource: layers[id].source,
+    })),
+  ];
   act(() => {
     ref.current![1]({
       type: 'REPLACE_DOCUMENT',
       payload: {
         documentId,
-        history: [baseline(layers)],
-        historyIndex: 0,
-        updates: { layers, totalSize: size, documentFrame: frame },
+        history: [baseline(opened), ...madeRows],
+        historyIndex: madeRows.length,
+        updates: { layers, deletedLayers: deleted, totalSize: size, documentFrame: frame },
       },
     });
   });
@@ -383,6 +410,8 @@ beforeEach(() => {
   replayProbe.fail = undefined;
   replayProbe.diagnostics = undefined;
   replayProbe.after = undefined;
+  replayProbe.builds.length = 0;
+  replayProbe.giveBack = undefined;
 });
 
 afterEach(() => {
@@ -2071,6 +2100,262 @@ describe('the commit is the command’s alone', () => {
     operation.release();
     mounted.dispatch(forged as unknown as PublicAction);
     expect(mounted.store(), 'nor when nothing holds the page').toBe(before);
+    mounted.unmount();
+  });
+});
+
+describe('the canvases a replay made are given back when the command publishes nothing, and only those that nothing holds', () => {
+  const third = 'layer-3';
+  const fourth = 'layer-4';
+  /** The canvas the replay of the first command made for a layer, as the builder returned it. */
+  const madeFor = (id: string) =>
+    replayProbe.builds[0].updates.layers[id].tmpCanvas as { width: number; height: number };
+  /** A document whose first layer is in the opening row and whose others were made after it, so that a replay makes a canvas for each. */
+  const mountMade = (ids: readonly string[], deleted: LayersRecord = {}) =>
+    mountOpen('plan-doc', ids, ids.slice(1), deleted);
+  /** The last row before the crop: every layer made, and the cursor not where the accepted state is. */
+  const lastMadeRow = (mounted: Mounted) => mounted.store().history.findIndex(({ id }) => id === 'plan-doc-crop') - 1;
+
+  it('gives back all of them when the command is refused after the replay, and the accepted state keeps what it holds', async () => {
+    const mounted = mountMade([layerId, secondLayerId, third]);
+    const operation = hold(mounted);
+    const before = mounted.store();
+    let owed: ReturnType<typeof oweMemory> | undefined;
+    replayProbe.after = () => {
+      expect(madeFor(secondLayerId).width, 'the replay made a canvas').toBeGreaterThan(0);
+      expect(madeFor(third).width, 'and another').toBeGreaterThan(0);
+      owed = oweMemory();
+    };
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, lastMadeRow(mounted)), operation)).toEqual({
+      status: 'refused',
+      reason: 'memory',
+    });
+    expect(madeFor(secondLayerId).width).toBe(0);
+    expect(madeFor(third).width).toBe(0);
+    expect(mounted.store(), 'nothing was published').toBe(before);
+    owed!.settle();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('gives back all of them when the drawing is refused', async () => {
+    const mounted = mountMade([layerId, secondLayerId, third]);
+    const operation = hold(mounted);
+    const before = mounted.store();
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, lastMadeRow(mounted)), operation, () => false)).toEqual({
+      status: 'refused',
+      reason: 'paint',
+    });
+    expect(madeFor(secondLayerId).width).toBe(0);
+    expect(madeFor(third).width).toBe(0);
+    expect(mounted.store(), 'none of them published').toBe(before);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('gives back what it made when the command ends by a throw', async () => {
+    const mounted = mountMade([layerId, secondLayerId, third]);
+    const operation = hold(mounted);
+    const asked = vi.spyOn(pageView(), 'hasUnsettledMemory');
+    asked.mockReturnValueOnce(false).mockImplementation(() => {
+      throw new Error('the page cannot say what it owes');
+    });
+    try {
+      await act(async () => {
+        await expect(
+          mounted.rendered().publishHistoryPlan(planTo(mounted, lastMadeRow(mounted)), operation, () => true)
+        ).rejects.toThrow('the page cannot say what it owes');
+      });
+    } finally {
+      asked.mockRestore();
+    }
+    expect(madeFor(secondLayerId).width).toBe(0);
+    expect(madeFor(third).width).toBe(0);
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('asks on the exits of a composition that publish nothing: the compositor gives up, and the presentation falls back and the drawing is refused', async () => {
+    const compose = vi.spyOn(durableCompositor, 'composeDurableDocument');
+    const mounted = mountOpen('plan-doc', [layerId, secondLayerId]);
+    const before = mounted.store();
+    const ended = async (label: string, paint: () => boolean = () => true) => {
+      const giveBack = vi.fn();
+      replayProbe.giveBack = giveBack;
+      const operation = hold(mounted);
+      const outcome = await publish(mounted, planTo(mounted, 0), operation, paint);
+      expect(outcome.status, label).toBe('refused');
+      expect(giveBack, label).toHaveBeenCalledTimes(1);
+      expect(giveBack.mock.calls[0][0], `${label}: what the accepted state holds`).toEqual(
+        Object.values(before.layers)
+      );
+      operation.release();
+    };
+
+    compose.mockRejectedValueOnce(new DOMException('the command ended', 'AbortError'));
+    await ended('the compositor gives up');
+    compose.mockImplementationOnce(async () => {
+      throw new DurableCompositionRefusal('renderer-incompatible', 'not the renderer\u2019s');
+    });
+    await ended('the presentation falls back and the drawing is refused', () => false);
+    expect(compose).toHaveBeenCalledTimes(2);
+    expect(mounted.store(), 'none of them published').toBe(before);
+    mounted.unmount();
+  });
+
+  it('asks what is held once, when the command is over: the layers, the deleted layers and what a staged preview draws from', async () => {
+    const giveBack = vi.fn();
+    replayProbe.giveBack = giveBack;
+    const deleted = layer('deleted-layer');
+    const mounted = mountMade([layerId, secondLayerId], { 'deleted-layer': deleted });
+    const operation = hold(mounted);
+    const staged = layer('preview-only');
+    const base = layer('preview-base');
+    mounted.rendered().previewLayers.current = {
+      [layerId]: { layer: staged, baseLayer: base },
+      [secondLayerId]: { layer: base },
+    };
+    let owed: ReturnType<typeof oweMemory> | undefined;
+    replayProbe.after = () => {
+      owed = oweMemory();
+    };
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, lastMadeRow(mounted)), operation)).toEqual({
+      status: 'refused',
+      reason: 'memory',
+    });
+
+    expect(giveBack, 'once, whichever way the command ended').toHaveBeenCalledTimes(1);
+    const [holders] = giveBack.mock.calls[0] as [Layer[]];
+    const state = mounted.store();
+    expect(Object.keys(state.deletedLayers), 'the accepted state keeps it').toEqual(['deleted-layer']);
+    expect(holders, 'the layers the Store holds, and the layers of the previews').toEqual([
+      ...Object.values(state.layers),
+      deleted,
+      staged,
+      base,
+      base,
+    ]);
+    mounted.rendered().previewLayers.current = {};
+    owed!.settle();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('asks what is held of the state the Store has when the command is over, not of the one the replay started from', async () => {
+    const giveBack = vi.fn();
+    replayProbe.giveBack = giveBack;
+    const mounted = mountMade([layerId, secondLayerId]);
+    const operation = hold(mounted);
+    const started = mounted.store().layers;
+    let owed: ReturnType<typeof oweMemory> | undefined;
+    // The command's own write while it composes: a layer of the accepted state is replaced by another object.
+    replayProbe.after = () => {
+      const replacement = { ...started[layerId], name: 'written while the replay was made' };
+      const write = { type: 'SET_LAYERS', payload: { ...started, [layerId]: replacement } } as const;
+      expect(submitOwnWrite(operation, write), 'the command may write on its own page').toBe(true);
+      mounted.dispatch(write);
+      owed = oweMemory();
+    };
+    unreadableRow();
+    expect((await publish(mounted, planTo(mounted, lastMadeRow(mounted)), operation)).status).toBe('refused');
+
+    expect(giveBack).toHaveBeenCalledTimes(1);
+    const [holders] = giveBack.mock.calls[0] as [Layer[]];
+    expect(mounted.store().layers[layerId], 'the write is the state now').not.toBe(started[layerId]);
+    expect(holders, 'what holds now').toEqual(Object.values(mounted.store().layers));
+    expect(holders).toContain(mounted.store().layers[layerId]);
+    expect(holders).not.toContain(started[layerId]);
+    owed!.settle();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('keeps a canvas a staged preview still draws from, as the hook\u2019s navigation does, and gives back the rest', async () => {
+    const mounted = mountMade([layerId, secondLayerId, third, fourth]);
+    const operation = hold(mounted);
+    let owed: ReturnType<typeof oweMemory> | undefined;
+    replayProbe.after = (built) => {
+      const { layers } = built.updates;
+      mounted.rendered().previewLayers.current = {
+        [layerId]: { layer: mounted.store().layers[layerId], baseLayer: layers[secondLayerId] },
+        [third]: { layer: layers[third] },
+      };
+      owed = oweMemory();
+    };
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, lastMadeRow(mounted)), operation)).toEqual({
+      status: 'refused',
+      reason: 'memory',
+    });
+    expect(madeFor(secondLayerId).width, 'the base a preview was made from').toBeGreaterThan(0);
+    expect(madeFor(third).width, 'the layer a preview shows').toBeGreaterThan(0);
+    expect(madeFor(fourth).width, 'nobody holds it').toBe(0);
+    mounted.rendered().previewLayers.current = {};
+    owed!.settle();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('gives nothing back for a publication: the layers it installed are the replay\u2019s own and hold what it made', async () => {
+    const giveBack = vi.fn();
+    replayProbe.giveBack = giveBack;
+    const mounted = mountMade([layerId, secondLayerId, third]);
+    const operation = hold(mounted);
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, lastMadeRow(mounted)), operation)).toEqual({
+      status: 'published',
+      presentation: 'legacy',
+    });
+    expect(giveBack).not.toHaveBeenCalled();
+    for (const id of [secondLayerId, third]) {
+      const published = mounted.store().layers[id];
+      expect(published.tmpCanvas, id).toBe(madeFor(id));
+      expect(published.bitmap, `${id}: a raster is held in both fields`).toBe(madeFor(id));
+      expect(madeFor(id).width, `${id} is intact`).toBeGreaterThan(0);
+    }
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('gives nothing back for a durable publication either', async () => {
+    const giveBack = vi.fn();
+    replayProbe.giveBack = giveBack;
+    const composition = composed([layerId, secondLayerId]);
+    vi.spyOn(durableCompositor, 'composeDurableDocument').mockResolvedValue(composition.composite);
+    const mounted = mountOpen('plan-doc', [layerId, secondLayerId]);
+    const operation = hold(mounted);
+    expect(await publish(mounted, planTo(mounted, 0), operation)).toEqual({
+      status: 'published',
+      presentation: 'durable',
+    });
+    expect(giveBack).not.toHaveBeenCalled();
+    operation.release();
+    mounted.unmount();
+  });
+
+  it('is not a reason to end the command by a throw, or to change its refusal, when a canvas cannot be given back and the logger throws', async () => {
+    replayProbe.giveBack = () => {
+      throw new Error('a canvas that will not give its backing back');
+    };
+    vi.spyOn(console, 'error').mockImplementation(() => {
+      throw new Error('the logger is gone');
+    });
+    const mounted = mountMade([layerId, secondLayerId]);
+    const operation = hold(mounted);
+    let owed: ReturnType<typeof oweMemory> | undefined;
+    replayProbe.after = () => {
+      owed = oweMemory();
+    };
+    unreadableRow();
+    expect(await publish(mounted, planTo(mounted, lastMadeRow(mounted)), operation)).toEqual({
+      status: 'refused',
+      reason: 'memory',
+    });
+    owed!.settle();
+    operation.release();
     mounted.unmount();
   });
 });
