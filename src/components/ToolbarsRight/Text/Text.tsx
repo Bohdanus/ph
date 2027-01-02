@@ -9,6 +9,7 @@ import { saveTextToolPreferences } from '../../../util/settings.ts';
 import { canvasToDocumentPos, documentFrameFromSize } from '../../../contexts/document-frame.ts';
 import {
   isTextLayerSource,
+  isTextOriginPinned,
   isValidTextLayerGeometry,
   isValidTextRect,
   textLayerEditRefusal,
@@ -141,7 +142,8 @@ const Text: React.FC<{}> = () => {
     // A cleared fixed leading is removed, not stored as `undefined`: these args are copied into history.
     if ('leading' in changes && changes.leading === undefined) delete (newArgs as typeof toolArgs).leading;
     if (persistPreferences) saveTextToolPreferences(changes);
-    const publishedArgs = { ...newArgs, rect: calculateNewRect(newArgs, canvasRef, totalSize) ?? rect };
+    const pinned = isTextOriginPinned(newArgs.editingLayerId ? layers[newArgs.editingLayerId] : undefined);
+    const publishedArgs = { ...newArgs, rect: calculateNewRect(newArgs, canvasRef, totalSize, pinned) ?? rect };
     if (transientPreview) onChange(publishedArgs, { persistSettings: false, transientPreview: true });
     else onChange(publishedArgs);
   };
@@ -360,7 +362,8 @@ const Text: React.FC<{}> = () => {
 
     const measuredRect = canCommitEmptyEdit
       ? originalRect
-      : (calculateNewRect(commitArgs, canvasRef, totalSize) ?? commitArgs.rect);
+      : (calculateNewRect(commitArgs, canvasRef, totalSize, isTextOriginPinned(activeTextLayer ?? undefined)) ??
+        commitArgs.rect);
     if (!isValidTextRect(measuredRect)) return;
     const localPos = sortedRectToPos(sortRect(measuredRect));
     const pos =

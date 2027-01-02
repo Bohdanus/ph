@@ -1026,10 +1026,31 @@ describe('TextEditOverlay', () => {
       expect(vi.mocked(calculateNewRect)).toHaveBeenCalledWith(
         expect.objectContaining({ text: 'typed', rect: RECT }),
         h.toolOverlayRef,
-        DOCUMENT_SIZE
+        DOCUMENT_SIZE,
+        false
       );
       expect(h.setToolArgs).toHaveBeenCalledTimes(1);
       expect(h.setToolArgs).toHaveBeenCalledWith({ ...toolArgs, text: 'typed', rect: SENTINEL_RECT });
+    });
+
+    it('keeps the origin of a scaled layer still while it measures the typed text (PEWORK-2212)', () => {
+      const scale2xAffine = { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 };
+      h.layers = {
+        'text-layer': {
+          id: 'text-layer',
+          pos: { x: 10, y: 20, width: 100, height: 50 },
+          source: { kind: 'tool' as const, args: { toolName: 'text' as const }, pos: { x: 10, y: 20 } },
+          operations: [{ id: 'affine-1', kind: 'affine-transform' as const, transform: scale2xAffine, enabled: true }],
+        },
+      };
+      toolArgs = makeTextArgs({ rect: RECT, editingLayerId: 'text-layer' });
+      renderOverlay();
+      const el = overlay();
+
+      el.textContent = 'typed';
+      fireEvent.input(el);
+
+      expect(vi.mocked(calculateNewRect).mock.calls.at(-1)![3]).toBe(true);
     });
 
     it('flattens an IME child element away on input and publishes textContent with no markup', () => {

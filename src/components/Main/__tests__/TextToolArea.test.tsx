@@ -708,7 +708,8 @@ describe('TextToolArea', () => {
       expect(calculateNewRect).toHaveBeenCalledWith(
         expect.objectContaining({ text: PLACEHOLDER_TEXT, rect: { x1: 0, y1: 0, x2: 40, y2: 20 } }),
         h.toolOverlayRef,
-        { width: 100, height: 100 }
+        { width: 100, height: 100 },
+        false
       );
       // The type colour belongs to the tool and is edited on the options bar. The store's
       // foreground used to be written over it here, which is what made the swatch unwritable: a
@@ -866,7 +867,8 @@ describe('TextToolArea', () => {
       expect(calculateNewRect).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'paragraph', rect: dragged }),
         h.toolOverlayRef,
-        { width: 100, height: 100 }
+        { width: 100, height: 100 },
+        false
       );
       expect(h.setToolArgs).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'paragraph', rect: dragged, text: PLACEHOLDER_TEXT })
@@ -884,7 +886,8 @@ describe('TextToolArea', () => {
       expect(calculateNewRect).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'point', rect: { x1: 12, y1: 34, x2: 12, y2: 34 } }),
         h.toolOverlayRef,
-        { width: 100, height: 100 }
+        { width: 100, height: 100 },
+        false
       );
       expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'point', text: PLACEHOLDER_TEXT }));
     });
@@ -900,7 +903,8 @@ describe('TextToolArea', () => {
       expect(calculateNewRect).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'paragraph', rect: dragged }),
         h.toolOverlayRef,
-        { width: 100, height: 100 }
+        { width: 100, height: 100 },
+        false
       );
       expect(h.setToolArgs).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'paragraph', text: PLACEHOLDER_TEXT })
@@ -921,7 +925,8 @@ describe('TextToolArea', () => {
       expect(calculateNewRect).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'paragraph', rect: dragged }),
         h.toolOverlayRef,
-        { width: 100, height: 100 }
+        { width: 100, height: 100 },
+        false
       );
       expect(h.setToolArgs).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'paragraph', text: PLACEHOLDER_TEXT })
@@ -941,7 +946,8 @@ describe('TextToolArea', () => {
       expect(calculateNewRect).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'point', rect: { x1: 7, y1: 8, x2: 7, y2: 8 }, text: PLACEHOLDER_TEXT }),
         h.toolOverlayRef,
-        { width: 100, height: 100 }
+        { width: 100, height: 100 },
+        false
       );
       expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'point' }));
     });
@@ -971,7 +977,8 @@ describe('TextToolArea', () => {
       expect(calculateNewRect).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'paragraph', rect: existing }),
         h.toolOverlayRef,
-        { width: 100, height: 100 }
+        { width: 100, height: 100 },
+        false
       );
       expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'paragraph' }));
     });
@@ -1064,6 +1071,29 @@ describe('TextToolArea', () => {
       expect(h.setToolArgs.mock.calls.at(-1)?.[0]).toEqual(expect.objectContaining({ angle: 30 }));
     });
 
+    it('leaves the origin of a scaled text layer to the handle drag alone (PEWORK-2212)', () => {
+      const resized = { x1: 10, y1: 10, x2: 200, y2: 40 };
+      h.layers = {
+        'text-1': {
+          id: 'text-1',
+          pos: { x: 10, y: 10, width: 110, height: 30 },
+          operations: [
+            { id: 'a', kind: 'affine-transform', transform: { a: 2, b: 0, c: 0, d: 2, e: 0, f: 0 }, enabled: true },
+          ],
+          source: { kind: 'tool', args: { toolName: 'text' } },
+        },
+      };
+      toolArgs = makeTextArgs({ text: 'hello', rect: resized, editingLayerId: 'text-1' } as Partial<TextArgs>);
+      h.currentEdgeRef.current = 'right';
+      vi.mocked(calculateNewRect).mockReturnValue(resized);
+
+      const rendered = renderArea();
+      expect(h.useRectProps.current!.holdTurnedSides).toBe(false);
+      gesture(rendered, { x: 120, y: 25 }, { x: 200, y: 25 }, resized);
+
+      expect(vi.mocked(calculateNewRect).mock.calls.at(-1)![3]).toBe(true);
+    });
+
     it('does not reclassify a PARAGRAPH draft when a handle is dragged, and hands the rect through', () => {
       const existing = { x1: 10, y1: 10, x2: 120, y2: 40 };
       const resized = { x1: 10, y1: 10, x2: 200, y2: 40 };
@@ -1081,7 +1111,8 @@ describe('TextToolArea', () => {
       expect(calculateNewRect).toHaveBeenCalledWith(
         expect.objectContaining({ kind: 'point', rect: resized }),
         h.toolOverlayRef,
-        { width: 100, height: 100 }
+        { width: 100, height: 100 },
+        false
       );
       expect(h.setToolArgs).toHaveBeenCalledWith(expect.objectContaining({ kind: 'point' }));
     });
