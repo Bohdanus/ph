@@ -2,6 +2,7 @@ import { useRef, type RefObject } from 'react';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
+import { useGesturePreview } from '../../hooks/useGesturePreview.ts';
 import { usePaintStroke } from '../../hooks/usePaintStroke.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal } from '../../util/layer-space.ts';
@@ -87,7 +88,7 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
   const isEnabled = !!activeLayer && !activeLayer.isBedrock;
   const rasterBounds = activeLayer ? processorPresentationBounds(activeLayer) : null;
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
-  const hasPreviewRef = useRef(false);
+  const gesturePreview = useGesturePreview();
   // The selection the drag started under, frozen in the processor raster's space so every
   // preview, the commit and its history replay all clip against the same geometry.
   const selectionRef = useRef<SelectionProcessorSnapshot | undefined>(undefined);
@@ -135,10 +136,10 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
    */
   const writesNothing = (toolArgs: GradientToolArgs): boolean => !(toolArgs.alpha > 0) || isZeroLength(toolArgs);
 
+  /** Drops only what this drag put on the layer: a refused draft stages nothing, and a newer preview is not ours. */
   const cancelPreview = () => {
     const layerId = previewLayerIdRef.current;
-    if (hasPreviewRef.current && layerId) cancelLayerPreview(layerId);
-    hasPreviewRef.current = false;
+    if (layerId && gesturePreview.own()()) cancelLayerPreview(layerId);
   };
 
   const resetPreview = () => {
@@ -152,7 +153,7 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
     {
       onStart: () => {
         previewLayerIdRef.current = activeLayerId;
-        hasPreviewRef.current = false;
+        gesturePreview.forget();
         selectionRef.current = snapshotActiveSelectionForProcessor(selections, activeSelectionId, rasterBounds);
       },
       onMove: (points) => {
@@ -170,8 +171,7 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
           return;
         }
 
-        tempUpdateLayer({ id: activeLayerId, toolArgs });
-        hasPreviewRef.current = true;
+        gesturePreview.write(() => tempUpdateLayer({ id: activeLayerId, toolArgs }));
       },
       onCommit: (points) => {
         if (!activeLayerId) {
@@ -186,19 +186,25 @@ export const GradientToolArea = ({ className }: gradientToolAreaProps) => {
           return;
         }
 
+        // A refused commit drops its own leftovers in the writer.
         void updateLayerByTool({ id: activeLayerId, toolArgs });
         previewLayerIdRef.current = null;
-        hasPreviewRef.current = false;
         selectionRef.current = undefined;
       },
       onCancel: resetPreview,
     }
   );
 
+  // A locked layer or zero opacity starts no gesture. Opacity reaching 0 during a drag is handled by the callbacks,
+  // so it is checked at the press rather than disabling a stroke already in flight.
+  const refusesPress = Boolean(activeLayer?.locked) || Boolean(args && !(args.alpha > 0));
+
   return (
     <div
       className={`${className} cursor-crosshair`}
-      onPointerDown={onPointerDown}
+      onPointerDown={(event) => {
+        if (!refusesPress) onPointerDown(event);
+      }}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerLeave={onPointerLeave}
