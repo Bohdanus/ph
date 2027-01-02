@@ -11,7 +11,7 @@
  * Only a mouse or pen can start it. Touch has no hover, and keyboard focus never magnifies. There is deliberately no
  * reduced-motion branch: the owner decided the feature is wanted on every setup.
  */
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 
 /** How long the pointer must rest on a thumbnail before magnification begins. */
 export const DWELL_MS = 700;
@@ -46,20 +46,28 @@ export type Magnification = {
 };
 
 /**
- * @param count number of cells; a magnified index past the end after the list shrinks is dropped
+ * @param ids the cells' stable identities in order. Cells are addressed by index, so any change to this sequence drops
+ * a running dwell or collapse and any magnification: the index would now name a photo nobody rested on.
  */
-export function useMagnification(count: number): Magnification {
+export function useMagnification(ids: readonly string[]): Magnification {
+  const count = ids.length;
+  const topology = JSON.stringify(ids);
   const [center, setCenter] = useState<number | null>(null);
+  const [renderedTopology, setRenderedTopology] = useState(topology);
   // The magnification is "armed" exactly while a cell is magnified: from the moment a dwell completes until the
   // collapse. That is what removes the delay, so the callbacks read it through a ref that follows the state.
   const centerRef = useRef<number | null>(null);
   useEffect(() => {
     centerRef.current = center;
   }, [center]);
-  // The cell under the magnification disappearing clears it, and so does the carousel itself disappearing: fewer than
-  // two photos render nothing, so no pointerleave will ever arrive to end a magnification or a wait that was running.
-  // This is the documented way to derive state from props: set it while rendering, not in an effect.
-  if (center !== null && (center >= count || count < 2)) setCenter(null);
+  // A changed list clears the magnification, and fewer than two photos never show one. This is the documented way to
+  // derive state from props: set it while rendering, not in an effect.
+  if (renderedTopology !== topology) {
+    setRenderedTopology(topology);
+    setCenter(null);
+  } else if (center !== null && count < 2) {
+    setCenter(null);
+  }
   const pending = useRef<number | null>(null);
   const dwellTimer = useRef<Timer | null>(null);
   const graceTimer = useRef<Timer | null>(null);
@@ -110,14 +118,16 @@ export function useMagnification(count: number): Magnification {
     graceTimer.current = setTimeout(reset, COLLAPSE_GRACE_MS);
   }, [clearDwell, clearGrace, reset]);
 
-  // Going below two photos also drops a dwell or collapse timer that was still running, and the armed flag, so the
-  // list growing again starts from nothing instead of resuming a magnification nobody is pointing at.
-  useEffect(() => {
-    if (count >= 2) return;
+  // The timers and the armed flag go with the old list. A layout effect, so no timer can fire between the commit that
+  // shows the new list and this.
+  const committedTopology = useRef(topology);
+  useLayoutEffect(() => {
+    if (committedTopology.current === topology) return;
+    committedTopology.current = topology;
     clearDwell();
     clearGrace();
     centerRef.current = null;
-  }, [count, clearDwell, clearGrace]);
+  }, [topology, clearDwell, clearGrace]);
 
   // Timers never outlive the component.
   useEffect(

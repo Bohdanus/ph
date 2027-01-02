@@ -301,6 +301,20 @@ describe('ICO encoding', () => {
     expect([...bytes.slice(22)]).toEqual([112, 110, 103]);
   });
 
+  // PEWORK-2263: the PNG is a part of the file, not a copy made through an ArrayBuffer.
+  it('encodes once and does not read the PNG bytes', async () => {
+    const png = new Blob(['png'], { type: 'image/png' });
+    const read = vi.fn();
+    Object.defineProperty(png, 'arrayBuffer', { configurable: true, value: read });
+    const canvas = canvasOf(1, 1, png);
+
+    const blob = await encodeIco(canvas);
+
+    expect(canvas.toBlob).toHaveBeenCalledTimes(1);
+    expect(read).not.toHaveBeenCalled();
+    expect(blob.size).toBe(ICO_HEADER_SIZE + ICO_DIRECTORY_ENTRY_SIZE + png.size);
+  });
+
   it('stores a zero dimension byte for the 256 pixel ICO maximum', async () => {
     const blob = await encodeIco(canvasOf(256, 256));
     const bytes = new Uint8Array(await blob.arrayBuffer());
