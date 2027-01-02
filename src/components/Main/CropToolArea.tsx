@@ -250,8 +250,8 @@ type PreviewHold = {
   /** Backing size both canvases are charged for. */
   width: number;
   height: number;
-  /** The layers on show, once a composition of them has been presented. */
-  layers: unknown;
+  /** What the canvas on screen was last cut from and around; null until it has shown anything. */
+  shownFor: { layers: unknown; currentFrame: DocumentFrame; frame: DocumentFrame; scale: number } | null;
   ledger: WorkspaceMemoryLedger | null;
   lease: HolderLease | null;
   /** The reservation, while it has not become the lease. */
@@ -627,8 +627,15 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
     // The crop no longer has anything to show, or the element it was shown on has gone.
     if (!recoveryPreviewFrame || previewHoldRef.current?.shown !== previewCanvas) dropHeld();
     if (!recoveryPreviewFrame || !previewCanvas) return;
+    // The shown canvas has the frame it was cut around left clear. Over any other frame or layers it draws them twice.
     const hideUnlessCurrent = () => {
-      if (previewHoldRef.current?.layers !== layers) previewCanvas.style.visibility = 'hidden';
+      const shownFor = previewHoldRef.current?.shownFor;
+      const current =
+        shownFor?.layers === layers &&
+        shownFor.scale === recoveryPreviewBackingScale &&
+        isEqual(shownFor.currentFrame, currentFrame) &&
+        isEqual(shownFor.frame, recoveryPreviewFrame);
+      if (!current) previewCanvas.style.visibility = 'hidden';
     };
     const again = () => setPreviewRetry((count) => count + 1);
     // A release is cleanup of what was already accepted: nothing is allocated or read inside it.
@@ -672,7 +679,10 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         }
         ({ pending, scratch } = granted);
       }
-      if (page.hasUnsettledMemory()) return;
+      if (page.hasUnsettledMemory()) {
+        hideUnlessCurrent();
+        return;
+      }
       if (held && sameSize) next = held;
       else {
         next = {
@@ -680,7 +690,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
           shown: previewCanvas,
           width,
           height,
-          layers: null,
+          shownFor: null,
           ledger,
           lease: null,
           pending,
@@ -695,6 +705,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         presenting = true;
         if (previewCanvas.width !== sourceCanvas.width) previewCanvas.width = sourceCanvas.width;
         if (previewCanvas.height !== sourceCanvas.height) previewCanvas.height = sourceCanvas.height;
+        if (previewCanvas.width !== sourceCanvas.width || previewCanvas.height !== sourceCanvas.height) return false;
         previewContext.setTransform(1, 0, 0, 1, 0, 0);
         previewContext.drawImage(sourceCanvas, 0, 0);
         // The main canvas already shows this portion. Clear it so semi-transparent layers are not
@@ -709,6 +720,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         previewContext.setTransform(1, 0, 0, 1, 0, 0);
         previewCanvas.style.visibility = '';
         presenting = false;
+        next!.shownFor = { layers, currentFrame, frame: recoveryPreviewFrame, scale: recoveryPreviewBackingScale };
         return true;
       };
 
@@ -729,15 +741,21 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
         previous.backingScale === recoveryPreviewBackingScale &&
         isEqual(previous.frame, recoveryPreviewFrame);
       if (next === held) {
-        if ((composed || samePreview) && !presentPreview()) return;
+        // A failed composition recopies the source only while it still holds these layers.
+        const recopy = composed || (samePreview && held.shownFor?.layers === layers);
+        if (!recopy || !presentPreview()) hideUnlessCurrent();
         if (!composed) return;
       } else {
-        // A failed composition leaves the previous preview as it was.
-        if (!composed) return;
+        // A failed composition keeps the previous preview's pixels, hidden unless they still fit what is accepted.
+        if (!composed) {
+          hideUnlessCurrent();
+          return;
+        }
         if (next.pending) {
           const acquired = next.pending.acquire(next);
           if (!acquired.ok) {
             console.error('The crop preview could not be charged', acquired.message);
+            hideUnlessCurrent();
             return;
           }
           next.lease = acquired.lease;
@@ -754,7 +772,6 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
           return;
         }
       }
-      next.layers = layers;
       const rendered = samePreview
         ? previous
         : { frame: recoveryPreviewFrame, backingScale: recoveryPreviewBackingScale };
@@ -764,6 +781,7 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       // The overlay is optional: it fails without taking the Crop tool with it.
       console.error('The crop preview could not be drawn', error);
       if (presenting) dropHeld();
+      else hideUnlessCurrent();
     } finally {
       try {
         const unused = pending;

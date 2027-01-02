@@ -346,6 +346,20 @@ describe('Crop retained-pixel preview charge (PEWORK-2347)', () => {
     expect(ledger.snapshot().liveBytes).toBe(0);
   });
 
+  it('hides the preview cut around an older frame while the page is held, then redraws it', async () => {
+    const view = mountAndPaint();
+    const release = openPhysicalScope().holdHeavy('independent work')!;
+    backingWrites.length = 0;
+
+    await act(async () => grow(view));
+
+    expect(view.preview()!.style.visibility).toBe('hidden');
+    expect(fullSizeWrites()).toEqual([]);
+    await act(async () => release());
+    expect(view.preview()!.style.visibility).toBe('');
+    expect(backing(view.preview()!)).toEqual([960, 720]);
+  });
+
   it('allocates nothing inside a release, and renders once after it', async () => {
     const end = openPhysicalScope().beginRelease();
 
