@@ -411,4 +411,27 @@ describe('the memory a lift takes', () => {
     expect(lift!.box).toEqual({ x: 4, y: 4, width: 20, height: 20 });
     expect(lengths).not.toContain(400);
   });
+
+  it('tables the columns and rows of a wide region only, and none to look for a first pixel', () => {
+    const from = () => ({ raster: asBitmap(source({ width: 40, height: 40 }, 200)), size: { width: 40, height: 40 } });
+    const wide = from();
+    const thin = from();
+    const looked = from();
+    const tables: number[] = [];
+    class Counted extends Int32Array {
+      constructor(...args: unknown[]) {
+        super(...(args as ConstructorParameters<typeof Int32Array>));
+        tables.push(this.length);
+      }
+    }
+    vi.stubGlobal('Int32Array', Counted);
+
+    liftSelectionPixels(wide, rect(2, 2, 20, 10));
+    expect(tables.splice(0)).toEqual([20, 10]);
+    // 30 x 2 pixels: the two tables would be 128 bytes against the 60 a plane of answers took.
+    expect(liftSelectionPixels(thin, rect(2, 2, 30, 2))!.box.width).toBe(30);
+    expect(tables.splice(0)).toEqual([]);
+    expect(hasSelectedPixels(looked, rect(2, 2, 20, 10))).toBe(true);
+    expect(tables).toEqual([]);
+  });
 });

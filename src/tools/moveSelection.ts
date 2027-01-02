@@ -116,21 +116,29 @@ function readSelectedRegion(
     width: Math.min(raster.width, Math.ceil((bounds.x + bounds.width) * scale.x)) - x0,
     height: Math.min(raster.height, Math.ceil((bounds.y + bounds.height) * scale.y)) - y0,
   };
-  // Which logical cell each raster column and row belongs to, as an offset into the mask, or -1 outside it. Worked out
-  // once per line, so that asking again for a pixel costs no more than a lookup and no plane of answers is kept.
-  const columnOf = Int32Array.from({ length: Math.max(0, region.width) }, (_, x) => {
+  /** The logical column or row a raster one belongs to, or -1 outside the mask. */
+  const columnAt = (x: number): number => {
     const column = Math.floor((region.x + x + 0.5) / scale.x) - bounds.x;
     return column < 0 || column >= bounds.width ? -1 : column;
-  });
-  const rowOf = Int32Array.from({ length: Math.max(0, region.height) }, (_, y) => {
+  };
+  const rowAt = (y: number): number => {
     const row = Math.floor((region.y + y + 0.5) / scale.y) - bounds.y;
-    return row < 0 || row >= bounds.height ? -1 : row * bounds.width;
-  });
+    return row < 0 || row >= bounds.height ? -1 : row;
+  };
+  const coverageOf = (column: number, row: number): number =>
+    column < 0 || row < 0 ? 0 : alpha[row * bounds.width + column];
   /** Selection coverage of the logical cell a raster pixel belongs to. */
-  const coverageAt = (x: number, y: number): number => {
-    const column = columnOf[x];
-    const row = rowOf[y];
-    return column < 0 || row < 0 ? 0 : alpha[row + column];
+  const coverageAt = (x: number, y: number): number => coverageOf(columnAt(x), rowAt(y));
+  /**
+   * The same answers from a table of columns and one of rows, for a caller that asks about most pixels twice. A thin
+   * region, whose two tables would take as many bytes as a plane of answers, is worked out directly instead.
+   */
+  const tabledCoverageAt = () => {
+    const { width, height } = region;
+    if ((width + height) * Int32Array.BYTES_PER_ELEMENT >= width * height) return coverageAt;
+    const columns = Int32Array.from({ length: width }, (_, x) => columnAt(x));
+    const rows = Int32Array.from({ length: height }, (_, y) => rowAt(y));
+    return (x: number, y: number): number => coverageOf(columns[x], rows[y]);
   };
 
   // Only the pixels read from it go on, so the surface is given back straight away.
@@ -143,7 +151,7 @@ function readSelectedRegion(
   } finally {
     retire(read);
   }
-  return { region, rest, coverageAt };
+  return { region, rest, coverageAt, tabledCoverageAt };
 }
 
 /**
@@ -178,7 +186,8 @@ export function liftSelectionPixels(
 ): SelectionLift | null {
   const selected = readSelectedRegion(source, selection, releaseCanvas);
   if (!selected) return null;
-  const { region, rest, coverageAt } = selected;
+  const { region, rest } = selected;
+  const coverageAt = selected.tabledCoverageAt();
   let left = region.width;
   let top = region.height;
   let right = -1;
