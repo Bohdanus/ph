@@ -4,6 +4,7 @@ import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { useSelectionClipboard } from '../../../contexts/useSelectionClipboard.ts';
 import { useSelectionHistory } from '../../../contexts/useSelectionHistory.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
+import { pasteFromToolbar } from '../selectionClipboardCommands.ts';
 
 const FreehandLasso: React.FC<{}> = () => {
   const { getToolArgs, patchToolArgs } = useCurrentTool();
@@ -45,9 +46,7 @@ const FreehandLasso: React.FC<{}> = () => {
     }
   };
 
-  const handlePasteSelection = () => {
-    pasteSelectionClipboard();
-  };
+  const handlePasteSelection = () => void pasteFromToolbar(pasteSelectionClipboard);
 
   const handleClear = () => {
     clearSelections();
