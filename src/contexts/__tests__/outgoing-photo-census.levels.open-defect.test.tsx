@@ -83,10 +83,7 @@ function openPhoto() {
       result.current.layers.commitDirtyTool();
     });
   };
-  const operations = () => {
-    const layer = sources.store.getCurrentState().layers.a!;
-    return (layer.operations ?? []).length;
-  };
+  const operations = () => sources.store.getCurrentState().layers.a!.operations ?? [];
   return { sources, preview, commit, operations };
 }
 
@@ -109,7 +106,7 @@ describe('the census and a committed adjustment', () => {
 
     photo.commit();
 
-    expect(photo.operations()).toBe(1);
+    expect(photo.operations()).toMatchObject([{ enabled: true, args: { toolName: 'levels', brightness: 30 } }]);
     expect(photo.sources.store.getCurrentState().history).toHaveLength(2);
     expect(takeOutgoingPhotoCensus(photo.sources)).toEqual({
       ok: false,
