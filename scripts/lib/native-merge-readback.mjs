@@ -56,12 +56,12 @@ function sameScope(expected, actual) {
 const unproven = (reason) => ({ status: 'unproven', reason });
 
 /**
- * A matched observation permits only further fenced receipt consideration by its owner. The
- * synthetic CI merge's commit id is deliberately not compared: merge metadata may differ.
+ * A matched observation is not a receipt decision or authorization. The synthetic CI merge's
+ * commit id is deliberately not compared: merge metadata may differ.
  */
 export function inspectNativeMergeReadback(reviewed, observed) {
   if (!record(reviewed) || !record(observed)) return unproven('missing-facts');
-  const { pr, result, primary, containment, scope, receipt } = observed;
+  const { pr, result, primary, containment, scope } = observed;
   if (
     !text(reviewed.repositoryId) ||
     !Number.isSafeInteger(reviewed.prNumber) ||
@@ -73,7 +73,7 @@ export function inspectNativeMergeReadback(reviewed, observed) {
     !sha(reviewed.headSha) ||
     !sha(reviewed.treeSha) ||
     scopeMap(reviewed.entries) === null ||
-    ![pr, result, primary, containment, scope, receipt].every(record)
+    ![pr, result, primary, containment, scope].every(record)
   )
     return unproven('missing-or-invalid-review');
 
@@ -118,14 +118,5 @@ export function inspectNativeMergeReadback(reviewed, observed) {
   )
     return unproven('accepted-scope');
 
-  if (receipt.status === 'absent') return { status: 'matched-observation', next: 'consider-fenced-recording' };
-  if (
-    receipt.status === 'recorded' &&
-    receipt.repositoryId === reviewed.repositoryId &&
-    receipt.scopeId === reviewed.scopeId &&
-    receipt.resultSha === result.sha &&
-    receipt.primarySha === primary.sha
-  )
-    return { status: 'matched-observation', next: 'already-recorded' };
-  return unproven('receipt-unknown-or-stale');
+  return { status: 'matched-observation' };
 }

@@ -134,7 +134,6 @@ function observed(resultSha = actual, primarySha = git(['rev-parse', 'refs/heads
       resultEntries: scopeAt(resultSha),
       primaryEntries: scopeAt(primarySha),
     },
-    receipt: { status: 'absent' },
   };
 }
 
@@ -144,10 +143,7 @@ describe('native merge readback observations', () => {
     expect(metadata(synthetic).treeSha).toBe(metadata(actual).treeSha);
     expect(entryAt(base, 'retired.txt').identity).toMatch(/^100644 blob /);
     expect(expected.entries[1].identity).toEqual({ kind: 'absent', version: 1 });
-    expect(inspectNativeMergeReadback(expected, observed())).toEqual({
-      status: 'matched-observation',
-      next: 'consider-fenced-recording',
-    });
+    expect(inspectNativeMergeReadback(expected, observed())).toEqual({ status: 'matched-observation' });
   });
 
   it('refuses the same head with a different actual base even when its tree matches', () => {
@@ -220,24 +216,26 @@ describe('native merge readback observations', () => {
     expect(inspectNativeMergeReadback(expected, readback)).toEqual({ status: 'unproven', reason: 'accepted-scope' });
   });
 
-  it('distinguishes proof recording from an already-recorded receipt and never requests a merge', () => {
+  it('never classifies or recommends receipt actions, even with misleading receipt-shaped inputs', () => {
     const readback = observed();
-    expect(inspectNativeMergeReadback(expected, readback).next).toBe('consider-fenced-recording');
-    readback.receipt = {
-      status: 'recorded',
-      repositoryId: expected.repositoryId,
-      scopeId: expected.scopeId,
-      resultSha: actual,
-      primarySha: descendant,
-    };
-    expect(inspectNativeMergeReadback(expected, readback).next).toBe('already-recorded');
-    readback.receipt.scopeId = 'stale';
-    expect(inspectNativeMergeReadback(expected, readback)).toEqual({
-      status: 'unproven',
-      reason: 'receipt-unknown-or-stale',
-    });
-    readback.receipt = { status: 'unknown' };
-    expect(inspectNativeMergeReadback(expected, readback).status).toBe('unproven');
+    for (const receipt of [
+      undefined,
+      {},
+      { status: 'absent' },
+      {
+        status: 'recorded',
+        repositoryId: expected.repositoryId,
+        scopeId: expected.scopeId,
+        resultSha: actual,
+        primarySha: descendant,
+        revoked: true,
+      },
+      { status: 'recorded', scopeId: 'stale' },
+      { status: 'unknown' },
+    ]) {
+      readback.receipt = receipt;
+      expect(inspectNativeMergeReadback(expected, readback)).toEqual({ status: 'matched-observation' });
+    }
     readback.pr.merged = null;
     expect(inspectNativeMergeReadback(expected, readback).status).toBe('unproven');
   });
