@@ -1014,6 +1014,38 @@ describe('CropToolArea', () => {
     });
   });
 
+  describe('a collapsed box (PEWORK-2310)', () => {
+    const collapsed = { x1: 120, y1: 120, x2: 120, y2: 200 };
+
+    it('is refused and unpainted when no crop was pending', () => {
+      toolArgsState.toolArgs.rect = null;
+      const { container } = render(<CropToolArea overlayCtxRef={overlayCtxRef} />);
+      act(() => useRectProps.current!.onRepaint!(collapsed));
+
+      let accepted: unknown;
+      act(() => {
+        accepted = useRectProps.current!.onChangeEnd(collapsed);
+      });
+
+      expect(accepted).toBe(false);
+      expect(setToolArgsMock).toHaveBeenLastCalledWith(expect.objectContaining({ rect: null, preRatioRect: null }));
+      expect(container.querySelector('[data-testid="crop-overhang-overlay"]')).toBeNull();
+    });
+
+    it('still clears a pending crop as before', () => {
+      toolArgsState.toolArgs.rect = { x1: 10, y1: 10, x2: 50, y2: 50 };
+      render(<CropToolArea overlayCtxRef={overlayCtxRef} />);
+
+      let accepted: unknown;
+      act(() => {
+        accepted = useRectProps.current!.onChangeEnd(collapsed);
+      });
+
+      expect(accepted).toBeUndefined();
+      expect(setToolArgsMock).toHaveBeenLastCalledWith(expect.objectContaining({ rect: null }));
+    });
+  });
+
   describe('overhang overlay', () => {
     /**
      * The document frame and one box, both in CANVAS px — the coordinate system the pieces are
