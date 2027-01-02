@@ -15,13 +15,14 @@ import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/doc
 import { toolProcessors, type ToolResult } from '../../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import { DrawToolArea } from '../DrawToolArea.tsx';
+import { GradientToolArea } from '../GradientToolArea.tsx';
 import { PatchToolArea } from '../PatchToolArea.tsx';
 import { ShapeToolArea } from '../ShapeToolArea.tsx';
 
 const currentToolArgs = vi.hoisted(() => ({ value: {} as Record<string, unknown> }));
 
 vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
-  useCurrentTool: () => ({ toolArgs: currentToolArgs.value }),
+  useCurrentTool: () => ({ toolArgs: currentToolArgs.value, getToolArgs: () => currentToolArgs.value }),
 }));
 
 const drawLineMock = vi.hoisted(() => vi.fn());
@@ -87,7 +88,7 @@ function makeContainer(): HTMLDivElement {
 
 // A STABLE ref object: both areas clear the shared overlay in an effect keyed on it, so a fresh object per render would
 // wipe the preview on every store write and hide the very thing under test.
-type Tool = 'draw' | 'shape' | 'patch';
+type Tool = 'draw' | 'shape' | 'patch' | 'gradient';
 function Harness({ tool, overlayRef }: { tool: Tool; overlayRef: { current: CanvasRenderingContext2D } }) {
   const [store, dispatch] = useStore();
   useLayoutEffect(() => {
@@ -95,6 +96,7 @@ function Harness({ tool, overlayRef }: { tool: Tool; overlayRef: { current: Canv
   });
   const key = `${store.documentId}:${store.documentRevision}`;
   if (tool === 'patch') return <PatchToolArea key={key} className="area" overlayCtxRef={overlayRef} />;
+  if (tool === 'gradient') return <GradientToolArea key={key} className="area" overlayCtxRef={overlayRef} />;
   return tool === 'draw' ? (
     <DrawToolArea key={key} className="area" overlayCtxRef={overlayRef} />
   ) : (
@@ -383,22 +385,30 @@ describe('ShapeToolArea against the real store (PEWORK-617 scope C)', () => {
   });
 });
 
+const photo = (locked = false): Layer => ({
+  id: 'photo',
+  name: 'Photo',
+  isBedrock: false,
+  tmpCanvas: new OffscreenCanvas(size.width, size.height),
+  bitmap: null,
+  visible: true,
+  opacity: 1,
+  locked,
+  blendMode: 'source-over',
+  order: 0,
+  pos: { x: 0, y: 0, ...size },
+  presentationBounds: null,
+  operations: [],
+});
+const preview = () => live().store.previewLayers.current.photo;
+/** A preview somebody else staged on the same layer after this gesture's. */
+const stageAnother = () => {
+  const other = { layer: live().store.layers.photo!, baseLayer: live().store.layers.photo! };
+  live().store.previewLayers.current.photo = other;
+  return other;
+};
+
 describe('PatchToolArea against the real store (PEWORK-2405)', () => {
-  const photo = (locked = false): Layer => ({
-    id: 'photo',
-    name: 'Photo',
-    isBedrock: false,
-    tmpCanvas: new OffscreenCanvas(size.width, size.height),
-    bitmap: null,
-    visible: true,
-    opacity: 1,
-    locked,
-    blendMode: 'source-over',
-    order: 0,
-    pos: { x: 0, y: 0, ...size },
-    presentationBounds: null,
-    operations: [],
-  });
   const selection = {
     id: 'selection',
     isActive: true,
@@ -429,13 +439,6 @@ describe('PatchToolArea against the real store (PEWORK-2405)', () => {
     act(() =>
       live().dispatch({ type: 'BATCH_UPDATES', payload: { selections: [selection], activeSelectionId: 'selection' } })
     );
-  };
-  const preview = () => live().store.previewLayers.current.photo;
-  /** A preview somebody else staged on the same layer after this gesture's. */
-  const stageAnother = () => {
-    const other = { layer: live().store.layers.photo!, baseLayer: live().store.layers.photo! };
-    live().store.previewLayers.current.photo = other;
-    return other;
   };
   const escape = () => act(() => void fireEvent.keyDown(window, { key: 'Escape' }));
 
@@ -505,6 +508,101 @@ describe('PatchToolArea against the real store (PEWORK-2405)', () => {
 
   it('a locked layer starts no gesture and stages nothing', () => {
     mountPatch(true);
+
+    press(60, 60);
+
+    expect(isDocumentGestureOpen()).toBe(false);
+    drag(90, 60);
+    expect(preview()).toBeUndefined();
+  });
+});
+
+describe('GradientToolArea against the real store (PEWORK-2394)', () => {
+  let refuse = false;
+  const gradientArgs = { toolName: 'gradient', type: 'linear', colorA: '#000000', colorB: '#ffffff', alpha: 1 };
+
+  beforeEach(() => {
+    refuse = false;
+    currentToolArgs.value = { ...gradientArgs };
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(toolProcessors.gradient, 'imageProcessor').mockImplementation(() => () => {
+      if (refuse) throw new Error('refused gradient');
+      return [new OffscreenCanvas(size.width, size.height)] as unknown as ToolResult;
+    });
+  });
+
+  const mountGradient = (locked = false) => mount('gradient', { photo: photo(locked) }, 'photo');
+
+  it('returning to the start drops only the preview this drag staged', () => {
+    mountGradient();
+    press(60, 60);
+    drag(90, 60);
+    expect(preview()).toBeDefined();
+    const other = stageAnother();
+
+    drag(60, 60);
+    release(60, 60);
+
+    expect(preview()).toBe(other);
+    expect(live().store.history).toEqual([]);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('a refused draft gives the drag nothing to cancel', () => {
+    mountGradient();
+    press(60, 60);
+    const other = stageAnother();
+    refuse = true;
+    drag(90, 60);
+
+    drag(60, 60);
+    release(60, 60);
+
+    expect(preview()).toBe(other);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it("a refused draft keeps the accepted one as this drag's own, so returning to the start retires it", () => {
+    mountGradient();
+    press(60, 60);
+    drag(90, 60);
+    refuse = true;
+    drag(100, 60);
+
+    drag(60, 60);
+
+    expect(preview()).toBeUndefined();
+    release(60, 60);
+    expect(live().store.history).toEqual([]);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it('a commit the document refuses leaves no draft, and the next drag commits once', async () => {
+    mountGradient();
+    press(60, 60);
+    drag(90, 60);
+    expect(preview()).toBeDefined();
+
+    await act(async () => releaseBehindAStoreWrite(90, 60));
+
+    expect(preview()).toBeUndefined();
+    expect(live().store.history).toEqual([]);
+
+    act(() => live().dispatch({ type: 'BATCH_UPDATES', payload: { activeLayerId: 'photo' } }));
+    press(60, 60, 2);
+    drag(90, 60, 2);
+    await act(async () => release(90, 60, 2));
+
+    expect(live().store.history).toHaveLength(1);
+    expect(isDocumentGestureOpen()).toBe(false);
+  });
+
+  it.each([
+    ['a locked layer', true, 1],
+    ['zero opacity', false, 0],
+  ])('%s starts no gesture', (_, locked, alpha) => {
+    currentToolArgs.value = { ...gradientArgs, alpha };
+    mountGradient(locked);
 
     press(60, 60);
 

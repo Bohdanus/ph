@@ -24,10 +24,12 @@ const storeState = vi.hoisted(
     documentFrame: { x: number; y: number; width: number; height: number } | null;
     layers: LayersRecord;
     activeLayerId: string | null;
+    previewLayers: { current: Record<string, object> };
   } => ({
     documentFrame: null,
     layers: {},
     activeLayerId: null,
+    previewLayers: { current: {} },
   })
 );
 const toolState = vi.hoisted((): { toolArgs: GradientToolArgs | null } => ({ toolArgs: null }));
@@ -46,6 +48,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get documentFrame() {
         return storeState.documentFrame;
       },
+      previewLayers: storeState.previewLayers,
     },
     vi.fn(),
   ],
@@ -170,6 +173,15 @@ describe('GradientToolArea', () => {
     updateLayerByToolMock.mockClear();
     cancelLayerPreviewMock.mockClear();
     createLayerFromToolMock.mockClear();
+    // As the real writers: an accepted draft fills the layer's preview slot, and cancelling empties it.
+    storeState.previewLayers.current = {};
+    tempUpdateLayerMock.mockImplementation(({ id }: { id: string }) => {
+      storeState.previewLayers.current[id] = {};
+      return true;
+    });
+    cancelLayerPreviewMock.mockImplementation((id: string) => {
+      delete storeState.previewLayers.current[id];
+    });
     pointerState.isMouseDown.current = false;
     pointerState.activePointer = null;
     storeState.documentFrame = null;
@@ -275,7 +287,11 @@ describe('GradientToolArea', () => {
       fireEvent.pointerMove(toolArea, across);
       toolState.toolArgs = { ...gradientArgs(), alpha: 0 };
       rerender(area());
-      if (seenAt === 'a further move') fireEvent.pointerMove(toolArea, release);
+      if (seenAt === 'a further move') {
+        fireEvent.pointerMove(toolArea, release);
+        // At the move itself: the stroke stays in flight and drops the draft without waiting for the release.
+        expect(cancelLayerPreviewMock).toHaveBeenCalledExactlyOnceWith('base');
+      }
       fireEvent.pointerUp(toolArea, release);
 
       expect(tempUpdateLayerMock).toHaveBeenCalledOnce();
