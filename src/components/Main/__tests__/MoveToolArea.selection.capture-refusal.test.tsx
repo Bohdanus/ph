@@ -196,7 +196,9 @@ describe('selected-pixel Move capture refusal', () => {
     const old = layer();
     const state = live().store.getCurrentState();
     const history = state.history.length;
+    const cursor = state.historyIndex;
     const dirty = state.hasUnsavedChanges;
+    const selection = { ...outline() };
     const before = [at(12, 12), at(18, 14)];
     Object.assign(area(), {
       setPointerCapture: vi.fn(() => {
@@ -206,7 +208,9 @@ describe('selected-pixel Move capture refusal', () => {
     await pointer('pointerDown', 13, 13);
     expect(reads.count).toBe(0);
     expect(live().store.getCurrentState().history).toHaveLength(history);
+    expect(live().store.getCurrentState().historyIndex).toBe(cursor);
     expect(live().store.getCurrentState().hasUnsavedChanges).toBe(dirty);
+    expect(outline()).toEqual(selection);
     expect(layer()).toBe(old);
     expect([at(12, 12), at(18, 14)]).toEqual(before);
     expect(previewed()).toBeUndefined();
