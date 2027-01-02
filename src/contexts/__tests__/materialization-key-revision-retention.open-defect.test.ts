@@ -9,13 +9,12 @@ import { legacyHistoryToDurable } from '../history-adapter.ts';
 import { planHistoryAppend } from '../history-append.ts';
 import { buildHistoryReplay } from '../history-replay-build.ts';
 import type { HistoryItem } from '../history-types.ts';
-import type { Layer, LayersRecord } from '../layer-types.ts';
+import type { LayersRecord } from '../layer-types.ts';
 import { createMaterializationKeyInterner } from '../materialization-key-interner.ts';
 import { createMaterializationKey, nestedMaterializationKeys } from '../materialization.ts';
-import { takeOutgoingPhotoCensus, isPhotoCensusCurrent, type PhotoCensusSources } from '../outgoing-photo-census.ts';
 import { StoreProvider, useStore, type PublicAction } from '../StoreContext.tsx';
 import { useEditorWorkspace, WorkspaceProvider } from '../WorkspaceContext.tsx';
-import { OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
+import { baseline, blank, codeUnits, frame, LRU_LIMIT, size, stroke } from './materialization-key.harness.ts';
 
 /**
  * PEWORK-2193: nested materialization keys of superseded durable revisions are never released.
@@ -33,16 +32,19 @@ import { OPEN_DOCUMENT_ACTION, TOOL_ACTION } from '../../util/constants.ts';
  * When cleanup lands (PE2192): the `it.fails` cases turn red and become plain tests; the cases named "BASELINE" record
  * today's retention and are to be replaced. Every other case must stay green: the accepted namespace and another
  * document's are kept, nothing is released while a candidate is only being built, a namespace number can come back
- * (revision restarts at 1 after `unavailable`, so "older" is not "smaller"), and ids are never reissued.
+ * (revision restarts at 1 after `unavailable`, so "older" is not "smaller").
  *
- * Read against materialization.ts 5cf662fb, materialization-key-interner.ts (PEWORK-361, not wired in),
- * outgoing-photo-census.ts 18afb652.
+ * No case here checks that the production table never reissues an id. `materialization-key-ids.test.ts` pins that across
+ * LRU eviction, the only removal there is today; a release has to add its own case.
+ *
+ * Read against materialization.ts 5cf662fb and materialization-key-interner.ts (PEWORK-361, not wired in). A census that
+ * refuses after a mere reorder of these keys is a separate defect: `materialization-key-census-order.open-defect.test.ts`.
  *
  * LIMITS. The Store, its append reducer, History plan, compositor and key builder are the real ones; canvases are the
  * jsdom stand-ins, so pixels mean nothing and every composed presentation may fall back to legacy layers (the keys
  * are interned either way). Documents use blank layers, so the asset generation does not move. Only key strings are
- * counted: no RSS, heap or timing claim. The alias cases replay documents without a Store, and the census cases give
- * the real census an idle stand-in Store. Provider teardown and native behaviour are not covered.
+ * counted: no RSS, heap or timing claim. The alias cases replay documents without a Store. Provider teardown and native
+ * behaviour are not covered.
  */
 
 /** Records the authority each mounted Store makes, so a History plan can be offered to it. It changes nothing. */
@@ -59,58 +61,9 @@ vi.mock('../editor-authority.ts', async (importOriginal) => {
   };
 });
 
-const size = { width: 40, height: 20 };
-const frame = { x: 0, y: 0, ...size };
-const LRU_LIMIT = 1024;
-
-const blank = (id: string, order: number, color: string): Layer => ({
-  id,
-  name: id,
-  isBedrock: false,
-  tmpCanvas: null,
-  bitmap: null,
-  visible: true,
-  opacity: 1,
-  locked: false,
-  blendMode: 'source-over',
-  order,
-  pos: { ...frame },
-  presentationBounds: null,
-  source: { kind: 'blank', color, opacity: 1, isBedrock: false, pos: { ...frame } },
-  operations: [],
-});
-
 const twoLayers = (): LayersRecord => ({
   bottom: blank('bottom', 0, '#ff0000'),
   top: blank('top', 1, '#00000000'),
-});
-
-const baseline = (layers: LayersRecord): HistoryItem => ({
-  id: 'baseline',
-  actionName: OPEN_DOCUMENT_ACTION,
-  layerId: 'bottom',
-  documentSource: { layers, size, frame },
-});
-
-/** A Sample All Layers Smudge; even strokes land on `top` and odd ones on `bottom`. */
-const stroke = (documentId: string, index: number, layerId?: string, strength = 80): HistoryItem => ({
-  id: `${documentId}-s${index}`,
-  actionName: TOOL_ACTION,
-  layerId: layerId ?? (index % 2 === 0 ? 'top' : 'bottom'),
-  args: {
-    toolName: 'smudge',
-    size: 4,
-    hardness: 100,
-    strength,
-    points: [
-      { x: 2 + index, y: 10 },
-      { x: 8 + index, y: 10 },
-    ],
-    algorithm: 2,
-    layerBounds: { ...frame },
-    documentBounds: { ...frame },
-    sampleAllLayers: true,
-  },
 });
 
 type Namespace = { documentId: string; baselineAssetGeneration: number; operationSetRevision: number };
@@ -133,8 +86,6 @@ const countByNamespace = (keys: readonly string[], documentId: string) => {
   }
   return counts;
 };
-
-const codeUnits = (keys: readonly string[]) => keys.reduce((sum, key) => sum + key.length, 0);
 
 const newSince = (before: readonly string[]) => {
   const known = new Set(before);
@@ -278,7 +229,7 @@ describe('PEWORK-2193: ten accepted appends on A while B is parked', () => {
   const appends = 10;
   const revisions: {
     revision: number;
-    namespaces: Namespace[];
+    generations: number[];
     entries: number;
     warm: ReturnType<typeof rekey>;
     snapshot: ReturnType<typeof acceptedSnapshot>;
@@ -307,7 +258,8 @@ describe('PEWORK-2193: ten accepted appends on A while B is parked', () => {
       const own = entriesOf(nestedMaterializationKeys(), A)
         .map(namespaceOf)
         .filter((namespace) => namespace.operationSetRevision === snapshot.revision);
-      revisions.push({ revision: snapshot.revision, namespaces: own, entries: own.length, warm, snapshot });
+      const generations = own.map((namespace) => namespace.baselineAssetGeneration);
+      revisions.push({ revision: snapshot.revision, generations, entries: own.length, warm, snapshot });
     }
     atRest = nestedMaterializationKeys();
 
@@ -327,11 +279,7 @@ describe('PEWORK-2193: ten accepted appends on A while B is parked', () => {
 
   it('gives every accepted revision a namespace of its own, read from the key itself', () => {
     expect(revisions.map(({ revision }) => revision)).toEqual([2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
-    for (const { revision, namespaces } of revisions) {
-      for (const namespace of namespaces) {
-        expect(namespace).toEqual({ documentId: A, baselineAssetGeneration: 0, operationSetRevision: revision });
-      }
-    }
+    expect(new Set(revisions.flatMap(({ generations }) => generations))).toEqual(new Set([0]));
     // One captured layer record per stroke plus one: 3 strokes at revision 2, 12 at revision 11.
     expect(revisions.map(({ entries }) => entries)).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13]);
     // The Store's composition interned exactly what the builder names: keying the accepted snapshot again adds nothing.
@@ -567,7 +515,7 @@ describe('PEWORK-2193: a refused History plan and its retry both build revision 
   });
 });
 
-describe('PEWORK-2193: release must never let a nested id stand for two keys', () => {
+describe('PEWORK-2193: why a release must not reissue a nested id', () => {
   /** `top` is painted once over a `bottom` that was painted once before it, with the given strength. */
   function lowerCapture(bottomStrength: number): DurableReplayResult {
     const documentId = 'keyret-alias';
@@ -635,94 +583,5 @@ describe('PEWORK-2193: release must never let a nested id stand for two keys', (
       { ...requestFor('keyret-alias', 3), baselineAssetGeneration: 1 },
     ].map((other) => createMaterializationKey(replay.layers.top!, other));
     expect(new Set(keys).size).toBe(4);
-  });
-});
-
-// Keep this block last: it fills the module table to its LRU limit, which evicts what the blocks above interned.
-describe('PEWORK-2193: the outgoing-photo census over the nested keys', () => {
-  function censusSources(): PhotoCensusSources {
-    const state = {
-      documentId: 'census-doc',
-      documentRevision: 1,
-      selections: [],
-      activeSelectionId: null,
-      selectionDraft: { status: 'idle' },
-      toolName: 'draw',
-      durableRenderProjection: null,
-      selectionClipboard: null,
-    };
-    const store = {
-      getCurrentState: () => state,
-      replayAnchor: { current: null },
-      previewLayers: { current: {} },
-      currentArgs: { current: { toolName: 'draw' } },
-      currentArgsForCommit: { current: { toolName: 'draw' } },
-      transientToolPreview: { current: false },
-      hasPendingHistoryReplayPresentation: () => false,
-      canvasRef: { current: null },
-      toolOverlayRef: { current: null },
-      rectOverlayRef: { current: null },
-      selectionAntsOverlayRef: { current: null },
-      censusPresentationHoldings: () => [],
-    };
-    return { store: store as never, registry: new AssetRegistry(), openDocumentIds: () => ['census-doc'] };
-  }
-
-  type Observation = { current: boolean; before: readonly string[]; after: readonly string[] };
-  let newestHit: Observation;
-  let oldestHit: Observation;
-  let eviction: Observation;
-
-  beforeAll(() => {
-    // One layer, one stroke: one nested key per namespace, and equal length for equal-length document ids.
-    const replay = replayDurableDocument(
-      legacyHistoryToDurable(
-        [baseline({ bottom: blank('bottom', 0, '#ff0000') }), stroke('keyret-census', 1, 'bottom')],
-        { documentId: 'keyret-census' }
-      ).document
-    );
-    const registry = new AssetRegistry();
-    const intern = (index: number) =>
-      createMaterializationKey(replay.layers.bottom!, {
-        documentId: `census-${String(index).padStart(5, '0')}`,
-        baselineAssetGeneration: 0,
-        operationSetRevision: 1,
-        assetRegistry: registry,
-      });
-    for (let index = 0; index < LRU_LIMIT; index++) intern(index);
-    const sources = censusSources();
-    const observe = (touch: () => void): Observation => {
-      const census = takeOutgoingPhotoCensus(sources);
-      if (!census.ok) throw new Error(`the census was refused: ${census.reason} ${census.detail}`);
-      const before = nestedMaterializationKeys();
-      touch();
-      const after = nestedMaterializationKeys();
-      return { current: isPhotoCensusCurrent(census, sources), before, after };
-    };
-    newestHit = observe(() => intern(LRU_LIMIT - 1));
-    oldestHit = observe(() => intern(0));
-    eviction = observe(() => intern(LRU_LIMIT));
-  });
-
-  it('stays current through a hit on the newest key, which moves nothing', () => {
-    expect(newestHit.before).toHaveLength(LRU_LIMIT);
-    expect(newestHit.after).toEqual(newestHit.before);
-    expect(newestHit.current).toBe(true);
-  });
-
-  it('sees a hit on the oldest key as a reorder of the same keys and the same size', () => {
-    expect(oldestHit.after).toEqual([...oldestHit.before.slice(1), oldestHit.before[0]]);
-    expect(codeUnits(oldestHit.after)).toBe(codeUnits(oldestHit.before));
-  });
-
-  it('refuses after an eviction that swaps one key for another of equal length', () => {
-    expect(eviction.after).toHaveLength(LRU_LIMIT);
-    expect(codeUnits(eviction.after)).toBe(codeUnits(eviction.before));
-    expect(eviction.after.filter((key) => !eviction.before.includes(key))).toHaveLength(1);
-    expect(eviction.current).toBe(false);
-  });
-
-  it.fails('OPEN: stays current when a hit only reordered the nested keys', () => {
-    expect(oldestHit.current).toBe(true);
   });
 });
