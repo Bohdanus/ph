@@ -87,7 +87,15 @@ const onError = (event: ErrorEvent) => {
   event.preventDefault();
 };
 
+/** A rejection nobody handled. Vitest would fail the run for one as well; this names the test it came from. */
+const unhandled: unknown[] = [];
+const onUnhandled = (reason: unknown) => {
+  unhandled.push(reason);
+};
+
 beforeEach(() => {
+  unhandled.length = 0;
+  process.on('unhandledRejection', onUnhandled);
   clipboard.copy.mockReset().mockReturnValue(true);
   clipboard.paste.mockReset().mockResolvedValue(true);
   diagnostics = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -95,6 +103,7 @@ beforeEach(() => {
   window.addEventListener('error', onError);
 });
 afterEach(() => {
+  process.off('unhandledRejection', onUnhandled);
   window.removeEventListener('error', onError);
   diagnostics.mockRestore();
 });
@@ -145,6 +154,7 @@ describe.each(TOOLBARS)('Paste in the %s selection toolbar', (_name, Toolbar) =>
     await settle();
 
     expect(uncaught).toEqual([]);
+    expect(unhandled).toEqual([]);
     expect(diagnostics).toHaveBeenCalledExactlyOnceWith('Failed to paste the selection', expect.any(Error));
     expect(clipboard.paste).toHaveBeenCalledTimes(1);
     expect(button(/^paste/i).disabled).toBe(false);
