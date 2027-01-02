@@ -234,6 +234,62 @@ describe('GradientToolArea', () => {
     expect(updateLayerByToolMock).not.toHaveBeenCalled();
   });
 
+  const down = { button: 0, pointerId: 1, clientX: 60, clientY: 40 };
+  const across = { button: 0, pointerId: 1, clientX: 100, clientY: 70 };
+  const release = { button: 0, pointerId: 1, clientX: 140, clientY: 90 };
+
+  // No pixel changes at these opacities, so the drag may neither preview nor add a History entry.
+  it.each([0, -1, Number.NaN])('writes nothing for a drag with the opacity at %s', (alpha) => {
+    toolState.toolArgs = { ...gradientArgs(), alpha };
+    const toolArea = renderArea();
+
+    fireEvent.pointerDown(toolArea, down);
+    fireEvent.pointerMove(toolArea, across);
+    fireEvent.pointerUp(toolArea, release);
+
+    expect(tempUpdateLayerMock).not.toHaveBeenCalled();
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+  });
+
+  it('still previews and commits a drag at one percent opacity', () => {
+    toolState.toolArgs = { ...gradientArgs(), alpha: 0.01 };
+    const toolArea = renderArea();
+
+    fireEvent.pointerDown(toolArea, down);
+    fireEvent.pointerMove(toolArea, across);
+    fireEvent.pointerUp(toolArea, release);
+
+    expect(tempUpdateLayerMock).toHaveBeenCalledOnce();
+    expect(updateLayerByToolMock).toHaveBeenCalledOnce();
+  });
+
+  it.each(['a further move', 'release'])(
+    'drops its own preview when the opacity reaches 0, seen at %s, and the next drag still works',
+    (seenAt) => {
+      const area = () => <GradientToolArea className="test-gradient-area" overlayCtxRef={{ current: null }} />;
+      const { container, rerender } = render(area());
+      const toolArea = container.firstElementChild as HTMLDivElement;
+
+      fireEvent.pointerDown(toolArea, down);
+      fireEvent.pointerMove(toolArea, across);
+      toolState.toolArgs = { ...gradientArgs(), alpha: 0 };
+      rerender(area());
+      if (seenAt === 'a further move') fireEvent.pointerMove(toolArea, release);
+      fireEvent.pointerUp(toolArea, release);
+
+      expect(tempUpdateLayerMock).toHaveBeenCalledOnce();
+      expect(cancelLayerPreviewMock).toHaveBeenCalledExactlyOnceWith('base');
+      expect(updateLayerByToolMock).not.toHaveBeenCalled();
+
+      toolState.toolArgs = gradientArgs();
+      rerender(area());
+      fireEvent.pointerDown(toolArea, down);
+      fireEvent.pointerUp(toolArea, release);
+      expect(updateLayerByToolMock).toHaveBeenCalledOnce();
+    }
+  );
+
   it('writes nothing at all for a stroke over the bedrock layer', () => {
     // Bedrock is the document's own backing image — the floor every other layer composites over,
     // and the surface whose pixels are the judge of every transparent region above it. There is

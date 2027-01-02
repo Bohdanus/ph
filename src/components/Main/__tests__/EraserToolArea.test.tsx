@@ -1188,3 +1188,98 @@ describe('reading whether an opened image is a Background', () => {
     error.mockRestore();
   });
 });
+
+describe('EraserToolArea at 0% opacity (PEWORK-2232)', () => {
+  const tool = (mode: string, alpha: number) => ({
+    toolName: 'eraser',
+    mode,
+    alpha,
+    hardness: 50,
+    spacing: 25,
+    color: '#000000',
+    lineWidth: 10,
+    points: [],
+  });
+
+  beforeEach(() => {
+    updateLayerByToolMock.mockClear();
+    tempUpdateLayerMock.mockClear();
+    cancelLayerPreviewMock.mockClear();
+    resetDocumentGestures();
+    pointerState.isMouseDown.current = false;
+    pointerState.activePointer = null;
+    storeState.documentFrame = null;
+    storeState.layers = { base: makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }) };
+    storeState.activeLayerId = 'base';
+  });
+
+  const press = (area: HTMLElement, x: number, y: number, more: object = {}) =>
+    fireEvent.pointerDown(area, { button: 0, clientX: x, clientY: y, ...more });
+  const release = (area: HTMLElement, x: number, y: number) =>
+    fireEvent.pointerUp(area, { button: 0, clientX: x, clientY: y });
+
+  it.each(['brush', 'pencil'])('%s starts no gesture, and keeps the line anchor it had', (mode) => {
+    toolState.toolArgs = tool(mode, 1);
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const area = container.firstElementChild as HTMLDivElement;
+    press(area, 20, 30);
+    release(area, 20, 30);
+    updateLayerByToolMock.mockClear();
+    tempUpdateLayerMock.mockClear();
+
+    toolState.toolArgs = tool(mode, 0);
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    press(area, 100, 100);
+    expect(isDocumentGestureOpen()).toBe(false);
+    expect(pointerState.activePointer).toBeNull();
+    fireEvent.pointerMove(area, { button: 0, clientX: 120, clientY: 100 });
+    release(area, 120, 100);
+    press(area, 200, 130, { shiftKey: true });
+    release(area, 200, 130);
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+    expect(tempUpdateLayerMock).not.toHaveBeenCalled();
+
+    toolState.toolArgs = tool(mode, 0.01);
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    press(area, 200, 130, { shiftKey: true });
+    release(area, 200, 130);
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(updateLayerByToolMock.mock.calls[0]![0]).toMatchObject({
+      toolArgs: {
+        points: [
+          { x: 20, y: 30 },
+          { x: 200, y: 130 },
+        ],
+      },
+    });
+  });
+
+  it('abandons its own preview when opacity reaches 0% during a drag, and does not resume it', () => {
+    toolState.toolArgs = tool('brush', 1);
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const area = container.firstElementChild as HTMLDivElement;
+    press(area, 20, 30);
+    expect(tempUpdateLayerMock).toHaveBeenCalledTimes(1);
+
+    toolState.toolArgs = tool('brush', 0);
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    expect(cancelLayerPreviewMock).toHaveBeenCalledWith('base');
+    expect(isDocumentGestureOpen()).toBe(false);
+
+    toolState.toolArgs = tool('brush', 1);
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerMove(area, { button: 0, clientX: 120, clientY: 100 });
+    release(area, 120, 100);
+    expect(updateLayerByToolMock).not.toHaveBeenCalled();
+  });
+
+  it('still erases with Block, which ignores opacity', () => {
+    toolState.toolArgs = tool('block', 0);
+    const { toolArea } = renderArea();
+
+    press(toolArea, 20, 30);
+    release(toolArea, 20, 30);
+
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+  });
+});

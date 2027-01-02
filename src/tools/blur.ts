@@ -183,15 +183,19 @@ const blurStroke = (ctx: OffscreenCanvasRenderingContext2D, extent: Size, args: 
   // A reduced canvas that answers with the wrong amount of data has nothing safe to convolve.
   if (!source || source.length !== region.width * region.height * 4) return;
 
-  const regionCoverage = new Float32Array(region.width * region.height);
+  const filtered = gaussianBlurRgba8(source, region.width, region.height, radius);
+  // `source` is this call's private read-back and the blur has finished with it, so it takes the blend itself, one row
+  // at a time through views: the box of a long stroke can be the whole frame, so its coverage is not copied.
+  const rowBytes = region.width * 4;
   for (let row = 0; row < region.height; row++) {
     const frameIndex = (region.top + row) * extent.width + region.left;
-    regionCoverage.set(coverage.subarray(frameIndex, frameIndex + region.width), row * region.width);
+    blendThroughCoveragePremultipliedInPlace(
+      source.subarray(row * rowBytes, (row + 1) * rowBytes),
+      filtered.subarray(row * rowBytes, (row + 1) * rowBytes),
+      coverage.subarray(frameIndex, frameIndex + region.width),
+      args.strength
+    );
   }
-
-  const filtered = gaussianBlurRgba8(source, region.width, region.height, radius);
-  // `source` is this call's private read-back and the blur has finished with it, so it takes the blend itself.
-  blendThroughCoveragePremultipliedInPlace(source, filtered, regionCoverage, args.strength);
   ctx.putImageData(image, region.left, region.top);
 };
 

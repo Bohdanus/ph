@@ -554,10 +554,21 @@ export default function LayersTab() {
     });
   }
 
+  /** What a delayed move is aimed at: the two rows' layer objects and the order of every layer. */
+  const moveAim = (movingId: LayerId, afterId?: LayerId) => [
+    liveRowLayer(movingId),
+    afterId && liveRowLayer(afterId),
+    ...getSortedLayersArray(getCurrentState().layers).map((layer) => layer.id),
+  ];
+
   function animateMove(layerToMoveId: LayerId, layerToPlaceAfterId?: LayerId) {
     if (!isMovableLayer(layerToMoveId)) return;
 
-    // The move runs after the animation, so the photo stays on screen until then.
+    // The move runs after the animation, so it is made only if what the drop was aimed at is unchanged by then: the same
+    // two layers (a replaced, removed or locked one is another object) in the same order. Otherwise the row comes back.
+    // A second drop made before the first has run is refused the same way: the first changes the order.
+    const aim = moveAim(layerToMoveId, layerToPlaceAfterId);
+    // The photo stays on screen until the move has run.
     const endLayerWork = beginLayerWork(documentId);
     // Start shrinking layerToMove
     setAnimatingLayerId(layerToMoveId);
@@ -566,7 +577,10 @@ export default function LayersTab() {
     setTimeout(() => {
       // Perform actual move
       try {
-        moveLayerAfter(layerToMoveId, layerToPlaceAfterId); // put the layer at the bottom
+        const now = moveAim(layerToMoveId, layerToPlaceAfterId);
+        if (now.length === aim.length && now.every((part, index) => part === aim[index])) {
+          moveLayerAfter(layerToMoveId, layerToPlaceAfterId); // put the layer at the bottom
+        }
       } finally {
         endLayerWork();
       }

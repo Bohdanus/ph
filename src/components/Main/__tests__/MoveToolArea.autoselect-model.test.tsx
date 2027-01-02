@@ -13,7 +13,7 @@ import { CurrentToolProvider } from '../../../contexts/useCurrentTool.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { isDocumentGestureOpen, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
 import { defaultSettings, lastSavedSettings } from '../../../tools/settings.ts';
-import { HIDE_LAYER_ACTION, LOCK_LAYER_ACTION } from '../../../util/constants.ts';
+import { HIDE_LAYER_ACTION, LOCK_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../util/constants.ts';
 import Reposition from '../../ToolbarsRight/Move/Reposition.tsx';
 import { MoveToolArea } from '../MoveToolArea.tsx';
 
@@ -24,7 +24,7 @@ vi.mock('../../../hooks/useAnts.ts', () => ({ useMarchingAnts: () => ants }));
 // is refused so that nothing else happens.
 const textEdit = vi.hoisted(() => ({
   target: vi.fn((..._args: unknown[]) => null as unknown),
-  goToTool: vi.fn((..._args: unknown[]) => false),
+  goToTool: vi.fn((..._args: unknown[]) => false as boolean),
 }));
 vi.mock('../../../contexts/text-layer-edit.ts', () => ({ textLayerEditTarget: textEdit.target }));
 vi.mock('../../../hooks/useApp.ts', () => ({ useApp: () => ({ goToTool: textEdit.goToTool }) }));
@@ -844,5 +844,82 @@ describe('Move tool Auto-Select: the active layer wins its own handles, and Auto
         expect(textEdit.goToTool).toHaveBeenCalledTimes(expected ? 1 : 0);
       }
     );
+  });
+});
+
+describe('stale text double-click (PEWORK-2172)', () => {
+  it('still starts editing an unchanged text target', async () => {
+    await mount();
+    const args = { ...defaultSettings.text, text: 'still editable', editingLayerId: ids.txt };
+    textEdit.target.mockImplementation((layer: unknown) => ({ layerId: (layer as Layer).id, args }));
+    textEdit.goToTool.mockReturnValue(true);
+    await act(async () => {
+      fireEvent.doubleClick(area(), { clientX: 33.5 * ZOOM, clientY: 23.5 * ZOOM });
+      expect(live().store.currentArgs.current).toMatchObject(args);
+    });
+    expect(textEdit.goToTool).toHaveBeenCalledWith('text');
+    expect(live().store.getCurrentState().activeLayerId).toBe(ids.txt);
+  });
+  it.each(['removed', 'locked'] as const)(
+    'does not switch tools when the rendered text target is %s',
+    async (change) => {
+      await mount();
+      const oldArea = area();
+      textEdit.target.mockImplementation((layer: unknown) => ({
+        layerId: (layer as Layer).id,
+        args: { toolName: 'text' },
+      }));
+      textEdit.goToTool.mockClear();
+      act(() => {
+        if (change === 'removed') live().layers.removeLayer(ids.txt);
+        else live().layers.updateLayer(ids.txt, { locked: true }, LOCK_LAYER_ACTION);
+        const current = live().store.getCurrentState();
+        if (change === 'removed') expect(current.layers[ids.txt]).toBeUndefined();
+        else expect(current.layers[ids.txt]?.locked).toBe(true);
+        expect(oldArea.isConnected).toBe(true);
+        fireEvent.doubleClick(oldArea, { clientX: 33.5 * ZOOM, clientY: 23.5 * ZOOM });
+        expect(textEdit.goToTool).not.toHaveBeenCalled();
+      });
+    }
+  );
+  it('does not switch tools when another document reuses the same layer id', async () => {
+    await mount();
+    const oldArea = area();
+    textEdit.target.mockImplementation((layer: unknown) => ({
+      layerId: (layer as Layer).id,
+      args: { toolName: 'text' },
+    }));
+    textEdit.goToTool.mockClear();
+    act(() => {
+      const current = live().store.getCurrentState();
+      const frame = current.documentFrame ?? { x: 0, y: 0, ...current.totalSize };
+      live().dispatch({
+        type: 'REPLACE_DOCUMENT',
+        payload: {
+          documentId: 'replacement-move-target',
+          history: [
+            {
+              id: 'replacement-open',
+              actionName: OPEN_DOCUMENT_ACTION,
+              layerId: ids.txt,
+              documentSource: { layers: current.layers, size: current.totalSize, frame },
+            },
+          ],
+          historyIndex: 0,
+          updates: {
+            layers: current.layers,
+            activeLayerId: current.activeLayerId,
+            hasImage: true,
+            totalSize: current.totalSize,
+            documentFrame: frame,
+          },
+        },
+      });
+      expect(live().store.getCurrentState().documentId).toBe('replacement-move-target');
+      expect(live().store.getCurrentState().layers[ids.txt]).toBeDefined();
+      expect(oldArea.isConnected).toBe(true);
+      fireEvent.doubleClick(oldArea, { clientX: 33.5 * ZOOM, clientY: 23.5 * ZOOM });
+      expect(textEdit.goToTool).not.toHaveBeenCalled();
+    });
   });
 });

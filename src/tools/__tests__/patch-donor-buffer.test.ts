@@ -4,6 +4,18 @@ import { createPixelCanvasContext } from '../../test/setup.ts';
 import { patch, type PatchToolArgs } from '../patch.ts';
 import { CASE_SIZE, DONOR_CASES, countCopiesOf, fullClonePatch, texture } from './patch-donor-cases.ts';
 
+const solver = vi.hoisted(() => ({ calls: 0 }));
+vi.mock('../../util/poisson-blend.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../util/poisson-blend.ts')>();
+  return {
+    ...actual,
+    solvePoissonCorrection: (...args: Parameters<typeof actual.solvePoissonCorrection>) => {
+      solver.calls += 1;
+      return actual.solvePoissonCorrection(...args);
+    },
+  };
+});
+
 type MockCtx = CanvasRenderingContext2D;
 
 class PixelCanvas {
@@ -144,6 +156,25 @@ describe('patch donor snapshot', () => {
 });
 
 describe('patch donor buffer reference', () => {
+  // PEWORK-2205
+  it('does not solve for a selection wholly off the raster, and does for one that reaches it', () => {
+    const run = (x: number) => {
+      solver.calls = 0;
+      const sourceRect = { x, y: 12, width: 7, height: 6 };
+      patch({ bitmap: bitmapOf(texture(CASE_SIZE)), size: CASE_SIZE })({
+        toolName: 'patch',
+        sourceRect,
+        donorPoint: { x: 7, y: 12 },
+        diffusion: 3,
+      });
+      return solver.calls;
+    };
+
+    expect(run(CASE_SIZE.width)).toBe(0);
+    expect(run(-7)).toBe(0);
+    expect(run(CASE_SIZE.width - 1)).toBe(1);
+  });
+
   it('is not vacuous: an adjacent donor changes the target and nothing outside it', () => {
     const pixels = texture(CASE_SIZE);
     const { sourceRect, donorPoint } = DONOR_CASES[0];

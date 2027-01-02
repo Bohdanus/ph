@@ -1694,6 +1694,53 @@ test.describe('Text tool', () => {
     await expect(layerRows.nth(1).getByTestId('layer-name')).toHaveText(STARTING_LAYER_NAME);
   });
 
+  test('moving a committed text layer leaves its size and font size bit-identical', async ({ page }) => {
+    const box = await canvasBox(page);
+    await setTextToolColor(page, TEXT_COLOR);
+    await dragDraftRect(page, box);
+    await replaceDraftText(page, 'MMMM');
+    await commitDraft(page);
+    await expect(draftOverlay(page)).toHaveCount(0);
+
+    await clickToolButton(page, 'reposition');
+    await expect(page.getByTestId('reposition-hint-text')).toBeVisible();
+    const area = await canvasBox(page);
+    const region = { left: area.x, top: area.y, right: area.x + area.width, bottom: area.y + area.height };
+    // What the renderer was asked for, one string per cached raster, without the position.
+    const rasterInputs = () =>
+      page.evaluate(async () => {
+        const url = '/src/tools/text.ts';
+        const { textRasterCacheHoldings } = (await import(
+          /* @vite-ignore */ url
+        )) as typeof import('../src/tools/text.ts');
+        return textRasterCacheHoldings()
+          .filter((held) => typeof held === 'string')
+          .map((key) => {
+            const { size, fontSize, rect } = JSON.parse(key) as {
+              size: { width: number; height: number };
+              fontSize: number;
+              rect: unknown;
+            };
+            return JSON.stringify([size.width, size.height, fontSize, rect]);
+          });
+      });
+
+    for (let move = 0; move < 5; move += 1) {
+      await expect.poll(() => redBoundsIn(page, region)).not.toBeNull();
+      const ink = (await redBoundsIn(page, region))!;
+      const from = { x: (ink.left + ink.right) / 2, y: (ink.top + ink.bottom) / 2 };
+      await page.mouse.move(from.x, from.y);
+      await page.mouse.down();
+      await page.mouse.move(from.x + 20, from.y + 10, { steps: 4 });
+      await page.mouse.up();
+      await expect.poll(async () => (await redBoundsIn(page, region))?.left ?? 0).toBeGreaterThan(ink.left + 10);
+    }
+
+    const inputs = await rasterInputs();
+    expect(inputs.length).toBeGreaterThan(0);
+    expect([...new Set(inputs)]).toHaveLength(1);
+  });
+
   test('committed text reaches the canvas as foreground pixels inside the dragged rectangle', async ({
     page,
   }, testInfo) => {
