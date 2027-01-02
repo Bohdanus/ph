@@ -493,6 +493,89 @@ describe('useCanvasTouchNavigation', () => {
     expect(toolEvents.ups).toEqual([]);
   });
 
+  it('drops an inactive later contact and drains the real contacts before admitting a fresh gesture', () => {
+    const { tool, surface } = renderHarness();
+    const capture = surface.setPointerCapture.bind(surface);
+    Object.defineProperty(surface, 'setPointerCapture', {
+      configurable: true,
+      value: (id: number) => {
+        if (id === 12) throw new DOMException('Inactive contact', 'NotFoundError');
+        capture(id);
+      },
+    });
+    touchDown(tool, 4, 100, 100);
+    touchDown(tool, 9, 200, 100);
+    touchDown(tool, 12, 300, 100);
+    fireEvent.pointerUp(document.body, { pointerId: 4, pointerType: 'touch' });
+    fireEvent.pointerUp(document.body, { pointerId: 9, pointerType: 'touch' });
+    touchDown(tool, 30, 100, 100);
+    touchUp(tool, 30, 100, 100);
+    expect(toolEvents.downs).toEqual([4, 30]);
+    expect(toolEvents.ups).toEqual([30]);
+    touchDown(tool, 31, 100, 100);
+    touchDown(tool, 32, 200, 100);
+    touchMove(tool, 31, 80, 100);
+    touchMove(tool, 32, 220, 100);
+    expect(state.setViewState).toHaveBeenCalled();
+    expect(toolEvents.downs).toEqual([4, 30, 31]);
+  });
+
+  it.each(['invalid state', 'silent failure'])('drains a live later contact on %s', (failure) => {
+    const { tool, surface } = renderHarness();
+    const capture = surface.setPointerCapture.bind(surface);
+    Object.defineProperty(surface, 'setPointerCapture', {
+      configurable: true,
+      value: (id: number) => {
+        if (id === 12) {
+          if (failure === 'invalid state') throw new DOMException('Live contact', 'InvalidStateError');
+          return;
+        }
+        capture(id);
+      },
+    });
+    touchDown(tool, 4, 100, 100);
+    touchDown(tool, 9, 200, 100);
+    touchDown(tool, 12, 300, 100);
+    fireEvent.pointerUp(document.body, { pointerId: 4, pointerType: 'touch' });
+    fireEvent.pointerUp(document.body, { pointerId: 9, pointerType: 'touch' });
+    touchMove(tool, 12, 320, 100);
+    expect(toolEvents.moves).toEqual([]);
+    fireEvent.pointerUp(document.body, { pointerId: 12, pointerType: 'touch' });
+    touchDown(tool, 30, 100, 100);
+    expect(toolEvents.downs).toEqual([4, 30]);
+  });
+
+  it.each(['pinch', 'pan', 'blocked'])(
+    'suppresses a reused tracked id during %s and abandons its baseline',
+    (phase) => {
+      const { tool, surface } = renderHarness();
+      touchDown(tool, 4, 100, 100);
+      touchDown(tool, 9, 200, 100);
+      if (phase === 'pan') touchUp(surface, 4, 100, 100);
+      if (phase === 'blocked') touchDown(tool, 12, 300, 100);
+      const calls = state.setViewState.mock.calls.length;
+      const allowed = fireEvent.pointerDown(tool, {
+        button: 0,
+        pointerId: 9,
+        pointerType: 'touch',
+        clientX: 240,
+        clientY: 120,
+        cancelable: true,
+      });
+      expect(allowed).toBe(false);
+      touchMove(tool, 9, 300, 170);
+      expect(state.setViewState).toHaveBeenCalledTimes(calls);
+      expect(toolEvents.downs).toEqual([4]);
+      expect(toolEvents.moves).toEqual([]);
+      fireEvent.pointerUp(document.body, { pointerId: 9, pointerType: 'touch' });
+      if (phase !== 'pan') fireEvent.pointerUp(document.body, { pointerId: 4, pointerType: 'touch' });
+      if (phase === 'blocked') fireEvent.pointerUp(document.body, { pointerId: 12, pointerType: 'touch' });
+      touchDown(tool, 30, 100, 100);
+      expect(toolEvents.downs).toEqual([4, 30]);
+      expect(toolEvents.ups).toEqual([]);
+    }
+  );
+
   it('does not call setViewState when pointer capture fails during the capture phase', () => {
     const { tool } = renderHarness();
 
