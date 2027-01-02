@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render } from '@testing-library/react';
+import { act, fireEvent, render } from '@testing-library/react';
 import { EraserToolArea } from '../EraserToolArea.tsx';
 import { readBacking } from '../../../contexts/background-layer.ts';
 import {
@@ -10,13 +10,18 @@ import {
   releaseDocumentGesture,
 } from '../../../hooks/document-gesture.ts';
 import type { Layer, LayersRecord } from '../../../contexts/layer-types.ts';
-import type { Selection } from '../../../contexts/general-types.ts';
+import type { Point, Selection } from '../../../contexts/general-types.ts';
 import type { HistoryItem } from '../../../contexts/history-types.ts';
 import { openPhysicalScope } from '../../../contexts/open-physical-scope.ts';
 
-const updateLayerByToolMock = vi.hoisted(() => vi.fn());
-const tempUpdateLayerMock = vi.hoisted(() => vi.fn());
+const updateLayerByToolMock = vi.hoisted(() =>
+  vi.fn((_params: { id?: string; toolArgs: Record<string, unknown> }) => Promise.resolve(true))
+);
+const tempUpdateLayerMock = vi.hoisted(() =>
+  vi.fn((_params: { id?: string; toolArgs: Record<string, unknown> }) => Promise.resolve(true))
+);
 const cancelLayerPreviewMock = vi.hoisted(() => vi.fn());
+const previewState = vi.hoisted(() => ({ current: {} as Record<string, { layer: unknown }> }));
 const createLayerFromToolMock = vi.hoisted(() => vi.fn());
 const pointerState = vi.hoisted(() => ({ isMouseDown: { current: false }, activePointer: null as number | null }));
 const storeState = vi.hoisted(
@@ -28,10 +33,14 @@ const storeState = vi.hoisted(
     activeSelectionId: string | null;
     backgroundColor: string;
     documentRevision: number;
+    historyIndex: number;
+    branchRevision: number;
     history: HistoryItem[];
   } => ({
     backgroundColor: '#ffffff',
     documentRevision: 1,
+    historyIndex: 0,
+    branchRevision: 0,
     history: [],
     documentFrame: null,
     layers: {},
@@ -74,6 +83,17 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get history() {
         return storeState.history;
       },
+      previewLayers: previewState,
+      getCurrentState: () => ({
+        documentId: 'document',
+        documentRevision: storeState.documentRevision,
+        historyIndex: storeState.historyIndex,
+        branchRevision: storeState.branchRevision,
+        activeLayerId: storeState.activeLayerId,
+        layers: storeState.layers,
+        history: storeState.history,
+        backgroundColor: storeState.backgroundColor,
+      }),
     },
     vi.fn(),
   ],
@@ -87,8 +107,15 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
 vi.mock('../../../contexts/useLayer.ts', () => ({
   useLayers: () => ({
     updateLayerByTool: updateLayerByToolMock,
-    tempUpdateLayer: tempUpdateLayerMock,
-    cancelLayerPreview: cancelLayerPreviewMock,
+    tempUpdateLayer: (params: { id?: string; toolArgs: Record<string, unknown> }) => {
+      const preview = { layer: { id: params.id, toolArgs: params.toolArgs } };
+      if (params.id) previewState.current[params.id] = preview;
+      return tempUpdateLayerMock(params);
+    },
+    cancelLayerPreview: (id?: string) => {
+      cancelLayerPreviewMock(id);
+      if (id) delete previewState.current[id];
+    },
     createLayerFromTool: createLayerFromToolMock,
   }),
 }));
@@ -152,6 +179,12 @@ const renderArea = () => {
   return { toolArea: container.firstElementChild as HTMLDivElement, unmount };
 };
 
+const settleCommit = async () => {
+  await act(async () => {
+    await Promise.resolve();
+  });
+};
+
 const stroke = (toolArea: HTMLDivElement, from: number[], ...to: number[][]) => {
   fireEvent.pointerDown(toolArea, { button: 0, clientX: from[0], clientY: from[1] });
   for (const [clientX, clientY] of to) {
@@ -165,10 +198,15 @@ describe('EraserToolArea', () => {
     updateLayerByToolMock.mockClear();
     tempUpdateLayerMock.mockClear();
     cancelLayerPreviewMock.mockClear();
+    previewState.current = {};
     createLayerFromToolMock.mockClear();
     pointerState.isMouseDown.current = false;
     pointerState.activePointer = null;
     storeState.documentFrame = null;
+    storeState.documentRevision = 1;
+    storeState.historyIndex = 0;
+    storeState.branchRevision = 0;
+    storeState.history = [];
     storeState.layers = { base: makeLayer('base', { x: 0, y: 0, width: 300, height: 200 }) };
     storeState.activeLayerId = 'base';
     storeState.selections = [];
@@ -194,10 +232,9 @@ describe('EraserToolArea', () => {
     expect(createLayerFromToolMock).not.toHaveBeenCalled();
     expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
 
-    // No `id` is passed: the hook's own `= activeLayerId` default is what targets the active layer,
-    // so a commit that named no layer at all is still unambiguously an ACTIVE-LAYER edit.
+    // The target id is captured at press time so a delayed result cannot drift onto a new active layer.
     const [params] = updateLayerByToolMock.mock.calls[0] as [{ id?: unknown; toolArgs: Record<string, unknown> }];
-    expect(params.id).toBeUndefined();
+    expect(params.id).toBe('base');
     expect(params.toolArgs).toMatchObject({ toolName: 'eraser', mode: 'pencil', lineWidth: 10, flow: 100 });
   });
 
@@ -500,6 +537,8 @@ describe('the Background', () => {
     storeState.backgroundColor = '#3366cc';
     storeState.documentRevision = 1;
     storeState.history = [blankEntry(1)];
+    storeState.historyIndex = 0;
+    storeState.branchRevision = 0;
     toolState.toolArgs = { toolName: 'eraser', mode: 'brush', alpha: 1, color: '#000000', lineWidth: 10, points: [] };
   });
 
@@ -969,17 +1008,19 @@ describe('EraserToolArea straight line', () => {
     return calls.map(([params]) => params.toolArgs.points);
   };
 
-  it('commits one straight stroke between the first press and the Shift-click, and nothing else', () => {
+  it('commits one straight stroke between the first press and the Shift-click, and nothing else', async () => {
     const { toolArea } = renderArea();
 
     // The arming press: an ordinary stroke, which is also the anchor the line starts from.
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 20, clientY: 30 });
     fireEvent.pointerUp(toolArea, { button: 0, clientX: 20, clientY: 30 });
+    await settleCommit();
     expect(committedPoints()).toEqual([[{ x: 20, y: 30 }]]);
 
     // The Shift-click: two points, not one, and the whole path between them.
     fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
     fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    await settleCommit();
 
     expect(committedPoints()).toEqual([
       [{ x: 20, y: 30 }],
@@ -990,11 +1031,12 @@ describe('EraserToolArea straight line', () => {
     ]);
   });
 
-  it('does not start a freehand stroke on the Shift-click, so a held pointer cannot bend the line', () => {
+  it('does not start a freehand stroke on the Shift-click, so a held pointer cannot bend the line', async () => {
     const { toolArea } = renderArea();
 
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 20, clientY: 30 });
     fireEvent.pointerUp(toolArea, { button: 0, clientX: 20, clientY: 30 });
+    await settleCommit();
     updateLayerByToolMock.mockClear();
     tempUpdateLayerMock.mockClear();
 
@@ -1013,13 +1055,15 @@ describe('EraserToolArea straight line', () => {
     ]);
   });
 
-  it('clears the anchor afterwards, so a third click starts a new gesture rather than a second line', () => {
+  it('clears the anchor afterwards, so a third click starts a new gesture rather than a second line', async () => {
     const { toolArea } = renderArea();
 
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 20, clientY: 30 });
     fireEvent.pointerUp(toolArea, { button: 0, clientX: 20, clientY: 30 });
+    await settleCommit();
     fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
     fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    await settleCommit();
     updateLayerByToolMock.mockClear();
 
     fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 60, clientY: 90 });
@@ -1030,11 +1074,12 @@ describe('EraserToolArea straight line', () => {
     expect(committedPoints()).toEqual([[{ x: 60, y: 90 }]]);
   });
 
-  it('restores the last committed anchor when a later stroke is cancelled', () => {
+  it('restores the last committed anchor when a later stroke is cancelled', async () => {
     const { toolArea } = renderArea();
 
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 30 });
     fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, clientX: 20, clientY: 30 });
+    await settleCommit();
     updateLayerByToolMock.mockClear();
 
     fireEvent.pointerDown(toolArea, { button: 0, pointerId: 2, clientX: 90, clientY: 90 });
@@ -1053,13 +1098,15 @@ describe('EraserToolArea straight line', () => {
     ]);
   });
 
-  it('an unshifted press re-anchors, so the line starts from the last place the user clicked', () => {
+  it('an unshifted press re-anchors, so the line starts from the last place the user clicked', async () => {
     const { toolArea } = renderArea();
 
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 20, clientY: 30 });
     fireEvent.pointerUp(toolArea, { button: 0, clientX: 20, clientY: 30 });
+    await settleCommit();
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 90, clientY: 90 });
     fireEvent.pointerUp(toolArea, { button: 0, clientX: 90, clientY: 90 });
+    await settleCommit();
     updateLayerByToolMock.mockClear();
 
     fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
@@ -1073,13 +1120,14 @@ describe('EraserToolArea straight line', () => {
     ]);
   });
 
-  it('converts the line into the layer frame, like every other point the tool commits', () => {
+  it('converts the line into the layer frame, like every other point the tool commits', async () => {
     storeState.layers = { base: makeLayer('base', { x: 30, y: 20, width: 300, height: 200 }) };
     storeState.activeLayerId = 'base';
     const { toolArea } = renderArea();
 
     fireEvent.pointerDown(toolArea, { button: 0, clientX: 40, clientY: 50 });
     fireEvent.pointerUp(toolArea, { button: 0, clientX: 40, clientY: 50 });
+    await settleCommit();
     updateLayerByToolMock.mockClear();
 
     fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
@@ -1108,6 +1156,228 @@ describe('EraserToolArea straight line', () => {
         { x: 60, y: 70 },
       ],
     ]);
+  });
+
+  it('keeps the previous accepted anchor when an ordinary stroke is refused', async () => {
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+
+    updateLayerByToolMock.mockResolvedValueOnce(false);
+    stroke(toolArea, [90, 90]);
+    await settleCommit();
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+
+    const [params] = updateLayerByToolMock.mock.calls[2] as [{ toolArgs: { points: Point[] } }];
+    expect(params.toolArgs.points).toEqual([
+      { x: 20, y: 20 },
+      { x: 200, y: 130 },
+    ]);
+  });
+
+  it('keeps the previous accepted anchor and retires the preview when a commit throws', async () => {
+    const { toolArea } = renderArea();
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+
+    updateLayerByToolMock.mockImplementationOnce(() => {
+      throw new Error('commit failed before publication');
+    });
+    stroke(toolArea, [90, 90]);
+    await settleCommit();
+
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+
+    const [params] = updateLayerByToolMock.mock.calls[2] as [{ toolArgs: { points: Point[] } }];
+    expect(params.toolArgs.points).toEqual([
+      { x: 20, y: 20 },
+      { x: 200, y: 130 },
+    ]);
+    expect(cancelLayerPreviewMock).toHaveBeenCalledWith('base');
+  });
+
+  it('keeps the previous accepted anchor when a Shift line is refused', async () => {
+    const { toolArea } = renderArea();
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+
+    updateLayerByToolMock.mockResolvedValueOnce(false);
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 90, clientY: 90 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 90, clientY: 90 });
+    await settleCommit();
+
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+
+    const [params] = updateLayerByToolMock.mock.calls[2] as [{ toolArgs: { points: Point[] } }];
+    expect(params.toolArgs.points).toEqual([
+      { x: 20, y: 20 },
+      { x: 200, y: 130 },
+    ]);
+  });
+
+  it('retires a late refused preview when a newer Shift gesture leaves that preview untouched', async () => {
+    const { toolArea } = renderArea();
+    let resolvePending!: (accepted: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => {
+      resolvePending = resolve;
+    });
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+
+    updateLayerByToolMock.mockReturnValueOnce(pending);
+    stroke(toolArea, [90, 90]);
+    const refusedPreview = previewState.current.base;
+    expect(refusedPreview).toBeDefined();
+
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    await settleCommit();
+    expect(previewState.current.base).toBe(refusedPreview);
+
+    resolvePending(false);
+    await settleCommit();
+
+    expect(cancelLayerPreviewMock).toHaveBeenCalledWith('base');
+    expect(previewState.current.base).toBeUndefined();
+  });
+
+  it('preserves a newer preview when an older refused commit settles late', async () => {
+    const { toolArea } = renderArea();
+    let resolvePending!: (accepted: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => {
+      resolvePending = resolve;
+    });
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+    updateLayerByToolMock.mockReturnValueOnce(pending);
+    stroke(toolArea, [90, 90]);
+    const refusedPreview = previewState.current.base;
+
+    stroke(toolArea, [150, 100]);
+    await settleCommit();
+    const newerPreview = previewState.current.base;
+    expect(newerPreview).toBeDefined();
+    expect(newerPreview).not.toBe(refusedPreview);
+
+    resolvePending(false);
+    await settleCommit();
+
+    expect(previewState.current.base).toBe(newerPreview);
+    expect(cancelLayerPreviewMock).not.toHaveBeenCalled();
+  });
+
+  it('retires its exact refused preview on unmount before the commit settles', async () => {
+    const { toolArea, unmount } = renderArea();
+    let resolvePending!: (accepted: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => {
+      resolvePending = resolve;
+    });
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+    updateLayerByToolMock.mockReturnValueOnce(pending);
+    stroke(toolArea, [90, 90]);
+    expect(previewState.current.base).toBeDefined();
+
+    unmount();
+    expect(previewState.current.base).toBeUndefined();
+    resolvePending(false);
+    await settleCommit();
+    expect(previewState.current.base).toBeUndefined();
+  });
+
+  it('does not let a late accepted result move the anchor after a newer gesture', async () => {
+    const { toolArea } = renderArea();
+    let resolvePending!: (accepted: boolean) => void;
+    const pending = new Promise<boolean>((resolve) => {
+      resolvePending = resolve;
+    });
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+
+    updateLayerByToolMock.mockReturnValueOnce(pending);
+    stroke(toolArea, [90, 90]);
+
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    await settleCommit();
+
+    resolvePending(true);
+    await settleCommit();
+
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 60, clientY: 80 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 60, clientY: 80 });
+
+    const [params] = updateLayerByToolMock.mock.calls[3] as [{ toolArgs: { points: Point[] } }];
+    expect(params.toolArgs.points).toEqual([{ x: 60, y: 80 }]);
+  });
+
+  it('drops an accepted anchor when a same-id layer is replaced before the next press', async () => {
+    const { container, rerender, unmount } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+
+    const replacement = makeLayer('base', { x: 0, y: 0, width: 300, height: 200 });
+    replacement.bitmap = { width: 300, height: 200 } as never;
+    storeState.layers = { base: replacement };
+    storeState.historyIndex += 1;
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+
+    const [params] = updateLayerByToolMock.mock.calls[1] as [{ toolArgs: { points: Point[] } }];
+    expect(params.toolArgs.points).toEqual([{ x: 200, y: 130 }]);
+    unmount();
+  });
+
+  it('cancels a held stroke when the active id is replaced at the same history boundary', async () => {
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+    fireEvent.pointerDown(toolArea, { button: 0, pointerId: 2, clientX: 90, clientY: 90 });
+    expect(tempUpdateLayerMock).toHaveBeenCalled();
+
+    const replacement = makeLayer('base', { x: 0, y: 0, width: 300, height: 200 });
+    replacement.bitmap = { width: 300, height: 200 } as never;
+    storeState.layers = { base: replacement };
+    storeState.historyIndex += 1;
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerUp(toolArea, { button: 0, pointerId: 2, clientX: 90, clientY: 90 });
+
+    expect(updateLayerByToolMock).toHaveBeenCalledTimes(1);
+    expect(cancelLayerPreviewMock).toHaveBeenCalledWith('base');
+  });
+
+  it('drops an accepted anchor when a different layer becomes active', async () => {
+    const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
+    const toolArea = container.firstElementChild as HTMLDivElement;
+
+    stroke(toolArea, [20, 20]);
+    await settleCommit();
+
+    storeState.layers = {
+      base: storeState.layers.base!,
+      other: makeLayer('other', { x: 0, y: 0, width: 300, height: 200 }),
+    };
+    storeState.activeLayerId = 'other';
+    rerender(<EraserToolArea className="test-eraser-area" />);
+    fireEvent.pointerDown(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+    fireEvent.pointerUp(toolArea, { button: 0, shiftKey: true, clientX: 200, clientY: 130 });
+
+    const [params] = updateLayerByToolMock.mock.calls[1] as [{ toolArgs: { points: Point[] } }];
+    expect(params.toolArgs.points).toEqual([{ x: 200, y: 130 }]);
   });
 });
 
@@ -1218,12 +1488,15 @@ describe('EraserToolArea at 0% opacity (PEWORK-2232)', () => {
   const release = (area: HTMLElement, x: number, y: number) =>
     fireEvent.pointerUp(area, { button: 0, clientX: x, clientY: y });
 
-  it.each(['brush', 'pencil'])('%s starts no gesture, and keeps the line anchor it had', (mode) => {
+  it.each(['brush', 'pencil'])('%s starts no gesture, and keeps the line anchor it had', async (mode) => {
     toolState.toolArgs = tool(mode, 1);
     const { container, rerender } = render(<EraserToolArea className="test-eraser-area" />);
     const area = container.firstElementChild as HTMLDivElement;
     press(area, 20, 30);
     release(area, 20, 30);
+    // The Shift anchor is published only after the accepted tool receipt settles.
+    // This test uses a mock commit, so wait before changing tool opacity.
+    await settleCommit();
     updateLayerByToolMock.mockClear();
     tempUpdateLayerMock.mockClear();
 
