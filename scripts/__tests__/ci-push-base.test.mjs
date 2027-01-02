@@ -189,18 +189,18 @@ describe('resolvePushBases', () => {
       warn,
     });
 
-  it('reads the exact attempt for attribution and the latest jobs for the range', () => {
+  it('reads the exact listed attempt for attribution and for the range', () => {
     const asked = [];
     const result = resolve({
       success: [run(6, 'success', { run_attempt: 3 })],
-      completed: [run(7, 'failure')],
-      jobs: (path) => (asked.push(path), path.includes('/attempts/') ? gate('success') : rangeJobs()),
+      completed: [run(7, 'failure', { run_attempt: 2 })],
+      jobs: (path) => (asked.push(path), path.includes('/runs/6/') ? gate('success') : rangeJobs()),
     });
     expect(result.attribution).toEqual({ sha: sha(6), runId: '6', runAttempt: 3 });
     expect(result.range().base).toBe(sha(7));
     expect(asked).toEqual([
       'repos/o/r/actions/runs/6/attempts/3/jobs?per_page=100',
-      'repos/o/r/actions/runs/7/jobs?per_page=100',
+      'repos/o/r/actions/runs/7/attempts/2/jobs?per_page=100',
     ]);
   });
 

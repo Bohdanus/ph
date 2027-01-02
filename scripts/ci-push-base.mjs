@@ -116,7 +116,7 @@ export function resolvePushBases({ repo, before, api, isAncestor, floor, warn })
       before,
       runs: pushRuns('completed'),
       isAncestor,
-      checksPassed: (run) => rangeChecksPassed(jobs(run.id)),
+      checksPassed: (run) => rangeChecksPassed(jobs(`${run.id}/attempts/${run.run_attempt}`)),
       floor,
     });
   return { attribution, range };
