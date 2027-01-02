@@ -9,6 +9,7 @@ import {
   type TextToolArgs,
 } from '../tools/text.ts';
 import { normalizeHex } from './color.ts';
+import { MAX_AFFINE_PIXELS } from './raster-limits.ts';
 import { TEXT_PADDING } from './constants.ts';
 import { documentToCanvasPos, type DocumentFrame } from '../contexts/document-frame.ts';
 import type { Ctx2D, Point, Pos, RectXY, Size, RectXYSorted } from '../contexts/general-types.ts';
@@ -166,19 +167,23 @@ export function keepTurnedBoxStill(before: RectXY, after: RectXY, angle: number)
   return { x1: after.x1 + dx, y1: after.y1 + dy, x2: after.x2 + dx, y2: after.y2 + dy };
 }
 
-/** The pixels a turned text raster may always ask for, however small the document. */
-const TURNED_TEXT_RASTER_FLOOR = 1 << 20;
+/**
+ * Whether a text raster of this size may be allocated. A long line turned between the quarters covers far more pixels
+ * than it paints, so a turned one is held to what one materialization may ask for.
+ */
+export function turnedTextRasterFits(size: Size, angle: number, backingScale: number): boolean {
+  return (
+    angle % 360 === 0 ||
+    Math.ceil(size.width * backingScale) * Math.ceil(size.height * backingScale) <= MAX_AFFINE_PIXELS
+  );
+}
 
 /**
  * The canvas-space box a text layer's raster has to cover: the box the text is laid out in, or, turned about its centre,
  * the whole pixels around it as it is drawn. A linear transform is measured from the layer's origin, so `origin` keeps
  * that corner and only the far edges move.
- *
- * A long line turned between the quarters covers far more pixels than it paints. Past the document's own size, the box's
- * own, and a floor for small documents, the raster keeps the unturned size (at `origin`, if given), which cuts the text as
- * it always did rather than ask for that backing.
  */
-export function textRasterBox(box: RectXY, angle: number, document: Size, origin: Point | null = null): RectXY {
+export function textRasterBox(box: RectXY, angle: number, origin: Point | null = null): RectXY {
   const sorted = sortRect(box);
   if (angle % 360 === 0) return sorted;
   const center = rectCenter(sorted);
@@ -196,15 +201,7 @@ export function textRasterBox(box: RectXY, angle: number, document: Size, origin
   const y1 = origin ? origin.y : Math.floor(Math.min(...ys) + slack);
   const x2 = Math.max(Math.ceil(Math.max(...xs) - slack), x1 + 1);
   const y2 = Math.max(Math.ceil(Math.max(...ys) - slack), y1 + 1);
-  const width = sorted.x2 - sorted.x1;
-  const height = sorted.y2 - sorted.y1;
-  const limit = Math.max(document.width * document.height, width * height, TURNED_TEXT_RASTER_FLOOR);
-  // Measured before rounding out to whole pixels, so a quarter turn never counts as more than its own box.
-  const covered =
-    Math.max(0, Math.max(...xs) - (origin?.x ?? Math.min(...xs))) *
-    Math.max(0, Math.max(...ys) - (origin?.y ?? Math.min(...ys)));
-  if (covered <= limit * (1 + slack)) return { x1, y1, x2, y2 };
-  return origin ? { x1: origin.x, y1: origin.y, x2: origin.x + width, y2: origin.y + height } : sorted;
+  return { x1, y1, x2, y2 };
 }
 
 export function angleFromCenter(center: Point, point: Point): number {

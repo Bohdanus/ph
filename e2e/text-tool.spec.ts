@@ -3239,6 +3239,42 @@ test.describe('Text tool', () => {
     await expect.poll(async () => samePixels(await canvasImage('turned-line-redone'), committed)).toBe(true);
   });
 
+  test('a turned line too large to draw is refused, and the draft survives to be shortened', async ({ page }) => {
+    const layerRows = page.getByTitle('Drag to reorder');
+    const layerCount = await layerRows.count();
+    const box = await canvasBox(page);
+    await page.mouse.click(box.x + CLICK_POINT.x, box.y + CLICK_POINT.y);
+    await replaceDraftText(page, 'MMMMMMMMMMMMMMMMMMMM');
+    const overlay = await settledDraftOverlayBox(page);
+
+    // Between the quarters, by dragging the grip part of the way along its circle.
+    const centerX = overlay.x + overlay.width / 2;
+    const centerY = overlay.y + overlay.height / 2;
+    const radius = centerY - (overlay.y - 36);
+    await page.mouse.move(centerX, centerY - radius);
+    await page.mouse.down();
+    await page.mouse.move(centerX + radius * Math.SQRT1_2, centerY - radius * Math.SQRT1_2, { steps: 12 });
+    await page.mouse.up();
+    const rotation = async () => Number(await page.locator('.cursor-text').getAttribute('data-rotation'));
+    await expect.poll(rotation, { message: 'the draft was not turned' }).toBeGreaterThan(5);
+    expect(await rotation()).toBeLessThan(85);
+
+    const size = page.locator('#font-size-input');
+    await size.fill('1296');
+    await size.press('Enter');
+    await commitDraft(page);
+
+    await expect(page.getByTestId('footer-command-status')).toContainText('too large to draw');
+    await expect(draftOverlay(page), 'the refused draft was lost').toHaveText('MMMMMMMMMMMMMMMMMMMM');
+    await expect(layerRows).toHaveCount(layerCount);
+
+    await size.fill('24');
+    await size.press('Enter');
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'a line that fits was not committed').toHaveCount(0);
+    await expect(layerRows).toHaveCount(layerCount + 1);
+  });
+
   test('Apply preserves the committed text angle and resets the next placement to zero degrees', async ({ page }) => {
     const box = await canvasBox(page);
     const layerRows = page.getByTitle('Drag to reorder');

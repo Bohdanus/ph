@@ -1,6 +1,12 @@
 import React, { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react';
 import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
-import { calculateNewRect, canvasRectToLocal as toLocal, sortedRectToPos, textRasterBox } from '../../../util/rect.ts';
+import {
+  calculateNewRect,
+  canvasRectToLocal as toLocal,
+  sortedRectToPos,
+  textRasterBox,
+  turnedTextRasterFits,
+} from '../../../util/rect.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
@@ -18,7 +24,8 @@ import {
   textLayerEditTarget,
 } from '../../../contexts/text-layer-edit.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../../hooks/command-status-store.ts';
-import type { RasterCommandRefusal } from '../../../hooks/raster-command-refusal.ts';
+import { TURNED_TEXT_TOO_LARGE, type RasterCommandRefusal } from '../../../hooks/raster-command-refusal.ts';
+import { useDevicePixelRatio } from '../../../hooks/useDevicePixelRatio.ts';
 import { convertTextKind } from '../../../tools/textConvert.ts';
 import { isDocumentGestureOpen } from '../../../hooks/document-gesture.ts';
 import { isTextToolArgs } from '../../../util/typeGuards.ts';
@@ -63,6 +70,7 @@ const Text: React.FC<{}> = () => {
     },
   ] = useStore();
   const { createLayerFromTool, replaceLayerSource, cancelLayerPreview } = useLayers();
+  const dpr = useDevicePixelRatio();
   const { toolArgs, setToolArgs: onChange, toolArgsSourceRevision, getToolArgsForCommit } = useCurrentTool();
   const appliedArgsRef = useRef<typeof toolArgs | null>(null);
   /**
@@ -369,7 +377,7 @@ const Text: React.FC<{}> = () => {
     if (!isValidTextRect(measuredRect)) return;
     const frame = currentDocumentFrame ?? documentFrameFromSize(totalSize);
     const keptOrigin = pinnedRasterOrigin(activeTextLayer ?? undefined, measuredRect);
-    const localPos = sortedRectToPos(textRasterBox(measuredRect, commitArgs.angle ?? 0, frame, keptOrigin));
+    const localPos = sortedRectToPos(textRasterBox(measuredRect, commitArgs.angle ?? 0, keptOrigin));
     const pos = canCommitEmptyEdit && activeTextLayer ? activeTextLayer.pos : canvasToDocumentPos(localPos, frame);
     const { editingLayerId: _editingLayerId, ...persistedArgs } = commitArgs;
     void _editingLayerId;
@@ -381,6 +389,10 @@ const Text: React.FC<{}> = () => {
     };
     const editsActiveLayer =
       activeTextLayer !== null && (Boolean(editingLayerId) || startsAtTextOrigin(activeTextLayer, measuredRect, frame));
+    // Asked here too, so Apply names the reason: an edit redraws at scale 1, a new layer at the screen's.
+    if (!turnedTextRasterFits(pos, commitArgs.angle ?? 0, editsActiveLayer ? 1 : dpr)) {
+      return reportCommandRefusal(TURNED_TEXT_TOO_LARGE, scope);
+    }
     if (editsActiveLayer && activeLayer && activeTextLayer) {
       // Layer-LOCAL rect, as the create arm stores it and as the creator renders it: the raster is
       // built at `pos` size and the type is drawn at the rect's own coordinates. An unreduced

@@ -13,6 +13,7 @@ import {
   angleFromCenter,
   rectCenter,
   textRasterBox,
+  turnedTextRasterFits,
   rotatePointAround,
 } from '../rect.ts';
 import type { RectXY, RectXYSorted, Pos, Size } from '../../contexts/general-types.ts';
@@ -1185,13 +1186,28 @@ describe('calculateNewRect', () => {
     expect(result.x2).toBe(300 + 2 * TEXT_PADDING);
   });
 
+  describe('turnedTextRasterFits', () => {
+    // 8192 square is exactly what one materialization may ask for.
+    const limit = { width: 8192, height: 8192 };
+
+    it('holds a turned raster to one materialization, counting the backing scale', () => {
+      expect(turnedTextRasterFits(limit, 45, 1)).toBe(true);
+      expect(turnedTextRasterFits({ width: 8192.5, height: 8192 }, 45, 1)).toBe(false);
+      expect(turnedTextRasterFits(limit, 45, 2)).toBe(false);
+      expect(turnedTextRasterFits({ width: 80, height: 10_000 }, 90, 2)).toBe(true);
+    });
+
+    it.each([0, 360, -360])('leaves an upright raster (%i) to the limits it already has', (angle) => {
+      expect(turnedTextRasterFits({ width: 20_000, height: 20_000 }, angle, 2)).toBe(true);
+    });
+  });
+
   describe('the raster box of a text layer', () => {
     const line = { x1: 100, y1: 200, x2: 400, y2: 240 };
-    const page = { width: 800, height: 600 };
 
     it('is the box itself while it is upright', () => {
       for (const angle of [0, 360, -360]) {
-        expect(textRasterBox({ x1: 400.5, y1: 240, x2: 100.25, y2: 200 }, angle, page)).toEqual({
+        expect(textRasterBox({ x1: 400.5, y1: 240, x2: 100.25, y2: 200 }, angle)).toEqual({
           x1: 100.25,
           y1: 200,
           x2: 400.5,
@@ -1202,12 +1218,12 @@ describe('calculateNewRect', () => {
 
     it('stands up with a quarter turn, on the same centre and in whole pixels', () => {
       for (const angle of [90, -90, 270]) {
-        expect(textRasterBox(line, angle, page)).toEqual({ x1: 230, y1: 70, x2: 270, y2: 370 });
+        expect(textRasterBox(line, angle)).toEqual({ x1: 230, y1: 70, x2: 270, y2: 370 });
       }
     });
 
     it('holds every corner of a box turned between the quarters', () => {
-      const box = textRasterBox(line, 30, page);
+      const box = textRasterBox(line, 30);
 
       for (const corner of [
         { x: 100, y: 200 },
@@ -1224,39 +1240,7 @@ describe('calculateNewRect', () => {
     });
 
     it('keeps the corner a transform is measured from', () => {
-      expect(textRasterBox(line, 90, page, { x: 100, y: 200 })).toEqual({ x1: 100, y1: 200, x2: 270, y2: 370 });
-    });
-
-    it('leaves a box unturned when turning it would ask for more pixels than the document holds', () => {
-      const long = { x1: 0, y1: 200, x2: 10000, y2: 280 };
-
-      expect(textRasterBox(long, 45, page)).toEqual(long);
-      // A quarter turn asks for no more than the line itself.
-      expect(textRasterBox(long, 90, page)).toEqual({ x1: 4960, y1: -4760, x2: 5040, y2: 5240 });
-      // A document that large has room for it.
-      expect(textRasterBox(long, 45, { width: 8000, height: 8000 })).not.toEqual(long);
-    });
-
-    it('turns a line larger than the document and the floor by a quarter, whole pixels and all', () => {
-      // 1,073,148 pixels: over 800 x 600 and over the floor, and rounding out adds a column and a row.
-      const wide = { x1: 0, y1: 0, x2: 2900.4, y2: 370 };
-      const turned = textRasterBox(wide, 90, page);
-
-      expect(turned.x2 - turned.x1).toBeLessThan(372);
-      expect(turned.y2 - turned.y1).toBeGreaterThanOrEqual(2900);
-    });
-
-    it('turns a short line on a document smaller than it', () => {
-      const short = { x1: 0, y1: 0, x2: 500, y2: 40 };
-      const turned = textRasterBox(short, 45, { width: 100, height: 100 });
-
-      expect(turned.y2 - turned.y1).toBeGreaterThan(300);
-    });
-
-    it('keeps a transform origin where it is when the box is too large to turn', () => {
-      const long = { x1: 0, y1: 200, x2: 10000, y2: 280 };
-
-      expect(textRasterBox(long, 45, page, { x: 30, y: -50 })).toEqual({ x1: 30, y1: -50, x2: 10030, y2: 30 });
+      expect(textRasterBox(line, 90, { x: 100, y: 200 })).toEqual({ x1: 100, y1: 200, x2: 270, y2: 370 });
     });
   });
 

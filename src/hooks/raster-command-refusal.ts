@@ -62,6 +62,11 @@ export type RasterCommandResult = Readonly<{ ok: true }> | Readonly<{ ok: false;
 
 export const RASTER_COMMAND_OK: RasterCommandResult = Object.freeze({ ok: true });
 
+export const TURNED_TEXT_TOO_LARGE: RasterCommandRefusal = Object.freeze({
+  code: 'commit-refused',
+  message: 'Turned text this long is too large to draw. Shorten it, or turn it to a right angle.',
+});
+
 const COMMAND_LABELS: Record<RasterCommand, string> = {
   invert: 'Invert',
   curves: 'Curves',
