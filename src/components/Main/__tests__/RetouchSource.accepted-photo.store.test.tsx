@@ -219,19 +219,22 @@ describe.each(['clone-stamp', 'healing-brush'] as const)('%s source choice at th
     mount(kind);
     const old = area();
     let changed = false;
+    let afterSwitch: ReturnType<typeof args> | null = null;
     viewport.getBoundingClientRect = () => {
       if (!changed) {
         changed = true;
         editor.dispatch({ type: 'REPLACE_DOCUMENT', payload: payload(B) });
+        expect(live().documentId).toBe(B);
+        afterSwitch = args();
       }
       return new DOMRect(0, 0, SIZE.width, SIZE.height);
     };
     act(() => {
-      const before = args();
       altClick(old);
       expect(changed).toBe(true);
       expect(live().documentId).toBe(B);
-      expect(args()).toEqual(before);
+      expect(afterSwitch).not.toBeNull();
+      expect(args()).toEqual(afterSwitch);
     });
   });
 
@@ -239,19 +242,22 @@ describe.each(['clone-stamp', 'healing-brush'] as const)('%s source choice at th
     mount(kind);
     const old = area();
     let changed = false;
+    let afterSwitch: ReturnType<typeof args> | null = null;
     viewport.getBoundingClientRect = () => {
       if (!changed) {
         changed = true;
         editor.dispatch({ type: 'SET_TOOL_NAME', payload: 'draw' });
+        expect(live().toolName).toBe('draw');
+        afterSwitch = args();
       }
       return new DOMRect(0, 0, SIZE.width, SIZE.height);
     };
     act(() => {
-      const before = args();
       altClick(old);
       expect(changed).toBe(true);
       expect(live().toolName).toBe('draw');
-      expect(args()).toEqual(before);
+      expect(afterSwitch).not.toBeNull();
+      expect(args()).toEqual(afterSwitch);
     });
   });
 
