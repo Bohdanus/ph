@@ -32,6 +32,10 @@
  * and it is asked again once what held the page lets go. The hold covers the synchronous start only. Kept until the
  * encoder answers, it would refuse a switch, a close and an Open.
  *
+ * WHAT THE ENCODER OWES (PEWORK-2381). Its canvas and decoded bitmap are retired through the page: a reset or close that
+ * does not take stays owed, and `pageStart` starts nothing more until a retry confirms it. A Blob is decoded after the
+ * start's hold has gone, so the page is asked again before the canvas is made; a deferred request stays due.
+ *
  * TURNS (PEWORK-1471). The encoder takes the due photo that has waited longest. A photo joins the back of the line when
  * it is opened and again when its own encode settles (published, stale or failed), so one that is edited faster than it
  * encodes cannot hold the others back. THE BOUND: with N photos open, a photo that is due and stays due starts after at
@@ -40,9 +44,9 @@
  */
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { pageView } from '../../contexts/open-physical-scope.ts';
-import { releaseCanvas } from '../../util/release-canvas.ts';
+import { retireScratch } from '../../contexts/retire-scratch.ts';
 
-export { releaseCanvas };
+export { releaseCanvas } from '../../util/release-canvas.ts';
 
 /** Longest edge of a thumbnail. A 88 px cell magnified 1.5x on a 2x display needs 264 device px; 256 is enough. */
 export const THUMBNAIL_MAX_EDGE = 256;
@@ -113,6 +117,13 @@ export type ThumbnailDeps = {
   revokeObjectURL: (url: string) => void;
 };
 
+/** The page was taken while a Blob was being decoded. Not a failure of the picture: the request stays due. */
+class ThumbnailDeferred extends Error {
+  constructor() {
+    super('Thumbnail deferred: the page is busy');
+  }
+}
+
 /**
  * Decodes (a Blob) or draws (a canvas or bitmap) `source` at thumbnail size and encodes it. Exported so its resource
  * handling can be tested with stubbed browser calls; the cache reaches it only through `BROWSER_DEPS`.
@@ -129,6 +140,11 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
   }
   let canvas: HTMLCanvasElement | null = null;
   try {
+    const page = pageView();
+    // A canvas source is drawn inside the caller's own hold. After a decode there is none.
+    if (bitmap && (page.releaseExecuting() || page.hasUnsettledMemory() || page.heavyHeld())) {
+      throw new ThumbnailDeferred();
+    }
     canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
@@ -146,11 +162,14 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
       );
     });
   } finally {
-    if (canvas) releaseCanvas(canvas);
-    try {
-      bitmap?.close();
-    } catch {
-      // The encode result stays authoritative if bitmap cleanup fails.
+    if (canvas) retireScratch(canvas);
+    // A close that throws is owed, not reported: the encode's own result or error stands.
+    const decoded = bitmap;
+    if (decoded) {
+      pageView().retire(decoded, () => {
+        decoded.close();
+        return true;
+      });
     }
   }
 }
@@ -356,8 +375,11 @@ export class ThumbnailCache {
         entry.failedVersion = undefined;
         this.publish();
       }
-    } catch {
-      if (generation === this.generation && this.entries.get(id) === entry) entry.failedVersion = version;
+    } catch (error) {
+      if (generation === this.generation && this.entries.get(id) === entry) {
+        if (error instanceof ThumbnailDeferred) entry.ready = true;
+        else entry.failedVersion = version;
+      }
     } finally {
       try {
         giveBack?.();

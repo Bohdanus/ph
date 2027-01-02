@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { pageView, resetOpenPhysicalScopeForTests } from '../../../contexts/open-physical-scope.ts';
 import {
   REFRESH_DEBOUNCE_MS,
   THUMBNAIL_MAX_EDGE,
@@ -768,6 +769,7 @@ describe('renderInBrowser resource handling (stubbed browser calls)', () => {
   }
 
   afterEach(() => {
+    resetOpenPhysicalScopeForTests();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -789,7 +791,8 @@ describe('renderInBrowser resource handling (stubbed browser calls)', () => {
 
   it.each([false, true])(
     'retires encoder scratch only after the Blob settles (width reset throws: %s)',
-    async (refuseWidth) => {
+    async (refused) => {
+      let refuseWidth = refused;
       const { canvas, createImageBitmapStub } = stubBrowser();
       const source = { width: 256, height: 128, close: vi.fn() };
       const resets: string[] = [];
@@ -829,6 +832,10 @@ describe('renderInBrowser resource handling (stubbed browser calls)', () => {
       expect([source.width, source.height]).toEqual([256, 128]);
       expect(source.close).not.toHaveBeenCalled();
       expect(createImageBitmapStub).not.toHaveBeenCalled();
+      // The refused side is owed to the page (PEWORK-2381); give it back so the next case starts clean.
+      expect(pageView().hasUnsettledMemory()).toBe(refuseWidth);
+      refuseWidth = false;
+      expect(pageView().retryUnsettledMemory()).toBe(false);
     }
   );
 
@@ -851,6 +858,9 @@ describe('renderInBrowser resource handling (stubbed browser calls)', () => {
 
       expect(bitmap.close).toHaveBeenCalledOnce();
       expect([canvas.width, canvas.height]).toEqual([0, 0]);
+      // The close that threw is owed to the page until it succeeds.
+      bitmap.close.mockImplementation(() => {});
+      expect(pageView().retryUnsettledMemory()).toBe(false);
     }
   );
 
