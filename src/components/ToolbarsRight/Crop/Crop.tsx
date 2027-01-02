@@ -44,22 +44,31 @@ const overlayLabels: Record<CropOverlayType, string> = {
 function GridDivisionsInput({
   divisions,
   documentId,
+  revision,
   onDivisions,
 }: {
   divisions: number;
   documentId: string;
+  /** `toolArgsSourceRevision`: moves when the args are loaded from somewhere other than this bar. */
+  revision: number;
   onDivisions: (next: number) => void;
 }) {
-  const [draft, setDraft] = useState<{ text: string; divisions: number; documentId: string } | null>(null);
+  const [draft, setDraft] = useState<{ text: string; divisions: number; documentId: string; revision: number } | null>(
+    null
+  );
   // Read by the blur that closing Settings causes, before the render that would drop the draft.
   const draftRef = useRef(draft);
-  const isCurrent = (entry: typeof draft) => entry?.divisions === divisions && entry.documentId === documentId;
+  const isCurrent = (entry: typeof draft) =>
+    entry?.divisions === divisions && entry.documentId === documentId && entry.revision === revision;
   const keep = (next: typeof draft) => {
     draftRef.current = next;
     setDraft(next);
   };
+  // Dropped, not only ignored, so the text cannot come back if the accepted count later returns.
+  if (draft && !isCurrent(draft)) setDraft(null);
   const settle = () => {
-    const pending = draftRef.current;
+    // The state says whether a drop has happened, the ref whether Escape has: neither alone covers both.
+    const pending = draft && draftRef.current;
     keep(null);
     if (!pending || !isCurrent(pending) || pending.text === '') return;
     const value = Math.round(Number(pending.text));
@@ -80,7 +89,7 @@ function GridDivisionsInput({
         const text = event.target.value;
         const value = text === '' ? Number.NaN : Number(text);
         const valid = Number.isInteger(value) && value >= GRID_DIVISIONS_MIN && value <= GRID_DIVISIONS_MAX;
-        keep({ text, divisions: valid ? value : divisions, documentId });
+        keep({ text, divisions: valid ? value : divisions, documentId, revision });
         if (valid && value !== divisions) onDivisions(value);
       }}
       onBlur={settle}
@@ -96,7 +105,7 @@ function GridDivisionsInput({
 const Crop: React.FC<{}> = () => {
   const [{ totalSize, documentFrame, layers, documentId, historyIndex }] = useStore();
   const { applyDocumentCrop } = useLayers();
-  const { toolArgs, setToolArgs } = useCurrentTool();
+  const { toolArgs, setToolArgs, toolArgsSourceRevision } = useCurrentTool();
 
   const args = toolArgs as CropToolArgs;
   const {
@@ -291,6 +300,7 @@ const Crop: React.FC<{}> = () => {
               <GridDivisionsInput
                 divisions={gridDivisions}
                 documentId={documentId}
+                revision={toolArgsSourceRevision}
                 onDivisions={(next) => onChange({ ...args, gridDivisions: next })}
               />
             </label>

@@ -424,6 +424,27 @@ describe('view toolbar', () => {
     expect(store.setViewState).not.toHaveBeenCalled();
   });
 
+  it('does not blank the field again when the angle or the document returns', () => {
+    const at = (rotation: number) => ({ zoom: 1, fitScaleCompensation: 1, rotation, panX: 0, panY: 0 });
+    const document = store as { documentRevision?: number };
+    store.viewState = at(20);
+    const { rerender } = render(<RotateView />);
+    const input = screen.getByTestId('rotate-view-angle');
+
+    fireEvent.change(input, { target: { value: '' } });
+    store.viewState = at(30);
+    rerender(<RotateView />);
+    store.viewState = at(20);
+    rerender(<RotateView />);
+    expect(input).toHaveValue(20);
+
+    fireEvent.change(input, { target: { value: '' } });
+    document.documentRevision = 1;
+    rerender(<RotateView />);
+    expect(input).toHaveValue(20);
+    delete document.documentRevision;
+  });
+
   it('keeps an emptied angle field empty without rotating, and shows the accepted angle after blur', () => {
     store.viewState = { zoom: 1, fitScaleCompensation: 1, rotation: 35, panX: 0, panY: 0 };
     store.setViewState.mockClear();

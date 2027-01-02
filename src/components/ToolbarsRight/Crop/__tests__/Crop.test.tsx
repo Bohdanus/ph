@@ -16,6 +16,7 @@ const RECT = { x1: 10, y1: 20, x2: 110, y2: 220 };
 const refit = (rect: typeof RECT, aspectRatio: number) => ({ ...rect, ...refitRectWidthToAspect(rect, aspectRatio) });
 const SQUARE_OF_RECT = refit(RECT, 1);
 
+const sourceRevision = vi.hoisted(() => ({ value: 0 }));
 const toolArgs = vi.hoisted(() => ({
   aspectRatio: null as number | null,
   rect: null as { x1: number; y1: number; x2: number; y2: number } | null,
@@ -51,6 +52,7 @@ vi.mock('../../../../contexts/useCurrentTool.tsx', () => ({
   useCurrentTool: () => ({
     toolArgs,
     setToolArgs: mockSetToolArgs,
+    toolArgsSourceRevision: sourceRevision.value,
   }),
 }));
 
@@ -588,6 +590,32 @@ describe('Crop toolbar', () => {
       fireEvent.blur(gridInput);
       expect(lastToolArgs().gridDivisions).toBe(12);
     });
+
+    it.each(['the args are loaded again', 'the count changes and returns'])(
+      'never writes a part-typed grid count after %s',
+      (supersededBy) => {
+        const { rerender } = render(<Crop />);
+        fireEvent.click(screen.getByRole('button', { name: /Crop settings/i }));
+        const gridInput = screen.getByLabelText('Grid divisions');
+        fireEvent.change(gridInput, { target: { value: '200' } });
+        const writes = mockSetToolArgs.mock.calls.length;
+
+        if (supersededBy === 'the args are loaded again') {
+          sourceRevision.value += 1;
+          rerender(<Crop />);
+        } else {
+          Object.assign(toolArgs, { gridDivisions: 12 });
+          rerender(<Crop />);
+          Object.assign(toolArgs, { gridDivisions: 10 });
+          rerender(<Crop />);
+        }
+
+        expect(gridInput).toHaveValue(10);
+        fireEvent.blur(gridInput);
+        fireEvent.keyDown(gridInput, { key: 'Enter' });
+        expect(mockSetToolArgs.mock.calls.length).toBe(writes);
+      }
+    );
 
     it('drops an unfinished grid count when Escape closes Settings', () => {
       render(<Crop />);
