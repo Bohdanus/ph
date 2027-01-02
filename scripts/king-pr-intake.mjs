@@ -5,10 +5,17 @@ import { MAX_CARD_REPORT_INPUT_BYTES } from './lib/king-card-size.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
 import { classifyOpenPullRequests } from './lib/king-pr-intake.mjs';
 import { handoffCardsSql, handoffSql, planPullRequestHandoff, PULL_REQUEST_FIELDS } from './lib/king-pr-handoff.mjs';
+import {
+  chooseNextWork,
+  formatReviewQueue,
+  projectReviewQueue,
+  QUEUE_PULL_REQUEST_FIELDS,
+} from './lib/king-pr-queue.mjs';
 
 export const USAGE = `Usage: node scripts/king-pr-intake.mjs SNAPSHOT.json|-
        node scripts/king-pr-intake.mjs --cards-sql [PEWORK-123,...]
        node scripts/king-pr-intake.mjs --handoff AGENT_UUID INPUT.json|-
+       node scripts/king-pr-intake.mjs --queue INPUT.json|- [--json|--full]
 Read-only PR recovery report; does not contact GitHub, King, or Git.
 Input: authorized bohdanus/ph snapshot, optional immutable repositoryId,
 prInventoryComplete, kingInventoryComplete, mappingInventoryComplete,
@@ -34,6 +41,20 @@ gh pr list -R Bohdanus/ph --state open --limit N --json
 ${PULL_REQUEST_FIELDS}
 cards and cardTotal from the query; see lib/king-pr-handoff.mjs. A truncated,
 incomplete or older than 30 minutes input plans nothing and exits 3.
+Queue (PEWORK-2250) puts each open PR in one lane: needs-repair, needs-review,
+ready-handoff, publish-ready, ci-waiting, unknown, blocked-draft or
+superseded-delivered. The two handoff lanes grant no permission.
+The text is a bounded summary; --full ends it with every row, --json has one row per PR.
+It lists pull requests only, not small changes published locally without one.
+Read-only. INPUT is the --handoff input with pullRequests fields
+${QUEUE_PULL_REQUEST_FIELDS}
+and per-PR handoff, review, finding, ci, blocked and priority facts in
+evidence; see lib/king-pr-queue.mjs. It also needs evidenceInventoryComplete:
+true and one evidence row per open PR with a coverage record of the exact read,
+'no-handoff' included; a PR without one is unknown, not waiting for nothing.
+Optional demand: {implementations, freeAgents, lastLane, consecutive,
+rootUnstaffed} adds the next-work advice.
+A PR without a handoff fact is never actionable. Incomplete input exits 3.
 `;
 
 function readInput(path) {
@@ -75,6 +96,33 @@ export function run(argv = process.argv.slice(2), io = { stdout: process.stdout,
       return plan.status === 'planned' ? 0 : 3;
     } catch {
       io.stderr.write('Invalid or oversized PR handoff input, or invalid agent id.\n');
+      return 2;
+    }
+  }
+  if (
+    argv[0] === '--queue' &&
+    argv[1] &&
+    (argv.length === 2 || (argv.length === 3 && /^--(json|full)$/.test(argv[2])))
+  ) {
+    try {
+      const input = JSON.parse(io.readInput(argv[1]));
+      const report = projectReviewQueue(input, { now: io.now?.() });
+      if (input.demand) {
+        report.next = chooseNextWork({
+          ...input.demand,
+          reviews: report.rows,
+          inventoryComplete: report.inventoryComplete,
+          unlistedPossible: report.unlistedPullRequestsPossible,
+        });
+      }
+      const text =
+        argv[2] === '--json'
+          ? JSON.stringify(report, null, 2)
+          : formatReviewQueue(report, { full: argv[2] === '--full' });
+      io.stdout.write(text + '\n');
+      return report.inventoryComplete ? 0 : 3;
+    } catch {
+      io.stderr.write('Invalid or oversized PR queue input.\n');
       return 2;
     }
   }

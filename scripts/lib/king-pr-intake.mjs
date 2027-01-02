@@ -56,7 +56,7 @@ function sha(value, label) {
   if (typeof value !== 'string' || !/^[0-9a-f]{40}$/i.test(value)) throw new TypeError('Invalid ' + label + '.');
   return value.toLowerCase();
 }
-function optionalSha(value, label) {
+export function optionalSha(value, label) {
   return value == null ? null : sha(value, label);
 }
 function number(value, label) {
@@ -91,7 +91,7 @@ function boolean(value, label) {
   return value;
 }
 
-function normalizePr(raw, repositoryId) {
+export function normalizePr(raw, repositoryId) {
   const pr = object(raw, 'pull request');
   if (repo(pr.repository) !== REPOSITORY || (repositoryId !== null && pr.repositoryId !== repositoryId)) {
     throw new TypeError('Pull request outside the authorized repository.');
@@ -144,7 +144,7 @@ function exactPair(receipt, commit, originTip, mirrorTip) {
 function isReceipt(value) {
   return typeof value === 'string' && value.trim().length > 0 && value.length <= 512 && singleLine(value);
 }
-function exactDelivery(evidence, pr, originTip, mirrorTip) {
+export function exactDelivery(evidence, pr, originTip, mirrorTip) {
   const proof = evidence?.delivery;
   if (!proof || proof.headSha !== pr.headSha || !['delivered', 'superseded'].includes(proof.kind)) return null;
   if (

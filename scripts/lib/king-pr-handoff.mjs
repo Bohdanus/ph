@@ -84,7 +84,7 @@ function markers(text) {
   return keys;
 }
 
-function normalizeCard(raw) {
+export function normalizeCard(raw) {
   const card = record(raw, 'card');
   if (!CODE.test(card.code ?? '') || typeof card.text !== 'string') invalid('card');
   const owner = card.owner ?? null;
@@ -107,7 +107,7 @@ function normalizeCard(raw) {
   };
 }
 
-function pullRequest(raw, kinds) {
+export function pullRequest(raw, kinds) {
   const pr = record(raw, 'pull request');
   const owner = pr.headRepositoryOwner?.login;
   const name = pr.headRepository?.name;
