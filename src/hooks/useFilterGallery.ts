@@ -34,6 +34,7 @@ import { filterDialogGpuRefusal, filterGpuRefusal, filterMenuGpuRefusal } from '
 import {
   filterGalleryAdmissionRefusal,
   filterLiveGpuState,
+  gpuProbeOnAdmittedPage,
   runnerGpuAvailable,
   runnerGpuMaxSide,
   type LiveFilterRunPurpose,
@@ -253,9 +254,16 @@ export const useFilterGallery = ({
       const size = rasterCommandSize(target);
       const needsGpu = filterStackNeedsGpu(stack);
       const live = liveRef.current;
-      const available = needsGpu && live.gpuAvailable();
-      const maxSide = available ? (live.gpuMaxSide() ?? null) : null;
+      let available = false;
+      let maxSide: number | null = null;
       if (needsGpu) {
+        const probed = gpuProbeOnAdmittedPage(GALLERY_LABEL, live.gpuState(), () => {
+          const ready = live.gpuAvailable();
+          return { ready, side: ready ? (live.gpuMaxSide() ?? null) : null };
+        });
+        if (!probed.ok) return probed.refusal;
+        available = probed.value.ready;
+        maxSide = probed.value.side;
         const noGpu = filterDialogGpuRefusal(
           { gpuAvailable: available, gpuState: live.gpuState(), ...size, gpuMaxSide: maxSide },
           GALLERY_LABEL

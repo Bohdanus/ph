@@ -42,7 +42,7 @@ import {
 import { pageView, type HeavyRelease } from '../contexts/open-physical-scope.ts';
 import { readLayerFilterRasterInBands } from './filter-layer-raster.ts';
 import { filterDialogGpuRefusal, filterGpuRefusal } from './filter-gpu-refusal.ts';
-import { filterDialogAdmissionRefusal, filterLiveGpuState } from './filter-run-admission.ts';
+import { filterDialogAdmissionRefusal, filterLiveGpuState, gpuProbeOnAdmittedPage } from './filter-run-admission.ts';
 import { useGpuRetryWhileRefused } from './useGpuRetryWhileRefused.ts';
 
 /**
@@ -312,7 +312,17 @@ export const useFilterDialog = ({
       const target = session ? state.layers[session.layerId] : undefined;
       if (!target) return null;
       // A sliced filter has no GPU form: its plan is CPU only, and the GPU is not probed for it.
-      const available = !sliced && live.gpuAvailable();
+      let available = false;
+      let maxSide: number | null = null;
+      if (!sliced) {
+        const probed = gpuProbeOnAdmittedPage(label, live.gpuState(), () => {
+          const ready = live.gpuAvailable();
+          return { ready, side: ready ? (live.gpuMaxSide() ?? null) : null };
+        });
+        if (!probed.ok) return probed.refusal;
+        available = probed.value.ready;
+        maxSide = probed.value.side;
+      }
       const selected = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
       return filterDialogAdmissionRefusal(
         {
@@ -323,7 +333,7 @@ export const useFilterDialog = ({
           rasterMask: selected?.rasterMask,
           purpose,
           gpuState: filterLiveGpuState(available, live.gpuState()),
-          maxTextureSize: available ? (live.gpuMaxSide() ?? null) : null,
+          maxTextureSize: maxSide,
         },
         label
       );
@@ -344,17 +354,24 @@ export const useFilterDialog = ({
       // A filter with a GPU form runs on the GPU only (PEWORK-1027): with no usable GPU, at any
       // size, or a side over its texture limit, refuse here, before anything runs. A sliced filter
       // has no GPU form, so the rule does not apply to it.
-      const needsGpu = sliced
-        ? null
-        : filterDialogGpuRefusal(
-            {
-              gpuAvailable: liveRef.current.gpuAvailable(),
-              gpuState: liveRef.current.gpuState(),
-              ...rasterCommandSize(target),
-              gpuMaxSide: liveRef.current.gpuMaxSide(),
-            },
-            label
-          );
+      let needsGpu: RasterCommandRefusal | null = null;
+      if (!sliced) {
+        const live = liveRef.current;
+        const probed = gpuProbeOnAdmittedPage(label, live.gpuState(), () => ({
+          available: live.gpuAvailable(),
+          maxSide: live.gpuMaxSide(),
+        }));
+        if (!probed.ok) return { kind: 'refused', refusal: probed.refusal };
+        needsGpu = filterDialogGpuRefusal(
+          {
+            gpuAvailable: probed.value.available,
+            gpuState: live.gpuState(),
+            ...rasterCommandSize(target),
+            gpuMaxSide: probed.value.maxSide,
+          },
+          label
+        );
+      }
       if (needsGpu) return { kind: 'refused', refusal: needsGpu };
       // PEWORK-1033: a preview asks the admission gate here, before anything is staged. OK asks in `ok`,
       // after its identity check, so identity values still close the dialog without running.

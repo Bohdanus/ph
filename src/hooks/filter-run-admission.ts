@@ -9,7 +9,8 @@ import type { RasterMaskSize } from '../filters/filter-memory-plan.ts';
 import type { FilterParams, RegisteredFilterType } from '../filters/filter-registry.ts';
 import type { FilterStack } from '../filters/filter-stack.ts';
 import type { GpuLifecycleSnapshot } from '../filters/gpu-runner-lifecycle.ts';
-import { getWebGL2FilterRunner } from '../filters/webgl2-filter-runner.ts';
+import { getWebGL2FilterRunner, gpuRetryDueInMs } from '../filters/webgl2-filter-runner.ts';
+import { pageView } from '../contexts/open-physical-scope.ts';
 import {
   rasterCommandBudgetRefusal,
   rasterCommandFailure,
@@ -131,6 +132,52 @@ export function filterGalleryAdmissionRefusal(
     purpose: input.purpose,
   });
   return admission.ok ? null : filterAdmissionRefusal(admission.reason, admission.message, input.purpose, label);
+}
+
+/**
+ * Whether asking for the runner in a lifecycle in `state` could create or rebuild one, which is native work (a context, a vertex
+ * array, textures). It cannot while a runner is in hand (`available`), once nothing more may be created (`blocked`), nor while a
+ * lost one waits out its backoff: the question then answers no without starting anything.
+ */
+function gpuQuestionMayStartRunner(state: GpuLifecycleSnapshot['state']): boolean {
+  if (state === 'available' || state === 'blocked') return false;
+  if (state !== 'lost') return true;
+  const due = gpuRetryDueInMs();
+  return due === null || due <= 0;
+}
+
+/**
+ * Asks `read` (the GPU questions of a filter run: is there a runner, how large a texture does it take) on a page that admits a
+ * producer (PEWORK-2306). When a question could create or rebuild the runner it is asked while the page is held for heavy work, for
+ * the questions alone, and the run is refused before anything is created, staged or run when an Open, a reservation, a command,
+ * another heavy producer, a release or memory still owed holds the page. A question that can start nothing is only read, and the page
+ * is not asked: the run that follows is admitted, or refused, by what it does. `gpu` is the lifecycle as the caller reads it.
+ */
+export function gpuProbeOnAdmittedPage<T>(
+  label: string,
+  gpu: Pick<GpuLifecycleSnapshot, 'state'>,
+  read: () => T
+): Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }> {
+  if (!gpuQuestionMayStartRunner(gpu.state)) return { ok: true, value: read() };
+  const page = pageView().releaseExecuting() ? null : pageView().holdHeavy('Filter GPU probe');
+  if (!page) {
+    // Asking for the hold has just retried what is owed, so memory still unconfirmed will not free itself by waiting.
+    return {
+      ok: false,
+      refusal: pageView().hasUnsettledMemory()
+        ? rasterCommandBudgetRefusal(
+            'over-memory-budget',
+            label,
+            `${label} did not start: memory from an earlier operation could not be released, so editing and saving may be blocked. If you have to reload the page, unsaved changes may be lost.`
+          )
+        : rasterCommandFailure('filter', 'busy', label),
+    };
+  }
+  try {
+    return { ok: true, value: read() };
+  } finally {
+    page();
+  }
 }
 
 /** A runner probe that never throws: whether the WebGL2 path can run now. */
