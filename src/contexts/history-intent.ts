@@ -78,8 +78,11 @@ const isId = (value: unknown): value is string => typeof value === 'string' && v
 /** The fields of a live session that this module judges by: read once, so that what was validated is what is used. */
 type LiveSession = Readonly<{ sessionId: string; revision: number; branchRevision: number; activationEpoch: number }>;
 
-/** The live session of the observation, when it is a well-formed one this module may act on (anything else is no session). */
-function liveSession(observation: SessionObservation | null | undefined): LiveSession | null {
+/**
+ * The live session of the observation, when it is a well-formed one this module may act on (anything else is no session): what the
+ * wiring's stamp of a presentation judges by as well, so that there is one definition of "live".
+ */
+export function liveSession(observation: SessionObservation | null | undefined): LiveSession | null {
   if (observation === null || observation === undefined) return null;
   let sessionId: unknown;
   let revision: unknown;

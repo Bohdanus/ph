@@ -509,6 +509,26 @@ the Store lifetime, that activation (A to B to A is another one) and the accepte
 (revision, branch, cursor, the rows by identity) still being the plan's; a plan these ports did
 not make holds for none. It is what lets the old pixels be put back, beside the child.
 
+**The one runner of a mounted Store.** `HistoryCommandsContext.tsx` (dormant: nothing mounts
+`HistoryCommandsProvider` yet) builds the runner in the SETUP of a layout effect of the provider
+and disposes it in that effect's cleanup, so there is one runner per mounted Store authority,
+never one per caller or per render, and a remount (StrictMode's second setup) builds a fresh one
+for a fresh lifetime while the old one, disposed for good, never answers again. The authority's
+hold is taken there and nowhere else: the wrapper in `StoreContext.tsx` hands the provider the
+authority as `WorkspaceProvider` does, and a consumer gets `useHistoryCommands()`: `press`,
+`recovering` and `recover`, never the operation. `press(label, ask)` seals the ask in the tick of
+the event against the accepted state and the live session: a panel of another photo, revision,
+activation or branch is refused there with one notice, before the page is taken or a Text draft
+is looked at, and a press after the lifetime ended is refused `unmounted` without one. The
+notices, the dependencies of the render (the store value, the workspace, the Text commit) and the
+canvas are read when they are asked, from the latest commit, never from the render that built the
+runner, and the pixel ratio is read where the paint is made. The stamp of a paint (what the canvas
+was meant to show if the old pixels cannot be put back) is the runner's Store lifetime, the
+activation and the accepted document and branch revisions it was made against; without a live
+session it throws, which refuses the paint before anything is written. The provider's cleanup may
+run before or after the Store's own (`authority.unmount()` releases the operation): the runner's
+dispose covers both orders, releasing what is left and giving up a kept putting back.
+
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
 `ctx.filter = getLayerFilter(layer.operations)` before the draw, the string itself

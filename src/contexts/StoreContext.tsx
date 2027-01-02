@@ -6,6 +6,7 @@ import {
   type EditorAuthority,
   type EditorOperation,
 } from './editor-authority.ts';
+import { HistoryCommandsProviderWithAuthority, type HistoryCommandUi } from './HistoryCommandsContext.tsx';
 import { WorkspaceProviderWithAuthority } from './WorkspaceContext.tsx';
 import {
   announceForegroundRefusal,
@@ -4062,6 +4063,20 @@ export const useStore = (): StoreContextValue => {
 };
 
 export const useOptionalStore = (): StoreContextValue | null => useContext(StoreContext) ?? null;
+
+/**
+ * The one History command runner of the mounted Store (dormant: nothing mounts it yet). Like the workspace below, only this mounted
+ * provider receives the authority, whose hold a command takes; the consumers get `useHistoryCommands()`, never the operation.
+ */
+export function HistoryCommandsProvider({ ui, children }: { ui: HistoryCommandUi; children: ReactNode }) {
+  const authority = useContext(AuthorityContext);
+  if (!authority) throw new Error('HistoryCommandsProvider must be used within StoreProvider');
+  return (
+    <HistoryCommandsProviderWithAuthority authority={authority} ui={ui}>
+      {children}
+    </HistoryCommandsProviderWithAuthority>
+  );
+}
 
 /** Only this mounted semantic provider receives the actual Store's capability issuer. It is not exposed by useStore. */
 export function WorkspaceProvider({ children }: { children: ReactNode }) {

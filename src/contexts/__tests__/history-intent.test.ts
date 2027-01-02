@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import type { SessionObservation } from '../../engine/workspace/session-identity.ts';
 import { OPEN_DOCUMENT_ACTION, RENAME_LAYER_ACTION } from '../../util/constants.ts';
 import {
+  liveSession,
   planHistoryIntent,
   resolveHistoryIntent,
   sealHistoryIntent,
@@ -58,6 +59,23 @@ const withHole = (rows: unknown[], at: number): HistoryIntentView['history'] => 
   delete sparse[at];
   return sparse as unknown as HistoryIntentView['history'];
 };
+
+describe('the live session the wiring judges by', () => {
+  it('is the four primitives of an active, open, well-formed session, and nothing else', () => {
+    expect(liveSession(observing())).toEqual({
+      sessionId: 'doc-a',
+      revision: 4,
+      branchRevision: 9,
+      activationEpoch: 7,
+    });
+    expect(liveSession(observing({ active: false })), 'a parked photo').toBeNull();
+    expect(liveSession(observing({ closed: true })), 'a closed session').toBeNull();
+    expect(liveSession(observing({ sessionId: '' })), 'no id').toBeNull();
+    expect(liveSession(observing({ revision: -1 })), 'a revision that is not a count').toBeNull();
+    expect(liveSession(null)).toBeNull();
+    expect(liveSession(undefined)).toBeNull();
+  });
+});
 
 describe('sealing the intent at the event', () => {
   it('is a frozen record of primitives made of the row, the lifetime and the activation, and nothing else', () => {
