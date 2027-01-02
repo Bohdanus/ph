@@ -154,12 +154,13 @@ function assertValidBitfieldMasks(masks: number[], bitsPerPixel: number) {
   }
 }
 
-function channelFromMask(value: number, mask: number): number {
-  if (!mask) return 0;
+/** Reads one channel out of a pixel. The mask's shift and range are worked out once, not per pixel. */
+function channelReader(mask: number): (value: number) => number {
+  if (!mask) return () => 0;
   let shift = 0;
   while (((mask >>> shift) & 1) === 0 && shift < 32) shift++;
   const scaledMask = mask >>> shift;
-  return Math.round((((value & mask) >>> shift) * 255) / scaledMask);
+  return (value) => Math.round((((value & mask) >>> shift) * 255) / scaledMask);
 }
 
 export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
@@ -216,6 +217,11 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
     assertValidBitfieldMasks([redMask, greenMask, blueMask, alphaMask], bitsPerPixel);
   }
 
+  const readRed = channelReader(redMask);
+  const readGreen = channelReader(greenMask);
+  const readBlue = channelReader(blueMask);
+  const readAlpha = alphaMask ? channelReader(alphaMask) : () => 255;
+
   // Every metadata check above has passed; only now is the output buffer allocated.
   const output = new Uint8ClampedArray(width * height * 4);
 
@@ -262,10 +268,10 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
           green = (((value >> 5) & 0x1f) * 255) / 31;
           blue = ((value & 0x1f) * 255) / 31;
         } else {
-          red = channelFromMask(value, redMask);
-          green = channelFromMask(value, greenMask);
-          blue = channelFromMask(value, blueMask);
-          alpha = alphaMask ? channelFromMask(value, alphaMask) : 255;
+          red = readRed(value);
+          green = readGreen(value);
+          blue = readBlue(value);
+          alpha = readAlpha(value);
         }
       } else {
         const offset = rowOffset + x * 4;
@@ -275,10 +281,10 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
           red = view.getUint8(offset + 2);
         } else {
           const value = view.getUint32(offset, true);
-          red = channelFromMask(value, redMask);
-          green = channelFromMask(value, greenMask);
-          blue = channelFromMask(value, blueMask);
-          alpha = alphaMask ? channelFromMask(value, alphaMask) : 255;
+          red = readRed(value);
+          green = readGreen(value);
+          blue = readBlue(value);
+          alpha = readAlpha(value);
         }
       }
 

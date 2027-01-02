@@ -482,7 +482,7 @@ function documentSampleKeys(
         .filter((captured) => captured.snapshot.visible)
         .sort((left, right) => left.snapshot.order - right.snapshot.order)
         .map((captured) => [
-          stableValue(captured.snapshot),
+          captured.snapshot,
           internNestedKey(materializationKeyWithMemo(captured, nestedRequest, memo)),
         ]);
       return [Number(index), sample.frame, layers];
@@ -518,7 +518,8 @@ function computeMaterializationKey(
   request: MaterializationRequest,
   memo: Map<DurableReplayLayer, Map<string, string>>
 ): string {
-  const operations = layer.operations.map((operation) => stableValue(operation));
+  // Records go in as they are: stableStringify below sorts the whole key, so sorting a part first is wasted work.
+  const operations = layer.operations;
   const documentSamples = documentSampleKeys(layer, request, memo);
   const sourceGeneration =
     layer.snapshot.source.kind === 'raster'
@@ -527,7 +528,7 @@ function computeMaterializationKey(
   return stableStringify({
     documentId: request.documentId,
     baselineAssetGeneration: request.baselineAssetGeneration,
-    source: stableValue(layer.snapshot.source),
+    source: layer.snapshot.source,
     sourceGeneration,
     operationSetRevision: request.operationSetRevision,
     operations,
