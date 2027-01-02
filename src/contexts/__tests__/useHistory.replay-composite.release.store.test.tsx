@@ -1,4 +1,5 @@
 import { act, fireEvent, render } from '@testing-library/react';
+import { pageView } from '../open-physical-scope.ts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useLayoutEffect } from 'react';
 
@@ -284,7 +285,7 @@ describe('a legacy replay of a recorded All Layers fill', () => {
     expect(pixelsOf(env.paint)).not.toEqual(both);
   });
 
-  it('publishes the same pixels whether or not the composite will reset, and tries each side once', async () => {
+  it('refuses the replay while the composite will not reset, and lands it once it does (PEWORK-2388)', async () => {
     const { env, filled, both } = await fillThenSecondEdit();
     await run(() => now().history.undo());
     expectEachGivenBackOnce(await observe(() => now().history.redo()));
@@ -297,11 +298,15 @@ describe('a legacy replay of a recorded All Layers fill', () => {
     });
     setCanvasFaults({});
 
-    expect(pixelsOf(env.paint)).toEqual(both);
-    expect(pixelsOf(env.paint)).not.toEqual(filled);
-    expect(now().store.historyIndex).toBe(now().store.history.length - 1);
+    expect(pixelsOf(env.paint)).toEqual(filled);
+    expect(now().store.historyIndex).toBe(now().store.history.length - 2);
     expect(faulty.composites).toHaveLength(1);
     expect(faulty.composites.map(zeroings)).toEqual(['1w/1h']);
+
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    await observe(() => now().history.redo());
+    expect(pixelsOf(env.paint)).toEqual(both);
+    expect(now().store.historyIndex).toBe(now().store.history.length - 1);
   });
 
   it('leaves nothing behind after repeated undo and redo, and makes the same number of surfaces each time', async () => {

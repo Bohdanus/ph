@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createAllLayersFillMask, magicEraseIfChanged, magicEraser, paintBucket, type FillToolArgs } from '../fill.ts';
 import { faults, RefusingPixelCanvas, resetFaults } from '../../__tests__/fixtures/refusingPixelCanvas.ts';
 import { PixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { pageView } from '../../contexts/open-physical-scope.ts';
+import { OwnedRasterScratchRetirementError } from '../../contexts/owned-raster-scratch.ts';
 
 /**
  * PEWORK-1542: the Fill and Magic Eraser read the layer back through a scratch canvas and give it back when they are
@@ -41,17 +43,15 @@ const args = (overrides: Partial<FillToolArgs> = {}): FillToolArgs => ({
   ...overrides,
 });
 
-const resultBytes = (processor: typeof paintBucket | typeof magicEraser, fill: FillToolArgs) => {
-  const [canvas] = processor({ size: SIZE, bitmap: sourceBitmap() })(fill) as unknown as [RefusingPixelCanvas];
-  return Array.from(canvas.ctx.pixels);
-};
-
 beforeEach(() => {
   resetFaults();
   vi.stubGlobal('OffscreenCanvas', RefusingPixelCanvas as unknown as typeof OffscreenCanvas);
 });
 
 afterEach(() => {
+  // Owed memory outlives a test unless it is given back.
+  resetFaults();
+  pageView().retryUnsettledMemory();
   vi.unstubAllGlobals();
 });
 
@@ -69,36 +69,17 @@ describe.each([
     expect(canvas.wasReset).toBe(false);
   });
 
-  it('a refused width reset leaves the returned pixels exactly as without the refusal, and still tries the height', () => {
-    const expected = resultBytes(processor, fill);
-    resetFaults();
-    faults.widthResetRefused.add(READBACK);
+  it.each(['widthResetRefused', 'heightResetRefused'] as const)(
+    'refuses the fill when the readback has a %s, and still tries the other side (PEWORK-2388)',
+    (refusal) => {
+      faults[refusal].add(READBACK);
 
-    const actual = resultBytes(processor, fill);
+      expect(() => processor({ size: SIZE, bitmap: sourceBitmap() })(fill)).toThrow(OwnedRasterScratchRetirementError);
 
-    expect(actual).toEqual(expected);
-    expect(RefusingPixelCanvas.made[READBACK].widthWrites).toEqual([0]);
-    expect(RefusingPixelCanvas.made[READBACK].heightWrites).toEqual([0]);
-  });
-
-  it('a refused height reset leaves the returned pixels exactly as without the refusal', () => {
-    const expected = resultBytes(processor, fill);
-    resetFaults();
-    faults.heightResetRefused.add(READBACK);
-
-    expect(resultBytes(processor, fill)).toEqual(expected);
-    expect(RefusingPixelCanvas.made[READBACK].widthWrites).toEqual([0]);
-    expect(RefusingPixelCanvas.made[READBACK].heightWrites).toEqual([0]);
-  });
-
-  it('both resets refused: the fill still returns, and the layer canvas it returns is untouched', () => {
-    const expected = resultBytes(processor, fill);
-    resetFaults();
-    faults.refuseEveryReset = true;
-
-    expect(resultBytes(processor, fill)).toEqual(expected);
-    expect(RefusingPixelCanvas.made[RESULT].wasReset).toBe(false);
-  });
+      expect(RefusingPixelCanvas.made[READBACK].widthWrites).toEqual([0]);
+      expect(RefusingPixelCanvas.made[READBACK].heightWrites).toEqual([0]);
+    }
+  );
 
   it('a draw that fails reports its own error even when both resets are refused, and the readback is still released', () => {
     const primary = new Error('readback draw failed');
@@ -161,16 +142,13 @@ describe('All Layers sample (PEWORK-1542)', () => {
     expect(RefusingPixelCanvas.made[0].heightWrites).toEqual([0]);
   });
 
-  it('answers the same match when the scratch release is refused', () => {
+  it('refuses the match when the scratch release is refused (PEWORK-2388)', () => {
     const options = { pos: { x: 0, y: 0 }, tolerance: 32, contiguous: true };
-    const expected = createAllLayersFillMask(sample(), { x: 0, y: 0, ...SIZE }, SIZE, options);
-    resetFaults();
     faults.refuseEveryReset = true;
 
-    const actual = createAllLayersFillMask(sample(), { x: 0, y: 0, ...SIZE }, SIZE, options);
-
-    expect(expected).not.toBeNull();
-    expect(actual).toEqual(expected);
+    expect(() => createAllLayersFillMask(sample(), { x: 0, y: 0, ...SIZE }, SIZE, options)).toThrow(
+      OwnedRasterScratchRetirementError
+    );
   });
 });
 
