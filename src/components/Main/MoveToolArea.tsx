@@ -394,9 +394,10 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
 
     // A drag of the body adds one delta to both edges, so the extent comes back off by rounding noise on a fractional
     // frame. That is not a resize: recorded as one, it would rescale the layer and everything derived from its size.
-    return (
-      Math.abs(oldPos.width - newPos.width) > EXTENT_ROUNDING_NOISE ||
-      Math.abs(oldPos.height - newPos.height) > EXTENT_ROUNDING_NOISE
+    // Written as "not within the noise", so a size that is no number still counts as changed, as it did.
+    return !(
+      Math.abs(oldPos.width - newPos.width) <= EXTENT_ROUNDING_NOISE &&
+      Math.abs(oldPos.height - newPos.height) <= EXTENT_ROUNDING_NOISE
     );
   }
 
