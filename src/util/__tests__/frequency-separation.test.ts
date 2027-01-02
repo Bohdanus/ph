@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   decodeSignedBand8,
@@ -10,6 +10,7 @@ import {
   gaussianKernelTailMass,
   recombineFrequencies,
   recombineRgba8,
+  separableConvolve,
   separateFrequencies,
   separateRgba8,
   type FloatImage,
@@ -40,6 +41,85 @@ const maxAbsDiff = (a: ArrayLike<number>, b: ArrayLike<number>): number => {
   for (let i = 0; i < a.length; i++) m = Math.max(m, Math.abs(a[i] - b[i]));
   return m;
 };
+
+/** The pre-ring two-plane implementation, kept here as an independent Float64 bit-level oracle. */
+const fullPlaneGaussianReference = (
+  src: Float32Array,
+  width: number,
+  height: number,
+  channels: number,
+  kernel: Float64Array,
+  edge: 'clamp' | 'mirror'
+): Float64Array => {
+  const taps = kernel.length;
+  const centre = (taps - 1) >> 1;
+  const stride = width * channels;
+  const tmp = new Float64Array(src.length);
+  const out = new Float64Array(src.length);
+  const xs = new Int32Array(width * taps);
+  for (let x = 0; x < width; x++) {
+    for (let k = 0; k < taps; k++) xs[x * taps + k] = extendIndex(x + k - centre, width, edge);
+  }
+  for (let y = 0; y < height; y++) {
+    const row = y * stride;
+    for (let x = 0; x < width; x++) {
+      for (let c = 0; c < channels; c++) {
+        let acc = 0;
+        for (let k = 0; k < taps; k++) acc += kernel[k] * src[row + xs[x * taps + k] * channels + c];
+        tmp[row + x * channels + c] = acc;
+      }
+    }
+  }
+  const ys = new Int32Array(height * taps);
+  for (let y = 0; y < height; y++) {
+    for (let k = 0; k < taps; k++) ys[y * taps + k] = extendIndex(y + k - centre, height, edge);
+  }
+  for (let y = 0; y < height; y++) {
+    const o = y * stride;
+    for (let k = 0; k < taps; k++) {
+      const w = kernel[k];
+      const s = ys[y * taps + k] * stride;
+      for (let j = 0; j < stride; j++) out[o + j] += w * tmp[s + j];
+    }
+  }
+  return out;
+};
+
+const capturePrivateGaussian64 = (
+  img: FloatImage,
+  sigma: number,
+  opts: { edge?: 'clamp' | 'mirror'; truncate?: number }
+) => {
+  const allocations: Float64Array[] = [];
+  const TrackedFloat64Array = new Proxy(Float64Array, {
+    construct(target, args) {
+      const value = Reflect.construct(target, args, target) as Float64Array;
+      allocations.push(value);
+      return value;
+    },
+  });
+  vi.stubGlobal('Float64Array', TrackedFloat64Array);
+  try {
+    gaussianBlur(img, sigma, opts);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+  return allocations;
+};
+
+const sameFloat64Bits = (actual: Float64Array, expected: Float64Array): boolean =>
+  actual.length === expected.length &&
+  Buffer.compare(
+    Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength),
+    Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength)
+  ) === 0;
+
+const sameTypedArrayBytes = (actual: ArrayBufferView, expected: ArrayBufferView): boolean =>
+  actual.byteLength === expected.byteLength &&
+  Buffer.compare(
+    Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength),
+    Buffer.from(expected.buffer, expected.byteOffset, expected.byteLength)
+  ) === 0;
 
 describe('gaussianKernel', () => {
   it('is normalised, symmetric and sized by the halo', () => {
@@ -145,6 +225,144 @@ describe('gaussianBlur', () => {
   it('is deterministic', () => {
     const img = randomImage(20, 20, 3, 77);
     expect(maxAbsDiff(gaussianBlur(img, 2.2).data, gaussianBlur(img, 2.2).data)).toBe(0);
+  });
+});
+
+describe('private Gaussian row ring', () => {
+  it('matches the previous full-plane convolution bit for bit across row wrap and both edge modes', () => {
+    const cases = [
+      { width: 1, height: 8, channels: 4, sigma: 0.5, truncate: 1 },
+      { width: 3, height: 9, channels: 1, sigma: 1, truncate: 2 },
+      { width: 4, height: 13, channels: 3, sigma: 1.2, truncate: 1 },
+      { width: 2, height: 3, channels: 1, sigma: 1, truncate: 2 },
+      { width: 600, height: 600, channels: 3, sigma: 0, truncate: 1 },
+      { width: 600, height: 600, channels: 3, sigma: 1, truncate: 1 },
+    ];
+    for (const [index, fixture] of cases.entries()) {
+      const img = randomImage(fixture.width, fixture.height, fixture.channels, 700 + index, 10);
+      const kernel = gaussianKernel(fixture.sigma, fixture.truncate);
+      for (const edge of ['clamp', 'mirror'] as const) {
+        const expected = fullPlaneGaussianReference(img.data, img.width, img.height, img.channels, kernel, edge);
+        const allocations = capturePrivateGaussian64(img, fixture.sigma, { edge, truncate: fixture.truncate });
+        const actual = allocations.filter((array) => array.length === img.data.length).at(-1);
+        expect(actual, `missing Float64 output for fixture ${index}/${edge}`).toBeDefined();
+        expect(sameFloat64Bits(actual!, expected), `Float64 bits differ for fixture ${index}/${edge}`).toBe(true);
+      }
+    }
+  });
+
+  it('keeps signed zero and nonfinite source values bit-identical to the full-plane reference', () => {
+    const data = new Float32Array(600 * 600 * 3);
+    data.fill(-0);
+    data[2] = Number.NaN;
+    data[5] = Number.POSITIVE_INFINITY;
+    data[11] = Number.NEGATIVE_INFINITY;
+    data[16] = 1.25;
+    const img: FloatImage = { width: 600, height: 600, channels: 3, data };
+    const sigma = 0.75;
+    const truncate = 2;
+    const kernel = gaussianKernel(sigma, truncate);
+    const expected = fullPlaneGaussianReference(data, img.width, img.height, img.channels, kernel, 'mirror');
+    const allocations = capturePrivateGaussian64(img, sigma, { edge: 'mirror', truncate });
+    const actual = allocations.filter((array) => array.length === data.length).at(-1);
+    expect(actual).toBeDefined();
+    expect(sameFloat64Bits(actual!, expected)).toBe(true);
+  });
+
+  it('keeps the faster full plane for small images even when the kernel is short', () => {
+    const img = randomImage(320, 240, 3, 812, 255);
+    const allocations = capturePrivateGaussian64(img, 3, { truncate: 5 });
+    expect(allocations.map((array) => array.length)).toEqual([31, img.data.length, img.data.length]);
+  });
+
+  it('uses a tap-bounded horizontal plane and preserves 31-tap output bits above the threshold', () => {
+    const img = randomImage(600, 600, 3, 815, 255);
+    const kernel = gaussianKernel(3, 5);
+    const expected = fullPlaneGaussianReference(img.data, img.width, img.height, img.channels, kernel, 'clamp');
+    const allocations = capturePrivateGaussian64(img, 3, { truncate: 5 });
+    expect(allocations.map((array) => array.length)).toEqual([31, 31 * 600 * 3, img.data.length]);
+    expect(sameFloat64Bits(allocations.at(-1)!, expected)).toBe(true);
+  });
+
+  it('keeps the full-plane path above the threshold when taps are at least the image height', () => {
+    const img = randomImage(500_000, 2, 1, 813);
+    const sigma = 1;
+    const truncate = 1;
+    const kernel = gaussianKernel(sigma, truncate);
+    const expected = fullPlaneGaussianReference(img.data, img.width, img.height, img.channels, kernel, 'clamp');
+    const allocations = capturePrivateGaussian64(img, sigma, { edge: 'clamp', truncate });
+    const fullSize = allocations.filter((array) => array.length === img.data.length);
+    expect(fullSize).toHaveLength(2);
+    expect(sameFloat64Bits(fullSize.at(-1)!, expected)).toBe(true);
+  });
+
+  it('preserves float bands, recombination, and RGBA8 output against the full-plane oracle', () => {
+    const width = 600;
+    const height = 600;
+    const sigma = 1;
+    const truncate = 1;
+    const edge = 'mirror' as const;
+    const float = randomImage(width, height, 3, 814, 255);
+    const kernel = gaussianKernel(sigma, truncate);
+    const blurred = fullPlaneGaussianReference(float.data, width, height, 3, kernel, edge);
+    const low = Float32Array.from(blurred);
+    const high = new Float32Array(low.length);
+    for (let i = 0; i < high.length; i++) high[i] = float.data[i] - low[i];
+
+    const bands = separateFrequencies(float, { radius: sigma, truncate, edge });
+    expect(sameTypedArrayBytes(bands.low, low)).toBe(true);
+    expect(sameTypedArrayBytes(bands.high, high)).toBe(true);
+    const recombined = recombineFrequencies(bands).data;
+    const expectedRecombined = new Float32Array(low.length);
+    for (let i = 0; i < expectedRecombined.length; i++) expectedRecombined[i] = low[i] + high[i];
+    expect(sameTypedArrayBytes(recombined, expectedRecombined)).toBe(true);
+
+    const rgba = new Uint8ClampedArray(width * height * 4);
+    const rgb = new Float32Array(width * height * 3);
+    for (let p = 0; p < width * height; p++) {
+      rgba[p * 4] = (p * 19) % 256;
+      rgba[p * 4 + 1] = (p * 37 + 11) % 256;
+      rgba[p * 4 + 2] = (p * 53 + 7) % 256;
+      rgba[p * 4 + 3] = (p * 29) % 256;
+      rgb[p * 3] = rgba[p * 4];
+      rgb[p * 3 + 1] = rgba[p * 4 + 1];
+      rgb[p * 3 + 2] = rgba[p * 4 + 2];
+    }
+    const rgbaBlurred = fullPlaneGaussianReference(rgb, width, height, 3, kernel, edge);
+    const expectedLow = new Uint8ClampedArray(width * height * 4);
+    const residual = new Float32Array(width * height * 3);
+    for (let p = 0; p < width * height; p++) {
+      for (let c = 0; c < 3; c++) {
+        expectedLow[p * 4 + c] = Math.round(rgbaBlurred[p * 3 + c]);
+        residual[p * 3 + c] = rgba[p * 4 + c] - expectedLow[p * 4 + c];
+      }
+      expectedLow[p * 4 + 3] = rgba[p * 4 + 3];
+    }
+    const encoded = encodeSignedBand8(residual);
+    const expectedHigh = new Uint8ClampedArray(width * height * 4);
+    for (let p = 0; p < width * height; p++) {
+      expectedHigh[p * 4] = encoded.data[p * 3];
+      expectedHigh[p * 4 + 1] = encoded.data[p * 3 + 1];
+      expectedHigh[p * 4 + 2] = encoded.data[p * 3 + 2];
+      expectedHigh[p * 4 + 3] = rgba[p * 4 + 3];
+    }
+    const rgbaBands = separateRgba8(rgba, width, height, { radius: sigma, truncate, edge });
+    expect(sameTypedArrayBytes(rgbaBands.low, expectedLow)).toBe(true);
+    expect(sameTypedArrayBytes(rgbaBands.high, expectedHigh)).toBe(true);
+    expect(rgbaBands.clipped).toBe(encoded.clipped);
+    expect(rgbaBands.maxClipError).toBe(encoded.maxClipError);
+  });
+
+  it('does not change public arbitrary ArrayLike kernel read order', () => {
+    const reads: number[] = [];
+    const kernel = new Proxy([0.25, 0.5, 0.25], {
+      get(target, property, receiver) {
+        if (typeof property === 'string' && /^\d+$/.test(property)) reads.push(Number(property));
+        return Reflect.get(target, property, receiver) as unknown;
+      },
+    });
+    separableConvolve(new Float32Array([1, 2, 3, 4]), 2, 2, 1, kernel, 1, 'clamp');
+    expect(reads).toEqual([...Array.from({ length: 4 }, () => [0, 1, 2]).flat(), ...[0, 1, 2, 0, 1, 2]]);
   });
 });
 
