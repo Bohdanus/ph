@@ -196,6 +196,11 @@ These are stated as limits of the platform, not as backlog items. They are in th
 table so nobody re-derives them, and so nobody uses them to excuse the formats
 below that a browser handles perfectly well today.
 
+TIFF decodes uncompressed, LZW, Deflate and PackBits only; other compression is refused before
+decoding. Tiled or segmented TIFFs are limited to 16,384 tiles or segments by the decoder's work
+bounds even when the document's pixels fit; this is separate from the document's pixel and byte
+budgets.
+
 ## Export
 
 **Photoshop:** PSD/PSB plus PNG, JPEG, TIFF, GIF, WebP, AVIF, PDF, EPS, DICOM and

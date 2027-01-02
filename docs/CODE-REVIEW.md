@@ -75,6 +75,9 @@ runtime copies.
   cherry-pick, or merge-resolution work, verify the relevant implementation and
   its callers in the current candidate tree. A commit can be an ancestor while
   a later commit or resolution has reverted its behavior.
+- **Credit only an actual diff from the reviewed parent.** A closure check compares against
+  `git show <fix-parent>:<path>`; a correct value in the merged tree may come from concurrent work.
+  Without that baseline, report "unknown", not "fixed".
 - **Give each finding a stable location and the concrete failure it causes.** Use a
   file path plus a symbol, test title, heading, property, selector, or short unique
   matched phrase. Do not cite source line numbers; see [`AGENTS.md`](../AGENTS.md).

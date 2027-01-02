@@ -207,6 +207,18 @@ Store refusal, or verifies backing retirement.
   `createImageBitmap` polyfills). `src/__tests__/` holds `canvas-mock.ts` and
   shared `fixtures/`. Do not add a second setup file, or global mocks to a path
   expecting them to load.
+- **A failure reproduced through a symlinked or missing `node_modules` is not a
+  measurement of `main`.** Vite does not walk up to another checkout's assets:
+  the `[WebServer]` log says "outside of Vite serving allow list", the AVIF
+  encoder wasm never loads, and the AVIF specs time out. Remove the symlink
+  first (`npm ci` through it deletes the other checkout's modules), then run
+  `npm ci` in the worktree before reading an e2e result. This does not refute the
+  separate AVIF timeout entry in `e2e/OPEN_PROBLEMS.md`, which stands.
+- **The tonal and paint tools' refusal on the Background is intentional.**
+  `e2e/sponge-tool.spec.ts` pins the refusal and the explicit
+  `Layer from Background` route separately. Never weaken either into an implicit
+  conversion or flatten; the Magic Eraser's convert-and-erase is the deliberate
+  exception.
 - `useHistory` tests mock `useStore` directly, not via `renderHook` +
   `StoreProvider`: the provider pulls in the durable replay/materialization
   path, which does not survive the test environment.
