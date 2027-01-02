@@ -245,7 +245,18 @@ describe.each(edits)('after an accepted %s edit', (tool, toolArgs) => {
     expect(photo.state().history).toHaveLength(2);
     const layer = photo.state().layers.a!;
     expect(readPixelSource(layer.tmpCanvas ?? layer.bitmap)!.data).not.toEqual(photoPixels());
+  });
+
+  it('refuses the edited photo for the tool alone', async () => {
+    const photo = await edited();
+
     expect(photo.census()).toEqual(refusedFor(tool));
+  });
+
+  it.fails('admits the edited photo with the tool still selected', async () => {
+    const photo = await edited();
+
+    expect(photo.census()).toMatchObject({ ok: true });
   });
 
   it('admits the edited photo once Move is selected', async () => {
