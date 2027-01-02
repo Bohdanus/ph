@@ -424,9 +424,11 @@ describe('Crop retained-pixel preview charge (PEWORK-2347)', () => {
     const shownLayers = store.layers;
     const compose = vi.mocked(drawLayersToCanvas).getMockImplementation()!;
     let owed = true;
+    // The debt appears once the source holds the new layers: the renderer begins no composition beside memory owed.
     vi.mocked(drawLayersToCanvas).mockImplementationOnce((...args) => {
+      const composed = compose(...args);
       openPhysicalScope().retire({}, () => !owed);
-      return compose(...args);
+      return composed;
     });
     const rerender = () => view.rerender(<CropToolArea className="crop" overlayCtxRef={{ current: null }} />);
     store.layers = { retained: layer };

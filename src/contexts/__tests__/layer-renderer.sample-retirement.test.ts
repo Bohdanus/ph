@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { composeDocumentSample } from '../layer-renderer.ts';
+import { pageView } from '../open-physical-scope.ts';
 import type { Layer } from '../layer-types.ts';
 import { CanvasFilterUnsupportedError, FilterArgumentUnrenderableError } from '../../util/canvas-filter.ts';
 import { faults, RefusingPixelCanvas, resetFaults } from '../../__tests__/fixtures/refusingPixelCanvas.ts';
@@ -42,6 +43,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  // A reset this test refused is owed to the page, which refuses the next sample: heal the canvas and settle it here.
+  resetFaults();
+  expect(pageView().retryUnsettledMemory()).toBe(false);
   vi.unstubAllGlobals();
 });
 

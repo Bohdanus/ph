@@ -9,6 +9,7 @@ import {
 } from '../../__tests__/fixtures/canvasFaults.ts';
 import type { TrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { composeDocumentSample } from '../layer-renderer.ts';
+import { pageView } from '../open-physical-scope.ts';
 import type { Layer } from '../layer-types.ts';
 
 /**
@@ -24,6 +25,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   disarmCanvasFaults();
+  // A reset this test refused is owed to the page, which refuses the next sample: heal the canvas and settle it here.
+  expect(pageView().retryUnsettledMemory()).toBe(false);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });

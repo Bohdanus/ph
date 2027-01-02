@@ -20,6 +20,7 @@ import {
 import type { TrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { usesAfterRelease } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { composeDocumentSample } from '../layer-renderer.ts';
+import { pageView } from '../open-physical-scope.ts';
 import type { Layer } from '../layer-types.ts';
 
 let made: readonly TrackedCanvas[] = [];
@@ -29,6 +30,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   disarmSentinel();
+  // A reset this test refused is owed to the page, which refuses the next sample: heal the canvas and settle it here.
+  expect(pageView().retryUnsettledMemory()).toBe(false);
   vi.unstubAllGlobals();
 });
 
