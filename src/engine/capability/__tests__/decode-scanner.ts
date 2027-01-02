@@ -65,7 +65,7 @@ export function packageOf(specifier: string): string | null {
   return specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0];
 }
 
-function enclosingSymbol(node: ts.Node): string {
+export function enclosingSymbol(node: ts.Node): string {
   for (let current: ts.Node | undefined = node.parent; current; current = current.parent) {
     if (ts.isFunctionDeclaration(current) && current.name) return current.name.text;
     if ((ts.isMethodDeclaration(current) || ts.isGetAccessor(current) || ts.isSetAccessor(current)) && current.name) {
@@ -83,7 +83,7 @@ function enclosingSymbol(node: ts.Node): string {
   return '<module>';
 }
 
-function moduleSpecifierOf(node: ts.Node): string | null {
+export function moduleSpecifierOf(node: ts.Node): string | null {
   if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
     const specifier = node.moduleSpecifier;
     return specifier && ts.isStringLiteralLike(specifier) ? specifier.text : null;
@@ -95,16 +95,28 @@ function moduleSpecifierOf(node: ts.Node): string | null {
   return null;
 }
 
+export function isCodecSpecifier(specifier: string): boolean {
+  return CODEC_PACKAGE.test(specifier);
+}
+
+export function visitSourceSyntax(file: string, text: string, visitNode: (node: ts.Node) => void): void {
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
+  const visit = (node: ts.Node): void => {
+    visitNode(node);
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+}
+
 /** Scans one file's text. `file` is only a label carried on the sites, and decides TS or TSX. */
 export function scanSource(file: string, text: string): ScanResult {
   const sites: Site[] = [];
   const packages = new Set<string>();
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, scriptKindFor(file));
   const add = (node: ts.Node, primitive: Primitive, specifier?: string) => {
     sites.push({ file, symbol: enclosingSymbol(node), primitive, ...(specifier ? { specifier } : {}) });
   };
 
-  const visit = (node: ts.Node): void => {
+  visitSourceSyntax(file, text, (node) => {
     if (ts.isNewExpression(node) && ts.isIdentifier(node.expression)) {
       if (node.expression.text === 'Image') add(node, 'new-Image');
       if (node.expression.text === 'ImageDecoder') add(node, 'new-ImageDecoder');
@@ -128,12 +140,10 @@ export function scanSource(file: string, text: string): ScanResult {
       const pkg = packageOf(specifier);
       if (pkg !== null) {
         packages.add(pkg);
-        if (CODEC_PACKAGE.test(specifier)) add(node, 'decoder-import', specifier);
+        if (isCodecSpecifier(specifier)) add(node, 'decoder-import', specifier);
       }
     }
-    ts.forEachChild(node, visit);
-  };
-  visit(source);
+  });
   return { sites, packages: [...packages].sort() };
 }
 
