@@ -9,7 +9,7 @@ import {
   type FilterStackV2,
 } from '../filter-contract.ts';
 import { FILTER_CATALOG } from '../filter-gallery-catalog.ts';
-import { getFilterDefinition, type RegisteredFilterType } from '../filter-registry.ts';
+import { getFilterDefinition } from '../filter-registry.ts';
 import {
   addFilter,
   applyFilterStackCpu,
@@ -39,7 +39,8 @@ const accepted = <T extends { ok: boolean }>(result: T): Extract<T, { ok: true }
   assert.equal(result.ok, true, JSON.stringify(result));
   return result as Extract<T, { ok: true }>;
 };
-const mutate = (draft: FilterStackV2, intent: GalleryV2DraftIntent) => accepted(editGalleryV2Draft(draft, intent)).draft;
+const mutate = (draft: FilterStackV2, intent: GalleryV2DraftIntent) =>
+  accepted(editGalleryV2Draft(draft, intent)).draft;
 const add = (draft: FilterStackV2, id: string) => mutate(draft, { kind: 'add', id, type: invertType });
 const first = (draft: FilterStackV2) => draft.filters[0];
 const ids = (draft: FilterStackV2) => draft.filters.map(({ id }) => id);
@@ -54,7 +55,10 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
     assert.notEqual(a, b);
     assert.notEqual(a.filters, b.filters);
     assert.ok(Object.isFrozen(a) && Object.isFrozen(a.filters));
-    assert.deepEqual(FILTER_CATALOG.filter(({ available }) => available).map(({ type }) => type), [invertType]);
+    assert.deepEqual(
+      FILTER_CATALOG.filter(({ available }) => available).map(({ type }) => type),
+      [invertType]
+    );
     assert.equal(JSON.stringify(FILTER_CATALOG), before);
   });
 
@@ -74,7 +78,13 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
   });
 
   it('requires explicit V1 editor-draft upgrade, preserving the original History data and its format', () => {
-    const historyV1 = { version: 1, filters: [{ id: 'legacy', type: invertType }, { id: 'b', type: invertType, enabled: false }] };
+    const historyV1 = {
+      version: 1,
+      filters: [
+        { id: 'legacy', type: invertType },
+        { id: 'b', type: invertType, enabled: false },
+      ],
+    };
     const original = JSON.stringify(historyV1);
     assert.deepEqual(readGalleryV2Draft(historyV1), { ok: false, reason: 'wrong-version' });
     assert.deepEqual(prepareGalleryV2Apply(historyV1, { isBedrock: false }), { ok: false, reason: 'wrong-version' });
@@ -85,7 +95,11 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
     assert.deepEqual(changed, v2([entry('legacy'), entry('b')]));
     assert.equal(JSON.stringify(historyV1), original);
     assert.deepEqual(readStoredFilterStack(historyV1), {
-      version: 1, filters: [{ id: 'legacy', type: invertType, enabled: true }, { id: 'b', type: invertType, enabled: false }],
+      version: 1,
+      filters: [
+        { id: 'legacy', type: invertType, enabled: true },
+        { id: 'b', type: invertType, enabled: false },
+      ],
     });
   });
 
@@ -145,7 +159,13 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
     }
     let getterReads = 0;
     cases.push({
-      input: { kind: 'remove', get id() { getterReads++; return 'a'; } },
+      input: {
+        kind: 'remove',
+        get id() {
+          getterReads++;
+          return 'a';
+        },
+      },
       reason: 'invalid-intent',
     });
     for (const { input, reason } of cases) {
@@ -161,7 +181,10 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
     let draft = createGalleryV2Draft();
     for (let i = 0; i < MAX_FILTER_STACK_LENGTH; ++i) draft = add(draft, `row-${i}`);
     const original = draft;
-    assert.deepEqual(editGalleryV2Draft(original, { kind: 'add', id: 'extra', type: invertType }), { ok: false, reason: 'capacity' });
+    assert.deepEqual(editGalleryV2Draft(original, { kind: 'add', id: 'extra', type: invertType }), {
+      ok: false,
+      reason: 'capacity',
+    });
     draft = mutate(original, { kind: 'remove', id: 'row-0' });
     draft = add(draft, 'extra');
     assert.equal(original.filters.length, MAX_FILTER_STACK_LENGTH);
@@ -171,6 +194,7 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
   });
 
   it('refuses malformed/sparse/unknown history and editor rows before normalization can drop them', () => {
+    // eslint-disable-next-line no-sparse-arrays -- the hole is the case under test
     const sparse = [entry('a'), , entry('b')];
     const bad: [unknown, string][] = [
       [{ ...v2(), filters: sparse }, 'malformed-entry'],
@@ -188,16 +212,37 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
       assert.deepEqual(editGalleryV2Draft(invalid, { kind: 'remove', id: 'a' }), expected);
       assert.deepEqual(prepareGalleryV2Apply(invalid, { isBedrock: false }), expected);
     }
-    const invalidV1 = { version: 1, filters: [{ id: 'a', type: invertType }, { id: 'b', type: 'not.registered' }] };
-    assert.deepEqual(upgradeGalleryV1EditorDraft(invalidV1), { ok: false, reason: 'invalid-stack', contractCode: 'unknown-type' });
+    const invalidV1 = {
+      version: 1,
+      filters: [
+        { id: 'a', type: invertType },
+        { id: 'b', type: 'not.registered' },
+      ],
+    };
+    assert.deepEqual(upgradeGalleryV1EditorDraft(invalidV1), {
+      ok: false,
+      reason: 'invalid-stack',
+      contractCode: 'unknown-type',
+    });
+    // eslint-disable-next-line no-sparse-arrays -- the hole is the case under test
     const sparseV1 = { version: 1, filters: [{ id: 'a', type: invertType }, , { id: 'b', type: invertType }] };
-    assert.deepEqual(upgradeGalleryV1EditorDraft(sparseV1), { ok: false, reason: 'invalid-stack', contractCode: 'malformed-entry' });
+    assert.deepEqual(upgradeGalleryV1EditorDraft(sparseV1), {
+      ok: false,
+      reason: 'invalid-stack',
+      contractCode: 'malformed-entry',
+    });
   });
 
   it('keeps every non-available registered descriptor out of the Gallery, even if disabled or otherwise valid', () => {
     const unavailable = [
-      'blur.box', 'blur.gaussian', 'sharpen.unsharp-mask', 'other.high-pass',
-      'other.fringe-reduction', 'blur.surface', 'noise.median', 'noise.dust-and-scratches',
+      'blur.box',
+      'blur.gaussian',
+      'sharpen.unsharp-mask',
+      'other.high-pass',
+      'other.fringe-reduction',
+      'blur.surface',
+      'noise.median',
+      'noise.dust-and-scratches',
     ] as const;
     const before = JSON.stringify(FILTER_CATALOG);
     const stable = add(createGalleryV2Draft(), 'existing');
@@ -207,8 +252,14 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
       assert.equal(descriptor.filters[0].algo, getFilterDefinition(type).algo);
       assert.deepEqual(readStoredFilterStack(descriptor), descriptor); // legal V2 contract, not legal Gallery
       assert.deepEqual(readGalleryV2Draft(descriptor), { ok: false, reason: 'unavailable-filter' });
-      assert.deepEqual(prepareGalleryV2Apply(descriptor, { isBedrock: true }), { ok: false, reason: 'unavailable-filter' });
-      assert.deepEqual(editGalleryV2Draft(stable, { kind: 'add', id: 'a', type }), { ok: false, reason: 'unavailable-filter' });
+      assert.deepEqual(prepareGalleryV2Apply(descriptor, { isBedrock: true }), {
+        ok: false,
+        reason: 'unavailable-filter',
+      });
+      assert.deepEqual(editGalleryV2Draft(stable, { kind: 'add', id: 'a', type }), {
+        ok: false,
+        reason: 'unavailable-filter',
+      });
     }
     for (const type of ['blur.surface', 'noise.median', 'noise.dust-and-scratches'] as const) {
       assert.equal(getFilterDefinition(type).execution, 'async-cpu-sliced');
@@ -223,7 +274,12 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
     const before = JSON.stringify(draft);
     for (const isBedrock of [false, true]) {
       let reads = 0;
-      const layer = { get isBedrock() { reads++; return isBedrock; } };
+      const layer = {
+        get isBedrock() {
+          reads++;
+          return isBedrock;
+        },
+      };
       assert.equal(reads, 0);
       const prepared = accepted(prepareGalleryV2Apply(draft, layer)).candidate;
       assert.equal(reads, 1);
@@ -245,7 +301,9 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
     if (read.version !== 1) throw new Error('expected legacy version');
     applyFilterStackCpu(old, read, mask);
     assert.deepEqual([...old], [127, 127, 128, 200]);
-    const prepared = accepted(prepareGalleryV2Apply(accepted(upgradeGalleryV1EditorDraft(persisted)).draft, { isBedrock: false })).candidate;
+    const prepared = accepted(
+      prepareGalleryV2Apply(accepted(upgradeGalleryV1EditorDraft(persisted)).draft, { isBedrock: false })
+    ).candidate;
     const next = applyFilterStackV2(source, 1, 1, prepared, mask, runFilterCpu);
     assert.deepEqual([...next], [20, 100, 230, 200]);
     assert.notDeepEqual(next, old);
@@ -270,7 +328,14 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
     const partial = Uint8Array.of(128, 128, 128);
     const v1Result = source.slice();
     applyFilterStackCpu(v1Result, once, partial);
-    const v2Result = applyFilterStackV2(source, 3, 1, accepted(upgradeGalleryV1EditorDraft(once)).draft, partial, runFilterCpu);
+    const v2Result = applyFilterStackV2(
+      source,
+      3,
+      1,
+      accepted(upgradeGalleryV1EditorDraft(once)).draft,
+      partial,
+      runFilterCpu
+    );
     assert.deepEqual([...v2Result.slice(0, 4)], [20, 100, 230, 0]);
     assert.notDeepEqual(v1Result.slice(0, 4), v2Result.slice(0, 4));
     assert.deepEqual(source, Uint8ClampedArray.from([20, 100, 230, 0, 9, 249, 57, 200, 17, 26, 35, 255]));
@@ -278,10 +343,17 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
 
   it('applies exactly one final selection blend after zero/one/two/three enabled entries on seeded RGBA', () => {
     let seed = 0x883b6fa1;
-    const next = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return seed >>> 0; };
+    const next = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return seed >>> 0;
+    };
     for (let trial = 0; trial < 240; ++trial) {
-      const count = 1 + next() % 9;
-      const source = Uint8ClampedArray.from({ length: count * 4 }, (_, i) => i % 4 === 3 && next() % 3 === 0 ? 0 : next() & 255);
+      const count = 1 + (next() % 9);
+      const source = Uint8ClampedArray.from({ length: count * 4 }, (_, i) =>
+        i % 4 === 3 && next() % 3 === 0 ? 0 : next() & 255
+      );
       const mask = Uint8Array.from({ length: count }, () => next() & 255);
       const before = source.slice();
       const maskBefore = mask.slice();
@@ -298,7 +370,8 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
       const oracle = source.slice();
       if (enabled % 2 !== 0) {
         for (let p = 0; p < count; ++p) {
-          const o = 4 * p, k = mask[p];
+          const o = 4 * p,
+            k = mask[p];
           if (k === 0 || (source[o + 3] === 0 && k !== 255)) continue;
           for (let c = 0; c < 3; ++c) {
             oracle[o + c] = Math.floor((source[o + c] * (255 - k) + (255 - source[o + c]) * k + 127) / 255);
@@ -313,7 +386,12 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
 
   it('matches genuine V1 editor row operations across 9,600 deterministic edit steps, but never changes old snapshots', () => {
     let seed = 0xbe514029;
-    const next = () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return seed >>> 0; };
+    const next = () => {
+      seed ^= seed << 13;
+      seed ^= seed >>> 17;
+      seed ^= seed << 5;
+      return seed >>> 0;
+    };
     for (let trial = 0; trial < 120; ++trial) {
       let old = v1([]);
       let draft = createGalleryV2Draft();
@@ -324,7 +402,10 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
         if (op === 0) {
           const id = `${trial}-${step}`;
           if (old.filters.length >= MAX_FILTER_STACK_LENGTH) {
-            assert.deepEqual(editGalleryV2Draft(draft, { kind: 'add', id, type: invertType }), { ok: false, reason: 'capacity' });
+            assert.deepEqual(editGalleryV2Draft(draft, { kind: 'add', id, type: invertType }), {
+              ok: false,
+              reason: 'capacity',
+            });
           } else {
             old = addFilter(old, invertType, id);
             draft = add(draft, id);
@@ -340,7 +421,7 @@ describe('isolated Gallery V2 draft contract (PEWORK-2202)', () => {
             old = setFilterEnabled(old, id, enabled);
             draft = mutate(draft, { kind: 'set-enabled', id, enabled });
           } else {
-            const to = next() % (old.filters.length + 6) - 3;
+            const to = (next() % (old.filters.length + 6)) - 3;
             old = moveFilter(old, from, to);
             draft = mutate(draft, { kind: 'move', id, to });
           }

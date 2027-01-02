@@ -116,7 +116,11 @@ function readCommand(raw: unknown): Record<string, unknown> | null {
   const kind = copy.kind;
   if (typeof kind !== 'string' || !Object.prototype.hasOwnProperty.call(expected, kind)) return null;
   const fields = expected[kind as keyof typeof expected];
-  if (Object.keys(copy).length !== fields.length || !fields.every((key) => Object.prototype.hasOwnProperty.call(copy, key))) return null;
+  if (
+    Object.keys(copy).length !== fields.length ||
+    !fields.every((key) => Object.prototype.hasOwnProperty.call(copy, key))
+  )
+    return null;
   return copy;
 }
 
@@ -202,13 +206,19 @@ export function prepareGalleryV2Apply(
       const previous = before[index];
       const keys = Object.keys(previous.params);
       return (
-        entry.id !== previous.id || entry.type !== previous.type || entry.enabled !== previous.enabled ||
+        entry.id !== previous.id ||
+        entry.type !== previous.type ||
+        entry.enabled !== previous.enabled ||
         entry.algo !== getFilterDefinition(entry.type).algo ||
         Object.keys(entry.params).length !== keys.length ||
-        keys.some((key) => !Object.prototype.hasOwnProperty.call(entry.params, key) || entry.params[key] !== previous.params[key])
+        keys.some(
+          (key) =>
+            !Object.prototype.hasOwnProperty.call(entry.params, key) || entry.params[key] !== previous.params[key]
+        )
       );
     })
-  ) return refused('invalid-stack');
+  )
+    return refused('invalid-stack');
   const checked = readGalleryV2Draft(prepared);
   return checked.ok ? { ok: true, candidate: checked.draft } : checked;
 }

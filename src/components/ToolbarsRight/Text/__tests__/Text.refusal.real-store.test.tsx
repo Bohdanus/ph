@@ -15,17 +15,36 @@ import {
 import { clearCommandStatus, commandStatusScope, useCommandStatus } from '../../../../hooks/command-status-store.ts';
 import { documentFrameFromSize } from '../../../../contexts/document-frame.ts';
 import { resetOpenPhysicalScopeForTests, openPhysicalScope } from '../../../../contexts/open-physical-scope.ts';
+import { useLayers } from '../../../../contexts/useLayer.ts';
 import type { ToolArgs } from '../../../../contexts/tool-types.ts';
 import { toolProcessors, type ToolResult } from '../../../../tools/toolProcessors.ts';
 import { NEW_LAYER_ACTION, OPEN_DOCUMENT_ACTION } from '../../../../util/constants.ts';
 import { TextRasterInitError } from '../../../../tools/text.ts';
 import Text from '../Text.tsx';
 
+// Throws right after the Store accepted a document write, when a test arms it. Transparent otherwise.
+const fault = vi.hoisted(() => ({ afterAccept: null as null | (() => void) }));
+vi.mock('../../../../contexts/StoreContext.tsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../contexts/StoreContext.tsx')>();
+  return {
+    ...actual,
+    useStore: () => {
+      const [store, dispatch] = actual.useStore();
+      const faulting: typeof dispatch = (action) => {
+        dispatch(action);
+        if (action.type === 'COMMIT_DOCUMENT_EDIT') fault.afterAccept?.();
+      };
+      return [store, faulting] as ReturnType<typeof actual.useStore>;
+    },
+  };
+});
+
 type Probe = {
   store: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
   tool: ReturnType<typeof useCurrentTool>;
   status: ReturnType<typeof useCommandStatus>;
+  layers: ReturnType<typeof useLayers>;
 };
 const probe: { current: Probe | null } = { current: null };
 const live = (): Probe => {
@@ -37,8 +56,9 @@ function Probe() {
   const [store, dispatch] = useStore();
   const tool = useCurrentTool();
   const status = useCommandStatus();
+  const layers = useLayers();
   useLayoutEffect(() => {
-    probe.current = { store, dispatch, tool, status };
+    probe.current = { store, dispatch, tool, status, layers };
   });
   return null;
 }
@@ -98,6 +118,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  fault.afterAccept = null;
   resetDocumentGestures();
   clearCommandStatus();
   resetOpenPhysicalScopeForTests();
@@ -365,5 +386,175 @@ describe('Text Commit judges acceptance by the Store, not by what the writer did
     commit();
     expect(live().store.history).toHaveLength(historyBefore.length + 1);
     expect(draftText()).toBe('');
+  });
+});
+
+describe('Text Commit when another edit is accepted while its own write fails (PEWORK-2221)', () => {
+  const press = () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const caught = vi.fn((event: ErrorEvent) => event.preventDefault());
+    window.addEventListener('error', caught);
+    try {
+      commit();
+    } finally {
+      window.removeEventListener('error', caught);
+      errors.mockRestore();
+    }
+    return caught;
+  };
+  const draftAt = (top: number, text: string, extra: Record<string, unknown> = {}) =>
+    act(() =>
+      live().tool.setToolArgs({
+        ...draft(),
+        text,
+        rect: { x1: 0, y1: top, x2: 100, y2: top + 50 },
+        ...extra,
+      } as ToolArgs)
+    );
+  /** A committed text layer that the other edit can hide without touching the open draft. */
+  const otherLayer = () => {
+    commit();
+    return layerIds()[0]!;
+  };
+  /** Accepts that other edit while Text is still building its raster, then ends the build as `end` says. */
+  const duringBuild = (other: string, end: () => ToolResult) => {
+    processor.mockImplementationOnce(() => () => {
+      live().layers.toggleVisibility(other);
+      return end();
+    });
+  };
+  const fail = (): ToolResult => {
+    throw new Error('raster failed');
+  };
+  const built = (): ToolResult => [raster] as unknown as ToolResult;
+
+  // Fails on purpose: the create arm takes any History change for its own acceptance and throws the draft away.
+  it.fails('a create that fails keeps its draft although History moved', () => {
+    mount();
+    const other = otherLayer();
+    draftAt(200, 'Second');
+    duringBuild(other, fail);
+
+    press();
+
+    expect(draftText()).toBe('Second');
+  });
+
+  it('a create that fails leaves the other edit and adds no layer', () => {
+    mount();
+    const other = otherLayer();
+    draftAt(200, 'Second');
+    duringBuild(other, fail);
+
+    press();
+
+    expect(live().store.layers[other]!.visible).toBe(false);
+    expect(layerIds()).toHaveLength(1);
+  });
+
+  // Fails on purpose: the create publishes the layers it read before the other edit, so the hidden layer is shown
+  // again while History still records it as hidden.
+  it.fails('a create that succeeds does not undo the other edit', () => {
+    mount();
+    const other = otherLayer();
+    draftAt(200, 'Second');
+    duringBuild(other, built);
+
+    press();
+
+    expect(live().store.layers[other]!.visible).toBe(false);
+  });
+
+  it('a replacement that fails keeps its draft and the other edit', () => {
+    mount();
+    const edited = otherLayer();
+    draftAt(200, 'Second');
+    commit();
+    const other = layerIds().find((id) => id !== edited)!;
+    draftAt(0, 'Changed', { editingLayerId: edited });
+    duringBuild(other, fail);
+
+    press();
+
+    expect(live().store.layers[other]!.visible).toBe(false);
+    expect(live().store.history).toHaveLength(3);
+    expect(draftText()).toBe('Changed');
+    press();
+    expect(live().store.history).toHaveLength(4);
+    expect(draftText()).toBe('');
+  });
+
+  /** An edit of a committed layer whose accepted write is followed by a throw. Returns what reached the window. */
+  const replaceThenThrow = () => {
+    const edited = otherLayer();
+    draftAt(0, 'Changed', { editingLayerId: edited });
+    const thrown = vi.fn(() => {
+      fault.afterAccept = null;
+      throw new Error('observer failed');
+    });
+    fault.afterAccept = thrown;
+    press();
+    expect(thrown).toHaveBeenCalledTimes(1);
+  };
+
+  it('a replacement that throws after acceptance adds one entry, and the next Commit adds none', () => {
+    mount();
+    replaceThenThrow();
+    expect(live().store.history).toHaveLength(2);
+
+    if (draftText() === 'Changed') press();
+
+    expect(live().store.history).toHaveLength(2);
+    expect(draftText()).toBe('');
+  });
+
+  // Fails on purpose: unlike the create arm, the replacement arm does not spend an accepted draft when a throw follows.
+  it.fails('a replacement that throws after acceptance spends its draft at once', () => {
+    mount();
+    replaceThenThrow();
+
+    expect(draftText()).toBe('');
+  });
+
+  it('a replacement that changes nothing adds no entry and spends the draft', () => {
+    mount();
+    const edited = otherLayer();
+    draftAt(0, 'Hello', { editingLayerId: edited });
+
+    press();
+
+    expect(live().store.history).toHaveLength(1);
+    expect(draftText()).toBe('');
+  });
+
+  /** Publishes a newer draft from inside the build of the one being committed. Answers whether the build ran. */
+  const newerDraftDuringBuild = () => {
+    const seen = { built: false };
+    processor.mockImplementationOnce(() => () => {
+      seen.built = true;
+      live().tool.setToolArgs({ ...draft(), text: 'Newer' } as ToolArgs);
+      return built();
+    });
+    return seen;
+  };
+
+  it('a newer draft published during the build does not stop the older Commit', () => {
+    mount();
+    const seen = newerDraftDuringBuild();
+
+    press();
+
+    expect(seen.built).toBe(true);
+    expect(live().store.history).toHaveLength(1);
+  });
+
+  // Fails on purpose: the finishing Commit clears the draft slot whatever now stands in it.
+  it.fails('a newer draft published during the build is not cleared by the older Commit', () => {
+    mount();
+    newerDraftDuringBuild();
+
+    press();
+
+    expect(draftText()).toBe('Newer');
   });
 });

@@ -13,7 +13,14 @@ import {
 import { clearSelectionDragPreview, readSelectionDragPreview } from '../../../hooks/selection-drag-preview.ts';
 import { PolygonClickToolArea } from '../PolygonClickToolArea.tsx';
 
-const dispatchMock = vi.hoisted(() => vi.fn());
+const mockDraft = vi.hoisted(() => ({ current: { status: 'idle' } as { status: string; sourceTool?: string } }));
+const dispatchMock = vi.hoisted(() =>
+  vi.fn((action: { type: string; payload?: { sourceTool?: string } }) => {
+    if (action.type === 'START_SELECTION_DRAFT')
+      mockDraft.current = { status: 'draft', sourceTool: action.payload?.sourceTool };
+    if (action.type === 'CANCEL_SELECTION_DRAFT') mockDraft.current = { status: 'idle' };
+  })
+);
 const storeState = vi.hoisted(
   (): { selections: Selection[]; documentFrame: { x: number; y: number; width: number; height: number } | null } => ({
     selections: [],
@@ -69,6 +76,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       // one. A `null` next to an active selection is a state the store cannot hold,
       // and it made a click that moved nothing look like an activation — a real
       // post-state change the writer's deep-equal guard then had to commit.
+      documentId: 'test-document',
+      documentRevision: 0,
+      isStoreMounted: () => true,
       activeSelectionId: storeState.selections.find((selection) => selection.isActive)?.id ?? null,
       containerRef: { current: document.createElement('div') },
       selections: storeState.selections,
@@ -80,6 +90,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       history: [],
       historyIndex: -1,
       getCurrentState: () => ({
+        documentId: 'test-document',
+        documentRevision: 0,
+        selectionDraft: mockDraft.current,
         selections: storeState.selections,
         activeSelectionId: storeState.selections.find((selection) => selection.isActive)?.id ?? null,
         totalSize: { width: 800, height: 600 },
@@ -199,6 +212,7 @@ const committedSelection = (): Selection => selectionEdits()[0].payload.updates.
 describe('PolygonClickToolArea', () => {
   beforeEach(() => {
     dispatchMock.mockClear();
+    mockDraft.current = { status: 'idle' };
     shortcutHandlers.clear();
     rawShortcuts.clear();
     storeState.selections = [];
@@ -698,6 +712,57 @@ describe('PolygonClickToolArea', () => {
       // A move leaves the `selectionCleared` repaint marker alone, exactly as the
       // reducer's `updateCommittedSelection` did. A `'create'` would clear it.
       expect(updates).not.toHaveProperty('selectionCleared');
+    });
+
+    // PEWORK-2244: a browser may report the last position only on the release.
+    it.each<[string, { clientX: number; clientY: number }[]]>([
+      ['no move at all', []],
+      ['an earlier move', [{ clientX: 85, clientY: 45 }]],
+    ])('commits a drag at the release point after %s', (_, moves) => {
+      const committedAfter = (
+        points: { clientX: number; clientY: number }[],
+        up: { clientX: number; clientY: number }
+      ) => {
+        cleanup();
+        dispatchMock.mockClear();
+        resetDocumentGestures();
+        storeState.selections = [committedTriangle()];
+        const toolArea = renderArea({ current: createMockContext() }).ctx;
+        fireEvent.pointerDown(toolArea, { button: 0, clientX: 80, clientY: 40 });
+        points.forEach((point) => fireEvent.pointerMove(toolArea, point));
+        fireEvent.pointerUp(toolArea, up);
+        return selectionEdits().map((edit) => edit.payload.updates.selections[0].pos);
+      };
+      const up = { clientX: 95, clientY: 60 };
+
+      const expected = committedAfter([up], up);
+      expect(expected).toHaveLength(1);
+      expect(committedAfter(moves, up)).toEqual(expected);
+    });
+
+    it.each([
+      ['a translation released back where it started', { clientX: 80, clientY: 40 }, { clientX: 95, clientY: 60 }],
+      ['an anchor released back where it started', { clientX: 10, clientY: 10 }, { clientX: 60, clientY: 40 }],
+      ['a click beside an anchor, inside its hit radius', { clientX: 12, clientY: 11 }, null],
+    ])('commits nothing for %s with no move back', (_, press, away) => {
+      storeState.selections = [committedTriangle()];
+      const toolArea = renderArea({ current: createMockContext() }).ctx;
+
+      fireEvent.pointerDown(toolArea, { button: 0, ...press });
+      if (away) fireEvent.pointerMove(toolArea, away);
+      fireEvent.pointerUp(toolArea, press);
+
+      expect(dispatchMock).not.toHaveBeenCalled();
+    });
+
+    it('commits an anchor drag that only the release reports', () => {
+      storeState.selections = [committedTriangle()];
+      const toolArea = renderArea({ current: createMockContext() }).ctx;
+
+      fireEvent.pointerDown(toolArea, { button: 0, clientX: 10, clientY: 10 });
+      fireEvent.pointerUp(toolArea, { clientX: 60, clientY: 40 });
+
+      expect(selectionEdits()).toHaveLength(1);
     });
 
     it('commits nothing when a drag ends without a movement', () => {

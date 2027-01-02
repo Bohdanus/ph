@@ -185,6 +185,10 @@ const REGION_TOOLS: readonly RegionTool[] = [
       }
       await page.locator('#quick-selection-size').focus();
       await page.locator('#quick-selection-size').press('Home');
+      // The slider publishes its value a frame later, and the controlled input shows the old one until then. A stroke
+      // started sooner paints with the default brush, which reaches past the seed's region.
+      const size = page.locator('#quick-selection-size');
+      await expect(size).toHaveValue((await size.getAttribute('min'))!);
     },
     select: async (page) => {
       const from = await pagePoint(page, SEED);
@@ -228,6 +232,51 @@ async function exportedPixels(page: Page, testInfo: TestInfo, name: string): Pro
     .raw()
     .toBuffer({ resolveWithObject: true });
   return Array.from(data);
+}
+
+/** A band across both photos' edges, for the hand-drawn outlines. */
+const BAND: readonly Point[] = [
+  { x: 10, y: 20 },
+  { x: 54, y: 20 },
+  { x: 54, y: 56 },
+  { x: 10, y: 56 },
+];
+
+/**
+ * Well inside the band is inverted and well outside it is not; the anti-aliased border is not compared. `left` is the
+ * band's left side: where it was drawn, or the edge a magnetic path settled on. Such a path leaves its corner anchors for
+ * the edge a few rows in, so between the drawn side and that edge only the middle rows are compared.
+ */
+async function expectBandInverted(page: Page, photo: Photo, left = BAND[0]!.x): Promise<void> {
+  const before = photoPixels(photo);
+  await expect
+    .poll(
+      async () => {
+        const now = await canvasPixels(page);
+        const wrong = everyPixel((x, y) => {
+          const inside = x >= left + 2 && x < 52 && y >= 22 && y < 54;
+          const offBand = x < BAND[0]!.x - 2 || x >= 56 || y < 18 || y >= 58;
+          const outside = offBand || (x < left - 2 && y >= 26 && y < 50);
+          const at = (y * SIZE + x) * 4;
+          const expected = [0, 1, 2].map((c) => (inside ? 255 - before[at + c]! : before[at + c]!));
+          return (inside || outside) && expected.some((value, c) => now[at + c] !== value) ? `${x},${y}` : '';
+        });
+        return wrong.filter(Boolean).slice(0, 16);
+      },
+      { message: `exactly the band of ${photo.name} is selected` }
+    )
+    .toEqual([]);
+}
+
+/** A held drag through the document points; the caller releases the button. */
+async function drag(page: Page, path: readonly Point[]): Promise<void> {
+  const start = await pagePoint(page, path[0]!);
+  await page.mouse.move(start.x, start.y);
+  await page.mouse.down();
+  for (const at of path.slice(1)) {
+    const point = await pagePoint(page, at);
+    await page.mouse.move(point.x, point.y, { steps: 8 });
+  }
 }
 
 test.describe('selection source across two photos', () => {
@@ -322,35 +371,70 @@ test.describe('selection source across two photos', () => {
       await expectCanvas(page, photoPixels(PHOTO_B), 'B is untouched');
       await expect(getUndoButton(page), 'B has no History entry').toBeDisabled();
 
-      // A fresh outline on B selects B's own pixels: a band across its horizontal edge, checked clear of the border.
-      await draw([
-        { x: 10, y: 20 },
-        { x: 54, y: 20 },
-        { x: 54, y: 56 },
-        { x: 10, y: 56 },
-      ]);
+      // A fresh outline on B selects B's own pixels.
+      await draw(BAND);
       await page.keyboard.press('Enter');
       await waitForCommittedAnts(page, `the ${lasso.name} selection on B`);
       await page.keyboard.press(`${MOD}+i`);
-      const before = photoPixels(PHOTO_B);
-      await expect
-        .poll(async () => {
-          const now = await canvasPixels(page);
-          const wrong = everyPixel((x, y) => {
-            const inside = x >= 12 && x < 52 && y >= 22 && y < 54;
-            const outside = x < 8 || x >= 56 || y < 18 || y >= 58;
-            const at = (y * SIZE + x) * 4;
-            const expected = [0, 1, 2].map((c) => (inside ? 255 - before[at + c]! : before[at + c]!));
-            return (inside || outside) && expected.some((value, c) => now[at + c] !== value) ? 1 : 0;
-          });
-          return wrong.filter(Boolean).length;
-        })
-        .toBe(0);
+      await expectBandInverted(page, PHOTO_B);
+      const invertedB = await canvasPixels(page);
 
       await deselect(page);
       await showPhoto(page, 0, photoPixels(PHOTO_A), 'A is untouched');
       await expect(historyEntries(page), 'A gained no entry').toHaveCount(entriesA);
       await waitForNoCommittedAnts(page, "B's selection did not land on A");
+
+      // With B open and holding its own edit, the same outline on A reads and changes A alone.
+      await draw(BAND);
+      await page.keyboard.press('Enter');
+      await waitForCommittedAnts(page, `the ${lasso.name} selection on A`);
+      await page.keyboard.press(`${MOD}+i`);
+      // The magnetic path runs along A's own vertical edge at x=24 instead of the straight left side. B has no edge there,
+      // so this also shows the tool read the photo on screen.
+      await expectBandInverted(page, PHOTO_A, lasso.alt ? 24 : undefined);
+      await expect(historyEntries(page), 'A gained the selection and the Invert').toHaveCount(entriesA + 2);
+      await deselect(page);
+      await showPhoto(page, 1, invertedB, 'B kept its own pixels');
     });
   }
+
+  test('a freehand outline stays on its photo, and a cancelled stroke reaches neither', async ({ page }, testInfo) => {
+    const pathB = await writePhoto(testInfo, PHOTO_B);
+    await openPhotoA(page, await writePhoto(testInfo, PHOTO_A));
+    await addPhotoB(page, pathB);
+    await showPhoto(page, 0, photoPixels(PHOTO_A), 'A is on screen again');
+    await openToolFlyout(page, 'freehand-lasso');
+    await selectFromFlyout(page, { toolName: 'freehand-lasso', label: 'Lasso Tool' });
+    const entriesA = await historyEntries(page).count();
+
+    // Escape drops the stroke while the button is still down; releasing it afterwards selects nothing.
+    await drag(page, BAND.slice(0, 3));
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await waitForNoCommittedAnts(page, 'a cancelled stroke is no selection');
+    await expect(historyEntries(page)).toHaveCount(entriesA);
+    await expectCanvas(page, photoPixels(PHOTO_A), 'A is untouched by the cancelled stroke');
+
+    await showPhoto(page, 1, photoPixels(PHOTO_B), 'B shows its own pixels');
+    await expect(getUndoButton(page), 'B has no History entry').toBeDisabled();
+    await drag(page, [...BAND, BAND[0]!]);
+    await page.mouse.up();
+    await waitForCommittedAnts(page, 'the freehand selection on B');
+    await page.keyboard.press(`${MOD}+i`);
+    await expectBandInverted(page, PHOTO_B);
+    const invertedB = await canvasPixels(page);
+    await deselect(page);
+
+    await showPhoto(page, 0, photoPixels(PHOTO_A), 'A is untouched');
+    await expect(historyEntries(page), 'A gained no entry').toHaveCount(entriesA);
+    await waitForNoCommittedAnts(page, "B's selection did not land on A");
+    await drag(page, [...BAND, BAND[0]!]);
+    await page.mouse.up();
+    await waitForCommittedAnts(page, 'the freehand selection on A');
+    await page.keyboard.press(`${MOD}+i`);
+    await expectBandInverted(page, PHOTO_A);
+    await expect(historyEntries(page), 'A gained the selection and the Invert').toHaveCount(entriesA + 2);
+    await deselect(page);
+    await showPhoto(page, 1, invertedB, 'B kept its own pixels');
+  });
 });

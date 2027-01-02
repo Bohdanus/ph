@@ -77,6 +77,7 @@ function renderDialog() {
 }
 
 const presetSelect = () => screen.getByTestId('new-image-preset-select') as HTMLSelectElement;
+const submitButton = () => screen.getByTestId('new-image-dialog-submit-button') as HTMLButtonElement;
 const dpiInput = () => screen.getByTestId('new-image-dpi-input') as HTMLInputElement;
 const widthInput = () => screen.getByTestId('new-image-width-input') as HTMLInputElement;
 const heightInput = () => screen.getByTestId('new-image-height-input') as HTMLInputElement;
@@ -169,15 +170,47 @@ describe('NewImageDialog presets', () => {
     expect(heightInput().value).toBe('10000');
   });
 
-  it('falls back to 1 dpi when the DPI field is cleared', () => {
-    renderDialog();
+  it.each(['', '0', '2401', '150.5'])('keeps the sizes and refuses to create while the DPI reads "%s"', (draft) => {
+    const { onCreate } = renderDialog();
 
     fireEvent.change(presetSelect(), { target: { value: 'a4' } });
+    fireEvent.change(dpiInput(), { target: { value: draft } });
+
+    expect(dpiInput().value).toBe(draft);
+    expect([widthInput().value, heightInput().value]).toEqual(['2480', '3508']);
+    expect(screen.getByTestId('new-image-dpi-error')).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
+    fireEvent.submit(screen.getByTestId('new-image-dialog-form'));
+    expect(onCreate).not.toHaveBeenCalled();
+
+    // Custom has no resolution to be wrong about.
+    fireEvent.change(presetSelect(), { target: { value: 'custom' } });
+    expect(submitButton().disabled).toBe(false);
+  });
+
+  it('says only what is wrong while the DPI is invalid, not that sides are limited', () => {
+    renderDialog();
+
+    fireEvent.change(presetSelect(), { target: { value: 'us-legal' } });
+    fireEvent.change(dpiInput(), { target: { value: '1000' } });
+    expect(screen.getByTestId('new-image-size-limited')).toBeTruthy();
     fireEvent.change(dpiInput(), { target: { value: '' } });
 
-    expect(dpiInput().value).toBe('1');
-    expect(widthInput().value).toBe('8');
-    expect(heightInput().value).toBe('12');
+    expect(screen.queryByTestId('new-image-size-limited')).toBeNull();
+    expect(screen.getByRole('alert').textContent).toMatch(/Resolution/);
+  });
+
+  it('reads a DPI in scientific notation as the number it is', () => {
+    const { onCreate } = renderDialog();
+
+    fireEvent.change(presetSelect(), { target: { value: 'photo-4x6' } });
+    fireEvent.change(dpiInput(), { target: { value: '' } });
+    fireEvent.change(dpiInput(), { target: { value: '1e2' } });
+    fireEvent.click(submitButton());
+
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ size: { width: 400, height: 600 }, resolution: 100 })
+    );
   });
 
   it('keeps the manual dimensions and hides the DPI field again when Custom is reselected', () => {
@@ -256,26 +289,30 @@ describe('NewImageDialog dimension inputs', () => {
     });
   });
 
-  it('blocks submission when the width is cleared, because the input is required and bounded', () => {
+  it.each(['', '0', '10001', '800.5'])('keeps a width of "%s" as typed and creates nothing', (draft) => {
     const { onCreate, onClose } = renderDialog();
 
-    fireEvent.change(widthInput(), { target: { value: '' } });
-    expect(widthInput().value).toBe('0');
-    expect(widthInput().validity.valid).toBe(false);
-    expect(widthInput().validity.rangeUnderflow).toBe(true);
+    fireEvent.change(widthInput(), { target: { value: draft } });
 
-    fireEvent.click(screen.getByTestId('new-image-dialog-submit-button'));
-
+    expect(widthInput().value).toBe(draft);
+    expect(widthInput().getAttribute('aria-invalid')).toBe('true');
+    expect(screen.getByTestId('new-image-size-error')).toBeTruthy();
+    expect(submitButton().disabled).toBe(true);
+    // The handler holds too, for a submit that does not come from the button.
+    fireEvent.submit(screen.getByTestId('new-image-dialog-form'));
     expect(onCreate).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
   });
 
-  it('coerces a cleared height to 0', () => {
-    renderDialog();
+  it('reads scientific notation as the number it is, and recovers after an empty field', () => {
+    const { onCreate } = renderDialog();
 
+    fireEvent.change(widthInput(), { target: { value: '1e3' } });
     fireEvent.change(heightInput(), { target: { value: '' } });
+    fireEvent.change(heightInput(), { target: { value: '800' } });
+    fireEvent.click(submitButton());
 
-    expect(heightInput().value).toBe('0');
+    expect(onCreate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ size: { width: 1000, height: 800 } }));
   });
 
   it('blocks submission for a negative dimension typed past the min attribute', () => {
@@ -288,20 +325,6 @@ describe('NewImageDialog dimension inputs', () => {
 
     expect(onCreate).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
-  });
-
-  it('performs no clamping of its own, so the browser validation is the only guard', () => {
-    const { onCreate } = renderDialog();
-
-    fireEvent.change(widthInput(), { target: { value: '' } });
-    fireEvent.submit(screen.getByTestId('new-image-dialog-form'));
-
-    expect(onCreate).toHaveBeenCalledExactlyOnceWith({
-      color: '#ffffff',
-      opacity: 1,
-      size: { width: 0, height: 600 },
-      isBedrock: true,
-    });
   });
 
   it('marks both dimension inputs as required and clamps through min/max attributes', () => {

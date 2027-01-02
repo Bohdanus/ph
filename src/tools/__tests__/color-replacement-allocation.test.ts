@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
+  createBoundedColorReplacementPlan,
   applyColorReplacementPlan,
   createColorReplacementPlan,
   COLOR_REPLACEMENT_MAX_STAGING_PIXELS,
@@ -167,5 +168,85 @@ describe('Color Replacement admission boundary (from reading the code, checked w
 
   it('refuses a raster of one pixel more', () => {
     expect(() => createColorReplacementPlan(sizedImage(8_388_609, 1), unsampledArgs)).toThrow(RangeError);
+  });
+});
+
+describe('a stroke that cannot reach the raster', () => {
+  const STRIPE = { r: 0, g: 255, b: 0, a: 255 };
+  const planFor = (limits: ColorReplacementToolArgs['limits'], points: ColorReplacementToolArgs['points']) => {
+    const image = buildImage();
+    let plan: ReturnType<typeof createColorReplacementPlan> = null;
+    const log = recordAllocations(() => {
+      plan = createColorReplacementPlan(image, { ...argsFor(limits, 25), sampleColor: STRIPE, points });
+    });
+    return {
+      plan: plan as ReturnType<typeof createColorReplacementPlan>,
+      planes: log.filter((a) => a.bytes >= PIXELS),
+    };
+  };
+
+  // The brush radius is 10, so each of these ends more than a radius outside one side.
+  const OFF: [string, ColorReplacementToolArgs['points']][] = [
+    ['left', [{ x: -11, y: 30 }]],
+    ['right', [{ x: SIDE + 11, y: 30 }]],
+    ['above', [{ x: 30, y: -11 }]],
+    ['below', [{ x: 30, y: SIDE + 11 }]],
+    [
+      'left, along a segment',
+      [
+        { x: -40, y: -5 },
+        { x: -12, y: 200 },
+      ],
+    ],
+  ];
+
+  it.each(['contiguous', 'discontinuous'] as const)('plans nothing and makes no plane for a %s stroke', (limits) => {
+    for (const [side, points] of OFF) {
+      const { plan, planes } = planFor(limits, points);
+      expect(plan, side).toBeNull();
+      expect(planes, side).toEqual([]);
+    }
+  });
+
+  it.each(['contiguous', 'discontinuous'] as const)(
+    'still plans a %s stroke whose segment crosses the raster between two outside ends',
+    (limits) => {
+      const { plan } = planFor(limits, [
+        { x: -30, y: 30 },
+        { x: SIDE + 30, y: 30 },
+      ]);
+      expect(plan!.changedPixelCount).toBeGreaterThan(0);
+    }
+  );
+
+  // The planner the tool area asks on release.
+  it.each(['contiguous', 'discontinuous'] as const)('plans nothing on release either, for a %s stroke', (limits) => {
+    for (const [side, points] of OFF) {
+      let plan: unknown = 'unasked';
+      const log = recordAllocations(() => {
+        plan = createBoundedColorReplacementPlan(buildImage(), {
+          ...argsFor(limits, 25),
+          sampleColor: STRIPE,
+          points,
+        });
+      });
+      expect(plan, side).toBeNull();
+      // The image itself is the only thing the size of the raster.
+      expect(log.filter((a) => a.bytes >= PIXELS).length, side).toBe(1);
+    }
+  });
+
+  // A point with no bounds says nothing about where the brush was, so the whole raster is looked at, as before.
+  it('does not rule out a stroke with a point that is not a number', () => {
+    const { planes } = planFor('contiguous', [
+      { x: Number.NaN, y: 30 },
+      { x: -100, y: 30 },
+    ]);
+    expect(planes.length).toBeGreaterThan(0);
+  });
+
+  it('still plans a stroke that only just reaches in from outside', () => {
+    const { plan } = planFor('contiguous', [{ x: 44, y: -9 }]);
+    expect(plan!.changedPixelCount).toBeGreaterThan(0);
   });
 });

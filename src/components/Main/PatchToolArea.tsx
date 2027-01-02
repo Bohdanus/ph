@@ -33,6 +33,7 @@ type DragState = {
   origin: Point & Size;
   args: PatchToolArgs;
   pointerTarget: HTMLElement;
+  hasPreview: boolean;
 };
 
 export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
@@ -82,12 +83,29 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
     donorPoint: documentPointToLayerLocal(donorPoint, layerOrigin),
   });
 
-  const donorForEvent = (event: PointerEvent<HTMLDivElement>, state: DragState) => {
-    const current = getLocalCoords(event);
+  const donorAt = (current: Point, state: DragState) => {
     return {
       x: state.selectionPos.x + current.x - state.start.x,
       y: state.selectionPos.y + current.y - state.start.y,
     };
+  };
+
+  /**
+   * The patch this pointer position asks for, or null when every pixel would be its own donor. A patch onto itself is
+   * not a no-op: it composites translucent pixels over their own copy (PEWORK-2237). The processor rounds each donor
+   * plus its integer offset, so only a donor safely inside half a pixel, or exactly half below (Math.round takes that
+   * back up), lands on the selection at every pixel.
+   */
+  const patchAt = (point: Point, state: DragState) => {
+    if (point.x === state.start.x && point.y === state.start.y) return null;
+    const patch = buildArgs(state.args, donorAt(point, state), state.selectionPos, state.origin);
+    const samePixel = (donor: number, destination: number) => {
+      const target = Math.round(destination);
+      return Math.abs(donor - target) < 0.5 - 1e-6 || donor === target - 0.5;
+    };
+    return samePixel(patch.donorPoint.x, patch.sourceRect.x) && samePixel(patch.donorPoint.y, patch.sourceRect.y)
+      ? null
+      : patch;
   };
 
   const isDragContextCurrent = (state: DragState) => {
@@ -157,6 +175,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
         origin: { ...origin },
         args: { ...args },
         pointerTarget: event.currentTarget,
+        hasPreview: false,
       };
     } catch {
       if (pointerCaptured) releaseCapturedPointer(event.currentTarget, event.pointerId);
@@ -172,10 +191,14 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       cancel(event);
       return;
     }
-    tempUpdateLayer({
-      id: state.layerId,
-      toolArgs: buildArgs(state.args, donorForEvent(event, state), state.selectionPos, state.origin),
-    });
+    const patch = patchAt(getLocalCoords(event), state);
+    if (!patch) {
+      if (state.hasPreview) cancelLayerPreview(state.layerId);
+      state.hasPreview = false;
+      return;
+    }
+    state.hasPreview = true;
+    tempUpdateLayer({ id: state.layerId, toolArgs: patch });
   };
 
   const finish = async (event: PointerEvent<HTMLDivElement>) => {
@@ -185,7 +208,16 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       cancel(event);
       return;
     }
-    const donorPoint = donorForEvent(event, state);
+    const patch = patchAt(getLocalCoords(event), state);
+    if (!patch) {
+      if (state.hasPreview) cancel(event);
+      else {
+        dragRef.current = null;
+        releaseCapturedPointer(state.pointerTarget, state.pointerId);
+        releaseDocumentGesture('patch-tool', state.pointerId);
+      }
+      return;
+    }
     dragRef.current = null;
     let committed = false;
     try {
@@ -193,7 +225,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       committed =
         (await updateLayerByTool({
           id: state.layerId,
-          toolArgs: buildArgs(state.args, donorPoint, state.selectionPos, state.origin),
+          toolArgs: patch,
         })) !== false;
     } finally {
       try {

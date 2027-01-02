@@ -2580,6 +2580,47 @@ console.log(JSON.stringify({ type: 'step_finish', part: { reason: 'stop', cost: 
     expect(onAllFreeExhausted).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { label: 'default options', options: {} },
+    { label: 'check disabled', options: { checkOpenRouterQuota: false } },
+    { label: 'probe disabled', options: { probeOpenRouterQuota: false } },
+    { label: 'both disabled', options: { checkOpenRouterQuota: false, probeOpenRouterQuota: false } },
+  ])('always checks OpenRouter quota before inference ($label)', async ({ options }) => {
+    const chat = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        model: 'o1:free',
+        choices: [{ message: { content: 'done' }, finish_reason: 'stop' }],
+      }),
+    });
+    const fetchImpl = catalogFetch({ openrouter: [openRouterRow('o1')], chat });
+
+    // Exercise the real environment-based credential path with no host secret or network access.
+    vi.stubEnv('OPENROUTER_API_KEY', 'fixture-key');
+    try {
+      const result = await completeWithFreeModel('prompt', {
+        ...options,
+        fetchImpl,
+        openRouterKey: undefined,
+        provider: 'openrouter',
+        model: 'o1:free',
+      });
+
+      expect(result).toMatchObject({ source: 'openrouter', model: 'o1:free', content: 'done' });
+      const requests = fetchImpl.mock.calls.filter(([url]) => !url.endsWith('/models'));
+      expect(requests.map(([url]) => url)).toEqual([
+        'https://openrouter.ai/api/v1/key',
+        'https://openrouter.ai/api/v1/chat/completions',
+      ]);
+      expect(requests.map(([, request]) => request.headers.Authorization)).toEqual([
+        'Bearer fixture-key',
+        'Bearer fixture-key',
+      ]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('exhausts a single-key provider on HTTP 401 to avoid retrying an invalid key', async () => {
     const chat = vi.fn().mockResolvedValue({ ok: false, status: 401, json: async () => ({}) });
     const fetchImpl = catalogFetch({

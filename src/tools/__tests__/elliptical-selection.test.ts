@@ -410,3 +410,39 @@ describe('PEWORK-468 document bound', () => {
     expect(ellipsePointsFromDrag(drag({ x: 300, y: 20 }, { x: 400, y: 100 }), { width: 200, height: 120 })).toBeNull();
   });
 });
+
+describe('PEWORK-1077 clipped ellipse area', () => {
+  const bounds = { width: 50, height: 50 };
+  it.each([
+    [drag({ x: -20, y: 20 }, { x: 0, y: 40 })],
+    [drag({ x: 50, y: 20 }, { x: 70, y: 40 })],
+    [drag({ x: 0, y: -20 }, { x: 20, y: 0 })],
+    [drag({ x: 0, y: 0 }, { x: -20, y: -20 })],
+    [drag({ x: -30, y: 20 }, { x: -10, y: 40 })],
+  ])('rejects tangent, corner and exterior paths: %j', (gesture) => {
+    expect(ellipsePointsFromDrag(gesture, bounds)).toBeNull();
+  });
+
+  it.each([
+    [drag({ x: -19, y: 20 }, { x: 1, y: 40 })],
+    [drag({ x: 1, y: 40 }, { x: -19, y: 20 })],
+    [drag({ x: 49, y: 20 }, { x: 69, y: 40 })],
+    [drag({ x: 10, y: 10 }, { x: 30, y: 30 })],
+  ])('keeps positive area including thin slivers: %j', (gesture) => {
+    const points = ellipsePointsFromDrag(gesture, bounds)!;
+    expect(points.length).toBeGreaterThanOrEqual(3);
+    const area = points.reduce((sum, p, i) => {
+      const q = points[(i + 1) % points.length];
+      return sum + p.x * q.y - q.x * p.y;
+    }, 0);
+    expect(Math.abs(area)).toBeGreaterThan(0);
+    points.forEach((p, i) => expect(p).not.toEqual(points[(i + 1) % points.length]));
+  });
+
+  it('rejects a tangent whose sampled points round to just inside the edge', () => {
+    const size = { width: 1000, height: 1000 };
+    const span = 1444 / 30;
+    expect(ellipsePointsFromDrag(drag({ x: 1000, y: 20 }, { x: 1000 + span, y: 20 + span }), size)).toBeNull();
+    expect(ellipsePointsFromDrag(drag({ x: 20, y: 1000 }, { x: 20 + span, y: 1000 + span }), size)).toBeNull();
+  });
+});

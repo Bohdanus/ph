@@ -118,7 +118,7 @@ export const clearColorSamplers = (): void => {
  * Exported so the tool area and the Eyedropper's Shift-click share ONE hit test rather than two that
  * can disagree about which sampler a press at a point means.
  */
-export const colorSamplerAt = (point: Point): ColorSampler | null => samplerAt(current, point);
+export const colorSamplerAt = (point: Point, radius?: number): ColorSampler | null => samplerAt(current, point, radius);
 
 /** Which document, and which frame of it, a set of samplers was placed on. */
 export type ColorSamplerFrameIdentity = Readonly<{ documentId: string }> & DocumentFrame;

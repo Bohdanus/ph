@@ -116,9 +116,14 @@ describe('ImageSizeDialog, what is applied is what was shown', () => {
           const message = `seed ${seed}, step ${step}: ${trace.join(' ')}`;
           const physicalAfter = nextUnits === 'inches' || nextUnits === 'cm';
           if (nextUnits !== null && (physicalBefore || physicalAfter) && !usable(before.ppiText)) {
-            // A physical size cannot be shown at an unusable resolution: the document's own is put back and chosen by nobody.
-            typed = false;
-            sized = false;
+            // A physical size cannot be shown at an unusable resolution, so the unit change is refused whole.
+            const { units, ppiText, widthText, heightText } = read();
+            expect({ units, ppiText, widthText, heightText }, message).toEqual({
+              units: before.units,
+              ppiText: before.ppiText,
+              widthText: before.widthText,
+              heightText: before.heightText,
+            });
           }
           if (nextMethod === 'off') {
             if (!usable(before.ppiText)) typed = false;
@@ -140,36 +145,6 @@ describe('ImageSizeDialog, what is applied is what was shown', () => {
           expect(physicalRow === '–', message).toBe(submitButton.disabled);
           if (submitButton.disabled) continue;
 
-          if (
-            nextUnits !== null &&
-            before.method !== 'off' &&
-            (physicalBefore || physicalAfter) &&
-            !usable(before.ppiText) &&
-            sizeRow !== '–'
-          ) {
-            // A refused resolution is replaced by the document's own, or the assumed one, and the sides on show are
-            // read at that: it never turns the entered sides into a handful of pixels.
-            const restored = resolution ?? ASSUMED_PPI;
-            const per = before.units === 'cm' ? PER_INCH.cm : 1;
-            const pixelsOf = (text: string, side: 'width' | 'height') => {
-              const entered = Number(text);
-              if (before.units === 'pixels') return entered;
-              if (before.units === 'percent') return Math.round((entered * currentSize[side]) / 100);
-              return Math.round((entered * restored) / per);
-            };
-            const [w, h] = [pixelsOf(before.widthText, 'width'), pixelsOf(before.heightText, 'height')];
-            if (Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
-              const [shownW, shownH] = (sizeRow.match(/^(\d+) × (\d+) px$/) ?? []).slice(1).map(Number);
-              expect(
-                Math.abs(shownW! - w),
-                `${message}: the refused resolution was used for the width`
-              ).toBeLessThanOrEqual(1);
-              expect(
-                Math.abs(shownH! - h),
-                `${message}: the refused resolution was used for the height`
-              ).toBeLessThanOrEqual(1);
-            }
-          }
           if (nextUnits !== null && before.sizeRow !== '–' && usable(before.ppiText)) {
             expect(sizeRow, `${message}: changing the units changed the new size`).toBe(before.sizeRow);
           }

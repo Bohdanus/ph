@@ -695,6 +695,20 @@ describe('findMagneticPath', () => {
     expect(path).toEqual([{ x: 2, y: 2 }]);
   });
 
+  it('allocates no search arrays when both ends round to the same pixel', () => {
+    const edgeMap = createEdgeMapFromImageData(createVerticalEdgeImageData(12, 12, 6));
+    let made = 0;
+    vi.stubGlobal(
+      'Float32Array',
+      new Proxy(Float32Array, { construct: (target, args) => (made++, Reflect.construct(target, args)) })
+    );
+    const path = findMagneticPath(edgeMap, { x: 2.2, y: 2 }, { x: 1.8, y: 2.4 }, options);
+    vi.unstubAllGlobals();
+
+    expect(path).toEqual([{ x: 2, y: 2 }]);
+    expect(made).toBe(0);
+  });
+
   it('raises the search radius to its floor of four pixels', () => {
     const edgeMap = createEdgeMapFromImageData(createVerticalEdgeImageData(40, 40, 20));
     // A radius of 0 is clamped up to 4, so the search window is at least 9x9 and a

@@ -731,6 +731,12 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       if (width === 0 || height === 0) {
         // return null if nothing selected or if selection is degenerate
         setCurrentCropArgs({ ...overlayKeysRef.current.args, rect: null, preRatioRect: null });
+        // With nothing to fall back to, the collapsed box is refused: taken, it would stay painted and hit-testable
+        // although the tool holds no crop (PEWORK-2310).
+        if (!initialRect) {
+          setPainted(null);
+          return false;
+        }
       } else {
         setCurrentCropArgs({ ...overlayKeysRef.current.args, rect: newRect, preRatioRect: null });
       }

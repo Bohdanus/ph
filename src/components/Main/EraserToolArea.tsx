@@ -91,6 +91,10 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
   // The Background takes the stroke too, but as paint in the background colour: it stays opaque.
   const isEnabled = Boolean(activeLayerId && activeLayer);
 
+  // Brush and Pencil at 0% opacity change no pixel, so they start no gesture and read no raster. Block ignores opacity.
+  const erasesNothing =
+    args.toolName === 'eraser' && (args.mode === 'brush' || args.mode === 'pencil') && args.alpha === 0;
+
   /**
    * The processor addresses the PRESENTED LAYER's own raster, whose pixel (0, 0) is the origin of
    * that presentation: `pos` for a layer that presents nothing, its EVALUATED extent for one
@@ -151,7 +155,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
   }, []);
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (args.toolName !== 'eraser') return;
+    if (args.toolName !== 'eraser' || erasesNothing) return;
     if (!isPointerDownValid(event)) return;
 
     // The stroke commits from `handlePointerUp` through `updateLayerByTool`, so the
@@ -314,6 +318,11 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     }
     cancelActiveGesture();
   }, [activeLayerId, gestureDocument, cancelActiveGesture]);
+
+  // Opacity reaching 0% during a drag abandons that stroke; raising it again does not bring the press back.
+  useLayoutEffect(() => {
+    if (erasesNothing && !lineCommittedRef.current) cancelActiveGesture();
+  }, [erasesNothing, cancelActiveGesture]);
 
   // A Shift-click line starts at a press in this document; another document's point means nothing in it.
   // Declared after the cancel above, which puts the old anchor back.

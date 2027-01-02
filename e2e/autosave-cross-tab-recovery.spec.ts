@@ -239,7 +239,8 @@ const releaseDismiss = (page: Page) =>
 // offers nothing while the first one lives, and takes the slot over when it closes.
 test.describe('PEWORK-1632 two-tab recovery custody', () => {
   test.use({ initialEntry: 'start-page' });
-  test.setTimeout(AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS);
+  // A suite budget, not test.setTimeout: the before hook below navigates and has to run on it too.
+  test.describe.configure({ timeout: AUTOSAVE_RECOVERY_TEST_TIMEOUT_MS });
 
   test.beforeEach(async ({ page }) => {
     await page.addInitScript(

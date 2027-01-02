@@ -22,6 +22,7 @@ vi.mock('gifenc', async () => {
         },
         finish: () => real.finish(),
         bytes: () => real.bytes(),
+        bytesView: () => real.bytesView(),
       };
     },
   };
