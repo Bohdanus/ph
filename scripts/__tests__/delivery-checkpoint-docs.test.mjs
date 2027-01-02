@@ -34,9 +34,7 @@ describe('delivery checkpoint instructions', () => {
     expect(checkpoint).toContain('never published while a draft');
     expect(checkpoint).toContain('Preparing a publication handoff is delivery work too');
     expect(checkpoint).toContain('only waits for CI or for the authorized publisher');
-    expect(guide).toMatch(
-      /confirms that a CI run covers that head and that it is the full qualifying run, or records\s+why none does/
-    );
+    expect(guide).toMatch(/confirms that a full qualifying CI run covers that head, or records\s+why none does/);
   });
 
   it('grants no new publishing or claim rights', () => {
