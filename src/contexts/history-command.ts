@@ -29,6 +29,10 @@ export type HistoryCommandRefusal =
   | 'deadline'
   | 'text'
   | 'stale'
+  /** The intent's row is gone from the accepted timeline (pruned by the Text flush), or is a no-op or protected there. */
+  | 'missing'
+  | 'unchanged'
+  | 'protected'
   | Extract<HistoryPlanOutcome, { status: 'refused' }>['reason'];
 
 export type HistoryCommandEnd =
@@ -50,8 +54,17 @@ export type HistoryCommandPorts<Intent = undefined> = Readonly<{
    * taken from something ambient. False ends the command before anything is planned.
    */
   flushText: (operation: EditorOperation) => boolean | Promise<boolean>;
-  /** H4: the plan, made from the accepted state as it is now, for the intent this command was asked; null when there is none. */
-  plan: (intent: Readonly<Intent>) => HistoryPlan | null;
+  /**
+   * H3a, after the wait and BEFORE the Text flush: whether the intent still stands in the accepted state as it is now. A refusal ends
+   * the command with that reason and no Text effect: a row that is gone, changed or already the cursor is never a reason to commit
+   * a draft. Asked without writing anything; the same judgement is made again after the flush by `plan`.
+   */
+  preflight?: (intent: Readonly<Intent>) => HistoryCommandRefusal | null;
+  /**
+   * H4: the plan, made from the accepted state as it is now (after the flush), for the intent this command was asked; or the reason
+   * there is none. Null is `stale`. A refusal after an accepted flush leaves the flush accepted: only the navigation is refused.
+   */
+  plan: (intent: Readonly<Intent>) => HistoryPlan | Readonly<{ refused: HistoryCommandRefusal }> | null;
   /**
    * Whether the Store lifetime, the document activation and the accepted state are still the ones the plan was made against: asked
    * before every native start of the paint, beside the page, AND before the old pixels are put back (the rollback authority is this
@@ -244,6 +257,10 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
         // asked again, then debt, before anything is written. A release or a Store that went away in between ends the intent here.
         if (!operation.admits()) return finish('operation');
         if (ports.owesMemory()) return finish('debt');
+        // H3a: the intent is judged again before a draft is touched.
+        const standing = ports.preflight?.(intent);
+        if (lifetimeOver) return finish('unmounted');
+        if (standing) return finish(standing);
         // H3
         const flushed = await ports.flushText(operation);
         // A flush that was started is accepted or refused by the Store as it was; what comes after it is not started for a lifetime
@@ -253,9 +270,11 @@ export function createHistoryCommands<Intent = undefined>(ports: HistoryCommandP
         if (!operation.admits()) return finish('operation');
         if (ports.owesMemory()) return finish('debt');
         // H4
-        const plan = ports.plan(intent);
+        const planned = ports.plan(intent);
         if (lifetimeOver) return finish('unmounted');
-        if (!plan) return finish('stale');
+        if (!planned) return finish('stale');
+        if ('refused' in planned) return finish(planned.refused);
+        const plan: HistoryPlan = planned;
         // H4b: the child that keeps the page while a putting back is owed. Started here, under the checks of a ready operation; a page
         // that admits none (owed memory, a topology command, a reservation) ends the command before anything is written.
         const child = ports.attach(operation);

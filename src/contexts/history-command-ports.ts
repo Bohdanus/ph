@@ -21,12 +21,29 @@
 import type { SessionObservation } from '../engine/workspace/session-identity.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
 import type { EditorOperation } from './editor-authority.ts';
-import { planHistoryIntent, type HistoryIntent, type HistoryIntentView } from './history-intent.ts';
-import type { HistoryCommandPorts } from './history-command.ts';
+import {
+  planHistoryIntent,
+  resolveHistoryIntent,
+  type HistoryIntent,
+  type HistoryIntentRefusal,
+  type HistoryIntentView,
+} from './history-intent.ts';
+import type { HistoryCommandPorts, HistoryCommandRefusal } from './history-command.ts';
 import type { HistoryPlan, StoreData } from './StoreContext.tsx';
 import type { ToolArgs } from './tool-types.ts';
 
 type LayersOf = StoreData['layers'];
+
+/** What an intent that does not stand is called to the user: each reason of the intent has the one truthful notice of the command. */
+const REFUSAL: Readonly<Record<HistoryIntentRefusal, HistoryCommandRefusal>> = {
+  malformed: 'incoherent',
+  ambiguous: 'incoherent',
+  'no-document': 'stale',
+  stale: 'stale',
+  missing: 'missing',
+  unchanged: 'unchanged',
+  protected: 'protected',
+};
 
 /** What the wiring reads of the accepted state: the plan's five things, and what the Text flush needs. */
 export type HistoryWiringState = HistoryIntentView & Readonly<{ toolName: StoreData['toolName']; layers: LayersOf }>;
@@ -88,11 +105,22 @@ export function createHistoryCommandPorts(deps: HistoryCommandDeps): HistoryComm
     return !(isTextToolArgs(remaining) && remaining.rect);
   };
 
-  const plan = (intent: Readonly<HistoryIntent>): HistoryPlan | null => {
+  // Before the flush: the intent is judged against the state as it is, and nothing is written or remembered.
+  const preflight = (intent: Readonly<HistoryIntent>): HistoryCommandRefusal | null => {
+    const resolved = resolveHistoryIntent(intent, deps.getCurrentState(), deps.observeLive());
+    return resolved.ok ? null : REFUSAL[resolved.reason];
+  };
+
+  const plan = (intent: Readonly<HistoryIntent>): HistoryPlan | Readonly<{ refused: HistoryCommandRefusal }> => {
     const observation = deps.observeLive();
-    if (!observation) return null;
-    const made = planHistoryIntent(intent, deps.getCurrentState(), observation);
-    if (made) activations.set(made, observation.activationEpoch);
+    const state = deps.getCurrentState();
+    const resolved = resolveHistoryIntent(intent, state, observation);
+    if (!resolved.ok) return { refused: REFUSAL[resolved.reason] };
+    const made = planHistoryIntent(intent, state, observation);
+    if (!made || !observation) return { refused: 'stale' };
+    // The activation of the plan is the intent's own: the resolution has just judged that the live one is it, and nothing later
+    // (another activation, the ambient epoch at the time of a rollback) takes its place.
+    activations.set(made, observation.activationEpoch);
     return made;
   };
 
@@ -124,6 +152,7 @@ export function createHistoryCommandPorts(deps: HistoryCommandDeps): HistoryComm
     hold: deps.hold,
     owesMemory: deps.owesMemory,
     flushText,
+    preflight,
     plan,
     stillPlanned,
     attach: deps.attach,

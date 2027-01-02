@@ -78,6 +78,12 @@ function world(
   return { now, deps, commitText, ports: createHistoryCommandPorts(deps) };
 }
 
+/** The plan of the ports, or null when they refused: the reason is what the tests of the refusals look at. */
+const planOf = (w: ReturnType<typeof world>, intent: HistoryIntent) => {
+  const planned = w.ports.plan(intent);
+  return planned === null || 'refused' in planned ? null : planned;
+};
+
 const intentFor = (w: ReturnType<typeof world>, ask: Parameters<typeof sealHistoryIntent>[0]): HistoryIntent => {
   const sealed = sealHistoryIntent(ask, w.now.state, w.now.observation);
   if (!sealed.ok) throw new Error(`not sealed: ${sealed.reason}`);
@@ -189,24 +195,65 @@ describe('the plan of a History command', () => {
     w.now.state = stateOf({ branchRevision: 10, historyIndex: 2, history: [opening, row('a'), row('text')] });
     w.now.observation = observing({ branchRevision: 10 });
 
-    const made = w.ports.plan(intent);
+    const made = planOf(w, intent);
 
     expect(made?.request).toEqual({ kind: 'jump', historyId: 'a' });
     expect(made?.base.branchRevision).toBe(10);
     expect(made?.base.history).toBe(w.now.state.history);
   });
 
-  it('is nothing when the intent does not stand: a pruned row, another activation, or no live session', () => {
+  it('is the reason when the intent does not stand, one for each: a pruned row, a no-op, another activation, no session', () => {
+    const w = world();
+    const intent = intentFor(w, { kind: 'jump', historyId: 'a' });
+    const toOpening = intentFor(w, { kind: 'jump', historyId: 'open' });
+
+    w.now.state = stateOf({ history: [opening], historyIndex: 0 });
+    expect(w.ports.plan(intent), 'pruned by the flush: the navigation is refused, not reinterpreted').toEqual({
+      refused: 'missing',
+    });
+    w.now.state = stateOf({ historyIndex: 1 });
+    expect(w.ports.plan(intent), 'the row is the cursor by now').toEqual({ refused: 'unchanged' });
+    w.now.state = stateOf({ history: [{ ...opening, disabled: true }, row('a')], historyIndex: 1 });
+    expect(w.ports.plan(toOpening), 'an opening row that was switched off').toEqual({ refused: 'protected' });
+    w.now.state = stateOf();
+    w.now.observation = observing({ activationEpoch: 8 });
+    expect(w.ports.plan(intent), 'A to B to A').toEqual({ refused: 'stale' });
+    w.now.observation = null;
+    expect(w.ports.plan(intent), 'no live session').toEqual({ refused: 'stale' });
+    w.now.observation = observing();
+    w.now.state = stateOf({ history: [opening, row('a'), row('a')] });
+    expect(w.ports.plan(intent), 'an id that is two rows is a timeline that is not coherent').toEqual({
+      refused: 'incoherent',
+    });
+    expect(w.ports.plan({ ...intent, kind: 'redo' } as never), 'an intent that is not one').toEqual({
+      refused: 'incoherent',
+    });
+  });
+});
+
+describe('the preflight before the Text flush', () => {
+  it('is nothing while the intent stands, and writes nothing, whatever it asks', () => {
+    const w = world({ args: draft() });
+    const intent = intentFor(w, { kind: 'jump', historyId: 'a' });
+
+    expect(w.ports.preflight?.(intent)).toBeNull();
+    expect(w.commitText).not.toHaveBeenCalled();
+    expect(w.ports.stillPlanned(planOf(w, intent)!), 'it made no plan of its own').toBe(true);
+  });
+
+  it('is the reason when the intent no longer stands, so that no draft is touched for it', () => {
     const w = world();
     const intent = intentFor(w, { kind: 'jump', historyId: 'a' });
 
     w.now.state = stateOf({ history: [opening], historyIndex: 0 });
-    expect(w.ports.plan(intent), 'pruned').toBeNull();
+    expect(w.ports.preflight?.(intent), 'gone').toBe('missing');
+    w.now.state = stateOf({ historyIndex: 1 });
+    expect(w.ports.preflight?.(intent), 'already the cursor: no Text draft is flushed for a redundant click').toBe(
+      'unchanged'
+    );
     w.now.state = stateOf();
     w.now.observation = observing({ activationEpoch: 8 });
-    expect(w.ports.plan(intent), 'A to B to A').toBeNull();
-    w.now.observation = null;
-    expect(w.ports.plan(intent)).toBeNull();
+    expect(w.ports.preflight?.(intent), 'another activation').toBe('stale');
   });
 });
 
@@ -227,7 +274,7 @@ describe('a plan made after the own flush of the command', () => {
     });
     expect(w.ports.flushText(operation)).toBe(true);
 
-    const made = w.ports.plan(intent)!;
+    const made = planOf(w, intent)!;
 
     expect(made, 'the original row, in the timeline the flush left').toBeTruthy();
     expect(w.ports.stillPlanned(made), 'the plan is made against the state after the flush').toBe(true);
@@ -241,7 +288,7 @@ describe('a plan made after the own flush of the command', () => {
 describe('whether a plan still holds: the way back is judged by it', () => {
   const planned = () => {
     const w = world();
-    const made = w.ports.plan(intentFor(w, { kind: 'jump', historyId: 'a' }))!;
+    const made = planOf(w, intentFor(w, { kind: 'jump', historyId: 'a' }))!;
     return { w, made };
   };
 
