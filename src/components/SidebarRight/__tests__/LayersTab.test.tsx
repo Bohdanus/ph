@@ -2192,6 +2192,68 @@ describe('LayersTab drag and drop guards', () => {
     expect(getRenderedNames(container)).toEqual(['Top Layer', 'Layer 2', 'Background']);
   });
 
+  const fourLayers: LayersRecord = {
+    ...mockLayers,
+    'layer-4': createMockLayer({ id: 'layer-4', name: 'Pasted', order: 3 }),
+  };
+
+  /** Drags the row that far from the top onto the bottom row. */
+  function dropOnBottomRow(fromTop: number) {
+    const dataTransfer = createDataTransfer();
+    act(() => {
+      fireEvent.dragStart(getLayerDivs()[fromTop]!, { dataTransfer });
+    });
+    act(() => {
+      fireEvent.dragOver(getLayerDivs().at(-1)!, { dataTransfer });
+    });
+    act(() => {
+      fireEvent.drop(getLayerDivs().at(-1)!, { dataTransfer });
+    });
+  }
+
+  it.each<[string, number, (layers: LayersRecord) => LayersRecord]>([
+    [
+      'two layers it did not name swap places',
+      0,
+      (layers) => ({
+        ...layers,
+        'layer-2': { ...layers['layer-2'], order: 2 },
+        'layer-3': { ...layers['layer-3'], order: 1 },
+      }),
+    ],
+    [
+      'the layer on top is removed',
+      1,
+      (layers) =>
+        ({ 'layer-1': layers['layer-1'], 'layer-2': layers['layer-2'], 'layer-3': layers['layer-3'] }) as LayersRecord,
+    ],
+  ])('moves nothing when %s before the move lands', (_, fromTop, change) => {
+    seed(fourLayers);
+    render(<LayersTab />);
+    dropOnBottomRow(fromTop);
+
+    act(() => {
+      updateStore((prev) => ({ ...prev, layers: change(prev.layers) }));
+    });
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+
+    expect(layerMocks.moveLayerAfter).not.toHaveBeenCalled();
+  });
+
+  it('control: moves the second of four layers when nothing changes meanwhile', () => {
+    seed(fourLayers);
+    render(<LayersTab />);
+    dropOnBottomRow(1);
+
+    act(() => {
+      vi.advanceTimersByTime(400);
+    });
+
+    expect(layerMocks.moveLayerAfter).toHaveBeenCalledWith('layer-3', 'layer-1');
+  });
+
   it('clears the grabbing cursor when the panel unmounts mid-drag', () => {
     const { unmount } = render(<LayersTab />);
     act(() => {
