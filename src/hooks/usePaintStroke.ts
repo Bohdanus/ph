@@ -9,6 +9,7 @@ import {
   releaseDocumentOperation,
   transferDocumentGestureToOperation,
   type DocumentOperationTicket,
+  type DocumentGestureReceipt,
 } from './document-gesture.ts';
 import { usePointerPosition } from './usePointerPosition.ts';
 
@@ -213,14 +214,16 @@ export const usePaintStroke = (
   // listener runs, so gating on it would skip the abort.
   const isGestureActiveRef = useRef(false);
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const gestureKeyAtStartRef = useRef(gestureKey);
 
   const [isMouseDown, setIsMouseDown] = useState(false);
   const [points, setPoints] = useState<Point[]>(IDLE_POINTS);
 
   const releaseDocumentClaim = useCallback(() => {
-    releaseDocumentGesture('paint-stroke', claimedPointerIdRef.current);
+    releaseDocumentGesture('paint-stroke', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }, []);
 
   const toDocumentPoint = (event: PointerEvent<HTMLElement>): Point =>
@@ -230,8 +233,10 @@ export const usePaintStroke = (
     (options: { keepClaim?: boolean } = {}) => {
       // `keepClaim` leaves the document claim to the caller, which is about to hand it on. The
       // pointer id is forgotten either way: nothing here may release it afterwards.
-      if (options.keepClaim) claimedPointerIdRef.current = null;
-      else releaseDocumentClaim();
+      if (options.keepClaim) {
+        claimedPointerIdRef.current = null;
+        claimReceiptRef.current = null;
+      } else releaseDocumentClaim();
       isGestureActiveRef.current = false;
       gesturePointsRef.current = [];
       setIsMouseDown(false);
@@ -249,7 +254,7 @@ export const usePaintStroke = (
     // secondary button or pointer does not block the document. JavaScript runs
     // this handler synchronously, so a successful validation cannot race another
     // claimant between the check above and this claim.
-    if (!claimDocumentGesture('paint-stroke', event.pointerId)) {
+    if (!claimDocumentGesture('paint-stroke', event.pointerId, claimReceiptRef)) {
       releasePointer();
       return;
     }
@@ -324,21 +329,22 @@ export const usePaintStroke = (
 
     // The claim stays held across `onCommit` so it can be handed to the pending edit without a gap.
     const pointerId = claimedPointerIdRef.current;
+    const receipt = claimReceiptRef.current;
     clearGesture({ keepClaim: true });
     let returned: ReturnType<typeof onCommit>;
     try {
       returned = onCommit(committed);
     } catch (error) {
-      releaseDocumentGesture('paint-stroke', pointerId);
+      releaseDocumentGesture('paint-stroke', pointerId, receipt);
       throw error;
     }
     // A tool that returns a promise (the synchronous tools do) has no pending edit to hand over.
     const pending = isPendingStrokeEdit(returned) ? returned : null;
     if (!pending) {
-      releaseDocumentGesture('paint-stroke', pointerId);
+      releaseDocumentGesture('paint-stroke', pointerId, receipt);
       return;
     }
-    const ticket = transferDocumentGestureToOperation('paint-stroke', pointerId, { abort: pending.abort });
+    const ticket = transferDocumentGestureToOperation('paint-stroke', pointerId, { abort: pending.abort }, receipt);
     if (ticket === null) {
       // The claim was reset while `onCommit` ran: nobody holds the document for this edit, so it
       // must not go on and publish.

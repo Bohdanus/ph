@@ -13,7 +13,13 @@ import type { RepositionToolArgs } from '../tools/reposition.ts';
 import { toolProcessors } from '../tools/toolProcessors.ts';
 import { getActiveSelection, getSelectionProcessorSnapshot, isPointInSelection } from '../util/selection.ts';
 import { beginCommandStatus, commandStatusScope, reportCommandRefusal } from './command-status-store.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from './document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+  type DocumentGestureReceiptSlot,
+} from './document-gesture.ts';
 import {
   RASTER_COMMAND_OK,
   type RasterCommandRefusal,
@@ -130,6 +136,7 @@ function pixelRefusal(layer: Layer, base: MoveBase): RasterCommandRefusal | null
 
 type Drag = {
   pointerId: number;
+  receipt: DocumentGestureReceipt | null;
   target: HTMLElement;
   layer: Layer;
   selection: Selection;
@@ -231,8 +238,8 @@ export function useMoveSelectionGesture() {
     try {
       if (!keepPreview) cancelLayerPreview(drag.layer.id);
     } finally {
-      clearSelectionDragPreview();
-      releaseDocumentGesture('layer-transform', drag.pointerId);
+      clearSelectionDragPreview(drag);
+      releaseDocumentGesture('layer-transform', drag.pointerId, drag.receipt);
       try {
         drag.target.releasePointerCapture?.(drag.pointerId);
       } catch {
@@ -293,13 +300,16 @@ export function useMoveSelectionGesture() {
     if (!previewed) cancelLayerPreview(drag.layer.id);
     drag.shown = previewed || (delta.x === 0 && delta.y === 0);
     const shown = previewed ? delta : { x: 0, y: 0 };
-    publishSelectionDragPreview({
-      kind: 'follow',
-      selection: {
-        ...drag.selection,
-        pos: { ...drag.selection.pos, x: drag.selection.pos.x + shown.x, y: drag.selection.pos.y + shown.y },
+    publishSelectionDragPreview(
+      {
+        kind: 'follow',
+        selection: {
+          ...drag.selection,
+          pos: { ...drag.selection.pos, x: drag.selection.pos.x + shown.x, y: drag.selection.pos.y + shown.y },
+        },
       },
-    });
+      drag
+    );
     return true;
   };
 
@@ -317,10 +327,12 @@ export function useMoveSelectionGesture() {
         if (reason) report(reason);
         return true;
       }
-      if (isDocumentGestureOpen() || !claimDocumentGesture('layer-transform', event.pointerId)) return true;
+      const claim: DocumentGestureReceiptSlot = { current: null };
+      if (isDocumentGestureOpen() || !claimDocumentGesture('layer-transform', event.pointerId, claim)) return true;
 
       const drag: Drag = {
         pointerId: event.pointerId,
+        receipt: claim.current,
         target: event.currentTarget,
         layer: activeLayer,
         selection,

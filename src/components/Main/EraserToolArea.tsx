@@ -1,7 +1,11 @@
 import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { ERASER_FLOW_DEFAULT, type EraserToolArgs } from '../../tools/eraser.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -69,6 +73,7 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
    * claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const anchorBeforeGestureRef = useRef<Point | null>(null);
   const previewLayerIdRef = useRef<typeof activeLayerId>(null);
   const gestureLayerIdRef = useRef<typeof activeLayerId>(null);
@@ -146,8 +151,9 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
   };
 
   const releaseDocumentClaim = useCallback(() => {
-    releaseDocumentGesture('eraser-stroke', claimedPointerIdRef.current);
+    releaseDocumentGesture('eraser-stroke', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }, []);
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -161,14 +167,14 @@ export const EraserToolArea = ({ className }: EraserToolAreaProps) => {
     // `entries.slice(0, cursor + 1)` truncates the redo tail with no other symptom.
     // Claimed after `isPointerDownValid`, so a refused press claims nothing, and only
     // when the claim succeeded, so a loser never records an id it does not own.
-    if (!claimDocumentGesture('eraser-stroke', event.pointerId)) {
+    if (!claimDocumentGesture('eraser-stroke', event.pointerId, claimReceiptRef)) {
       releasePointer();
       return;
     }
     // Read only under the claim, so a refused press scans nothing. A layer that cannot be told apart gets no stroke.
     const backing = isEnabled ? readBacking(activeLayer!, history) : 'ordinary';
     if (backing === 'unknown') {
-      releaseDocumentGesture('eraser-stroke', event.pointerId);
+      releaseDocumentGesture('eraser-stroke', event.pointerId, claimReceiptRef.current);
       releasePointer();
       return;
     }

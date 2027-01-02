@@ -10,7 +10,11 @@ import { useMarchingAnts } from '../../hooks/useAnts.ts';
 import { useContainScale } from '../../hooks/useContainScale.ts';
 import type { Layer, LayerId } from '../../contexts/layer-types.ts';
 import { useRect } from '../../hooks/useRect.ts';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { posToSortedRect, rotatePointAround, sortedRectToPos } from '../../util/rect.ts';
 import type { RepositionToolArgs } from '../../tools/reposition.ts';
 import type { TransformToolArgs } from '../../tools/transform.ts';
@@ -184,10 +188,12 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
    * route to name the claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
 
   function releaseDocumentClaim() {
-    releaseDocumentGesture('layer-transform', claimedPointerIdRef.current);
+    releaseDocumentGesture('layer-transform', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }
 
   /**
@@ -200,7 +206,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
    */
   function claimDocumentGestureForPress(pointerId: number | null) {
     if (!isInteractionActiveRef.current) return;
-    if (claimDocumentGesture('layer-transform', pointerId)) {
+    if (claimDocumentGesture('layer-transform', pointerId, claimReceiptRef)) {
       claimedPointerIdRef.current = pointerId;
     }
   }

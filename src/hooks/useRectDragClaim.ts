@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, type PointerEvent } from 'react';
 
-import { claimDocumentGesture, releaseDocumentGesture } from './document-gesture.ts';
+import { claimDocumentGesture, releaseDocumentGesture, type DocumentGestureReceiptSlot } from './document-gesture.ts';
 
 type RectDragKind = 'text-box' | 'crop-box';
 type PointerHandler = (event: PointerEvent<HTMLDivElement>) => unknown;
@@ -23,14 +23,14 @@ type PointerHandler = (event: PointerEvent<HTMLDivElement>) => unknown;
  * calls `release` first, as the marquee does.
  */
 export function useRectDragClaim(kind: RectDragKind) {
-  const claimedRef = useRef<{ pointerId: number | null } | null>(null);
+  const claimedRef = useRef<(DocumentGestureReceiptSlot & { pointerId: number | null }) | null>(null);
 
   const claim = useMemo(() => {
     const release = () => {
       const held = claimedRef.current;
       if (!held) return;
       claimedRef.current = null;
-      releaseDocumentGesture(kind, held.pointerId);
+      releaseDocumentGesture(kind, held.pointerId, held.current);
     };
 
     /** Runs the handler, then gives the claim back if this component holds it and nothing is pressed any more. */
@@ -46,8 +46,9 @@ export function useRectDragClaim(kind: RectDragKind) {
     const press = (event: PointerEvent<HTMLDivElement>, handler: PointerHandler, isPressed: () => boolean) => {
       if (event.button === 0 && !isPressed()) {
         const pointerId = typeof event.pointerId === 'number' ? event.pointerId : null;
-        if (!claimDocumentGesture(kind, pointerId)) return undefined;
-        claimedRef.current = { pointerId };
+        const held = { pointerId, current: null };
+        if (!claimDocumentGesture(kind, pointerId, held)) return undefined;
+        claimedRef.current = held;
       }
       return settle(event, handler, isPressed);
     };

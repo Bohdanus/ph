@@ -3,7 +3,12 @@ import { v4 as uuidv4 } from 'uuid';
 import { useRect } from '../../hooks/useRect.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
-import { claimDocumentGesture, readDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import {
   clearSelectionDragPreview,
   readSelectionDragPreview,
@@ -52,7 +57,7 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
    * claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
-  const hasClaimRef = useRef(false);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const { commitSelection } = useSelectionHistory();
 
   function getPointerId(event: PointerEvent<HTMLDivElement>): number | null {
@@ -60,10 +65,7 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
   }
 
   function ownsDocumentClaim() {
-    const claim = readDocumentGesture();
-    return (
-      hasClaimRef.current && claim?.kind === 'rectangular-selection' && claim.pointerId === claimedPointerIdRef.current
-    );
+    return holdsDocumentGesture(claimReceiptRef.current);
   }
 
   function cancelOwnedDraft() {
@@ -77,14 +79,14 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
    * Give up this component's claim, and only this one.
    *
    * `releaseDocumentGesture` ignores a release that names no open claim, a
-   * different kind or a different pointer, so every abort route can call this
+   * different kind or pointer, or another claim's receipt, so every abort route can call this
    * unconditionally — including the unmount cleanup, which is what bounds a
    * leaked claim to the mount that leaked it.
    */
   function releaseDocumentClaim() {
-    releaseDocumentGesture('rectangular-selection', claimedPointerIdRef.current);
+    releaseDocumentGesture('rectangular-selection', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
-    hasClaimRef.current = false;
+    claimReceiptRef.current = null;
   }
 
   const activeRectangleSelection = getActiveRectangularSelection(selections, activeSelectionId);
@@ -175,7 +177,7 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
 
   const ownedPreviewRef = useRef<SelectionDragPreview | null>(null);
   const clearOwnedPreview = () => {
-    if (ownedPreviewRef.current && readSelectionDragPreview() === ownedPreviewRef.current) clearSelectionDragPreview();
+    clearSelectionDragPreview(ownedPreviewRef.current);
     ownedPreviewRef.current = null;
   };
 
@@ -203,9 +205,8 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
     // truncates. Claimed before delegating: `useRect` publishes the marquee preview as soon as it accepts the
     // press, so a refused claim must stop the press before it reaches the hook.
     if (startsGesture) {
-      if (!claimDocumentGesture('rectangular-selection', pointerId)) return;
+      if (!claimDocumentGesture('rectangular-selection', pointerId, claimReceiptRef)) return;
       claimedPointerIdRef.current = pointerId;
-      hasClaimRef.current = true;
     }
 
     const isEditingCommittedSelection = pointerHandlers.onPointerDown(event);

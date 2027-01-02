@@ -5,7 +5,11 @@ import CreateShapeDialog, {
   type CreateShapeFigure,
   type CreateShapeParams,
 } from '../CreateShapeDialog/CreateShapeDialog.tsx';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import {
   drawShape,
   normalizeShapeGeometry,
@@ -48,6 +52,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
    * claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
 
   /**
    * The bare click awaiting a size, and the two facts about it that are latched rather than
@@ -61,8 +66,9 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
   const [pendingShape, setPendingShape] = useState<{ anchor: Point; fromCenter: boolean } | null>(null);
 
   function releaseDocumentClaim() {
-    releaseDocumentGesture('shape-draw', claimedPointerIdRef.current);
+    releaseDocumentGesture('shape-draw', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }
 
   useEffect(() => {
@@ -134,7 +140,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
     // `entries.slice(0, cursor + 1)` truncates the redo tail with no other symptom. Claimed after
     // `isPointerDownValid`, so a refused press claims nothing, and only when the claim succeeded, so
     // a loser never records an id it does not own.
-    if (!claimDocumentGesture('shape-draw', event.pointerId)) {
+    if (!claimDocumentGesture('shape-draw', event.pointerId, claimReceiptRef)) {
       releasePointer();
       return;
     }

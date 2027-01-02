@@ -4,7 +4,6 @@ import { usePointerPosition } from './usePointerPosition.ts';
 import {
   clearSelectionDragPreview,
   publishSelectionDragPreview,
-  readSelectionDragPreview,
   type SelectionDragPreview,
 } from './selection-drag-preview.ts';
 import {
@@ -545,7 +544,7 @@ export function useRect({
     if (borderMode === 'while-dragging') {
       const preview: SelectionDragPreview = { kind: 'marquee' };
       ownedPreviewRef.current = preview;
-      publishSelectionDragPreview(preview);
+      publishSelectionDragPreview(preview, preview);
     }
   }
 
@@ -555,8 +554,8 @@ export function useRect({
       cancelAnimationFrame(borderAnimationFrameRef.current);
       borderAnimationFrameRef.current = null;
     }
-    if (borderMode === 'while-dragging' && ownedPreviewRef.current) {
-      if (readSelectionDragPreview() === ownedPreviewRef.current) clearSelectionDragPreview();
+    if (borderMode === 'while-dragging') {
+      clearSelectionDragPreview(ownedPreviewRef.current);
       ownedPreviewRef.current = null;
     }
     // `borderMode` is the only dependency because it is the only thing here that is not a ref or a

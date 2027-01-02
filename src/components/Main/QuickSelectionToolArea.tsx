@@ -6,7 +6,12 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
 import { pageView, type HeavyRelease } from '../../contexts/open-physical-scope.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import { admitQuickSelectionStroke } from '../../contexts/quick-selection-admission.ts';
 import type { Point, Selection, Size } from '../../contexts/general-types.ts';
@@ -138,6 +143,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
 
   const pointerIdRef = useRef<number | null>(null);
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const claimedGestureRef = useRef(false);
   const selectionDraftStartedRef = useRef(false);
   /** Gives back the stroke's working-set charge; null when nothing is held or no ledger is installed. */
@@ -314,7 +320,8 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
       previewAnimationFrameRef.current = null;
     }
     if (claimedGestureRef.current) {
-      releaseDocumentGesture('quick-selection', claimedPointerIdRef.current);
+      releaseDocumentGesture('quick-selection', claimedPointerIdRef.current, claimReceiptRef.current);
+      claimReceiptRef.current = null;
       claimedGestureRef.current = false;
       claimedPointerIdRef.current = null;
     }
@@ -468,7 +475,7 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
         return;
       }
 
-      if (!claimDocumentGesture('quick-selection', event.pointerId)) {
+      if (!claimDocumentGesture('quick-selection', event.pointerId, claimReceiptRef)) {
         releasePointer();
         return;
       }

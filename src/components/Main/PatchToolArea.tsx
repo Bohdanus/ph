@@ -3,7 +3,13 @@ import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+  type DocumentGestureReceiptSlot,
+} from '../../hooks/document-gesture.ts';
 import { processorPresentationBounds } from '../../contexts/presentation-evaluator.ts';
 import { documentPointToLayerLocal } from '../../util/layer-space.ts';
 import type { Point, Size } from '../../contexts/general-types.ts';
@@ -34,6 +40,7 @@ type DragState = {
   args: PatchToolArgs;
   pointerTarget: HTMLElement;
   hasPreview: boolean;
+  receipt: DocumentGestureReceipt | null;
 };
 
 export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
@@ -133,7 +140,8 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
   const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
     if (!enabled || event.button !== 0 || !activeLayerId || !activeLayer || !selection || !origin || dragRef.current)
       return;
-    if (isDocumentGestureOpen() || !claimDocumentGesture('patch-tool', event.pointerId)) return;
+    const claim: DocumentGestureReceiptSlot = { current: null };
+    if (isDocumentGestureOpen() || !claimDocumentGesture('patch-tool', event.pointerId, claim)) return;
     let pointerCaptured = false;
     try {
       const current = getCurrentState();
@@ -151,7 +159,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
         !documentFrameEquals(currentFrame, documentFrame ?? documentFrameFromSize(totalSize)) ||
         !sameLayerExceptPresentation(activeLayer, current.layers[activeLayerId])
       ) {
-        releaseDocumentGesture('patch-tool', event.pointerId);
+        releaseDocumentGesture('patch-tool', event.pointerId, claim.current);
         return;
       }
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -172,10 +180,11 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
         args: { ...args },
         pointerTarget: event.currentTarget,
         hasPreview: false,
+        receipt: claim.current,
       };
     } catch {
       if (pointerCaptured) releaseCapturedPointer(event.currentTarget, event.pointerId);
-      releaseDocumentGesture('patch-tool', event.pointerId);
+      releaseDocumentGesture('patch-tool', event.pointerId, claim.current);
       return;
     }
   };
@@ -210,7 +219,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       else {
         dragRef.current = null;
         releaseCapturedPointer(state.pointerTarget, state.pointerId);
-        releaseDocumentGesture('patch-tool', state.pointerId);
+        releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
       }
       return;
     }
@@ -229,7 +238,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       } catch (error) {
         console.error(error);
       } finally {
-        releaseDocumentGesture('patch-tool', state.pointerId);
+        releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
       }
     }
   };
@@ -242,7 +251,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       releaseCapturedPointer(state.pointerTarget, state.pointerId);
       cancelLayerPreview(state.layerId);
     } finally {
-      releaseDocumentGesture('patch-tool', state.pointerId);
+      releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
     }
   };
 
@@ -254,7 +263,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       try {
         cancelLayerPreviewRef.current(state.layerId);
       } finally {
-        releaseDocumentGesture('patch-tool', state.pointerId);
+        releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
       }
     },
     []
@@ -273,7 +282,7 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
       releaseCapturedPointer(state.pointerTarget, state.pointerId);
       cancelLayerPreviewRef.current(state.layerId);
     } finally {
-      releaseDocumentGesture('patch-tool', state.pointerId);
+      releaseDocumentGesture('patch-tool', state.pointerId, state.receipt);
     }
   }, [documentId, documentRevision]);
 

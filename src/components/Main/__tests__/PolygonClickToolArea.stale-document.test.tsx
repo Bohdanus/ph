@@ -1,7 +1,13 @@
 import { act, fireEvent, render } from '@testing-library/react';
 import { useEffect, useRef } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { claimDocumentGesture, readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  readDocumentGesture,
+  resetDocumentGestures,
+  type DocumentGestureReceiptSlot,
+} from '../../../hooks/document-gesture.ts';
 const selectedTool = vi.hoisted(() => ({ name: 'polygonal-lasso' }));
 import { StoreProvider, useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
@@ -231,6 +237,31 @@ describe('polygon callbacks from a replaced photo', () => {
       });
       expect(area.isConnected).toBe(false);
       expect(readDocumentGesture()).toEqual({ kind, pointerId: null });
+    }
+  );
+  it.each(['polygon-selection', 'freehand-lasso'] as const)(
+    'does not release a successor %s claim that reuses the old pointer id',
+    (kind) => {
+      let area: HTMLElement;
+      if (kind === 'freehand-lasso') {
+        selectedTool.name = kind;
+        area = mount();
+      } else {
+        area = open();
+        fireEvent.keyDown(document, { key: 'Enter' });
+      }
+      fireEvent.pointerDown(area, { button: 0, pointerId: 7, clientX: 80, clientY: 40 });
+      expect(readDocumentGesture()).toEqual({ kind, pointerId: 7 });
+      const successor: DocumentGestureReceiptSlot = { current: null };
+      act(() => {
+        replace();
+        expect(area.isConnected).toBe(true);
+        // A provider teardown drops the old claim before the old surface has run its own cleanup.
+        resetDocumentGestures();
+        expect(claimDocumentGesture(kind, 7, successor)).toBe(true);
+      });
+      expect(area.isConnected).toBe(false);
+      expect(holdsDocumentGesture(successor.current)).toBe(true);
     }
   );
   it('does not clear a successor selection preview the old polygon never owned', () => {

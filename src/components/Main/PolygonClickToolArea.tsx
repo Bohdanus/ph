@@ -18,11 +18,14 @@ import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { useDoubleClick } from '../../hooks/useDoubleClick.ts';
 import { useKeyDownShortcut } from '../../hooks/useKeyboardEvents.tsx';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import {
   clearSelectionDragPreview,
   publishSelectionDragPreview,
-  readSelectionDragPreview,
   type SelectionDragPreview,
 } from '../../hooks/selection-drag-preview.ts';
 import {
@@ -301,8 +304,8 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   const freehandDrawingRef = useRef(false);
   const freehandPointerIdRef = useRef<number | null>(null);
   const selectionPointerIdRef = useRef<number | null>(null);
-  const selectionPointerOwnedRef = useRef(false);
-  const publishedPreviewRef = useRef<SelectionDragPreview | null>(null);
+  const selectionReceiptRef = useRef<DocumentGestureReceipt | null>(null);
+  const freehandReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const doubleClickResetRef = useRef<() => void>(() => {});
 
   // The draft's anchors live in `pointsRef`, and a render may not read a ref
@@ -346,12 +349,12 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
    */
   const releaseSelectionPointer = useCallback((event?: PointerEvent<HTMLDivElement>) => {
     const pointerId = selectionPointerIdRef.current;
-    const owned = selectionPointerOwnedRef.current;
+    const receipt = selectionReceiptRef.current;
     selectionPointerIdRef.current = null;
-    selectionPointerOwnedRef.current = false;
-    if (!owned) return;
+    selectionReceiptRef.current = null;
+    if (receipt === null) return;
 
-    releaseDocumentGesture('polygon-selection', pointerId);
+    releaseDocumentGesture('polygon-selection', pointerId, receipt);
 
     if (pointerId === null || !event) return;
 
@@ -363,8 +366,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   }, []);
 
   function publishOwnedSelectionPreview(preview: SelectionDragPreview) {
-    publishedPreviewRef.current = preview;
-    publishSelectionDragPreview(preview);
+    publishSelectionDragPreview(preview, selectionReceiptRef.current);
   }
 
   /**
@@ -387,10 +389,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
    * arrives. A gate with no cancel route is worse than no gate: the claim would
    * outlive the gesture and the keyboard would stay dead with nothing on screen to
    * explain it. `releaseSelectionPointer` only attempts a release after this surface
-   * acquired a claim. The shared gesture API still needs a generation receipt to
-   * distinguish a later claim with the same kind and pointer.
+   * acquired a claim, and names that claim by its receipt.
    *
-   * The ants preview is dropped only while the slot still contains our exact publication.
+   * The ants preview is published under the same receipt, so it is dropped only while it is still ours.
    *
    * Memoized, and so is the release it calls, so the identity below is stable for the
    * component's lifetime: the unmount cleanup can name this function as a dependency
@@ -403,11 +404,10 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
       // Detached first: releasing the pointer can run callbacks, and a drag one of them starts is not this one's to take.
       const drag = selectionDragRef.current;
       selectionDragRef.current = null;
-      const published = publishedPreviewRef.current;
-      publishedPreviewRef.current = null;
+      const receipt = selectionReceiptRef.current;
 
       releaseSelectionPointer(event);
-      if (published !== null && readSelectionDragPreview() === published) clearSelectionDragPreview();
+      clearSelectionDragPreview(receipt);
 
       return drag;
     },
@@ -520,7 +520,7 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
   function captureFreehandPointer(event: PointerEvent<HTMLDivElement>): boolean {
     const pointerId = getPointerId(event);
 
-    if (!claimDocumentGesture('freehand-lasso', pointerId)) return false;
+    if (!claimDocumentGesture('freehand-lasso', pointerId, freehandReceiptRef)) return false;
 
     freehandPointerIdRef.current = pointerId;
     freehandDrawingRef.current = true;
@@ -546,17 +546,19 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
    */
   const releaseFreehandPointer = useCallback((event?: PointerEvent<HTMLDivElement>) => {
     const pointerId = freehandPointerIdRef.current;
+    const receipt = freehandReceiptRef.current;
     const owned = freehandDrawingRef.current;
     freehandPointerIdRef.current = null;
+    freehandReceiptRef.current = null;
     freehandDrawingRef.current = false;
     if (!owned) return;
 
-    // A release that names no open claim, a different kind, or a different
-    // pointer is ignored by `releaseDocumentGesture`, so every abort route can
+    // A release that names no open claim, a different kind or pointer, or
+    // another claim's receipt is ignored by `releaseDocumentGesture`, so every abort route can
     // call this unconditionally — and the claim is given up BEFORE the capture,
     // so the keyboard is never unblocked by a route that then fails to tear the
     // stroke down.
-    releaseDocumentGesture('freehand-lasso', pointerId);
+    releaseDocumentGesture('freehand-lasso', pointerId, receipt);
 
     if (pointerId === null || !event) return;
 
@@ -585,10 +587,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     // A losing press owns neither the document nor the surface capture, and the
     // caller must start no drag for it. Keep the ref untouched so its release
     // route cannot release a foreign pointer.
-    if (!claimDocumentGesture('polygon-selection', pointerId)) return false;
+    if (!claimDocumentGesture('polygon-selection', pointerId, selectionReceiptRef)) return false;
 
     selectionPointerIdRef.current = pointerId;
-    selectionPointerOwnedRef.current = true;
 
     if (pointerId === null) return true;
 

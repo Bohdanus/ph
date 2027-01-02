@@ -1,6 +1,11 @@
 import { type PointerEvent, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
-import { claimDocumentGesture, isDocumentGestureOpen, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  isDocumentGestureOpen,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -141,6 +146,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   const gestureModeRef = useRef<'idle' | 'sample' | 'replace'>('idle');
   const gesturePointerIdRef = useRef<number | null>(null);
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
   const claimedGestureRef = useRef(false);
   const replaceGestureRef = useRef<{
     pointerId: number;
@@ -162,7 +168,8 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
   const clearGesture = useCallback(() => {
     releasePointer();
     if (claimedGestureRef.current) {
-      releaseDocumentGesture('color-replacement', claimedPointerIdRef.current);
+      releaseDocumentGesture('color-replacement', claimedPointerIdRef.current, claimReceiptRef.current);
+      claimReceiptRef.current = null;
       claimedGestureRef.current = false;
       claimedPointerIdRef.current = null;
     }
@@ -351,7 +358,7 @@ export const ColorReplacementToolArea = ({ className }: ColorReplacementToolArea
         clearGesture();
         return;
       }
-      if (!claimDocumentGesture('color-replacement', event.pointerId)) {
+      if (!claimDocumentGesture('color-replacement', event.pointerId, claimReceiptRef)) {
         releasePointer();
         clearGesture();
         return;
