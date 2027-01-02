@@ -535,7 +535,8 @@ export function drawLayer(
  * covering `documentFrame`, through the same `drawLayer` the presentation uses, so a stroke picks
  * up what the screen shows. The live preview and legacy history replay both call this, each with
  * the document as it was at stroke start; the durable path uses its own compositor over the
- * captured replay state (see `src/tools/documentSample.ts`). `null` without a 2D context.
+ * captured replay state (see `src/tools/documentSample.ts`). `null` without a 2D context, and `null` while the page owes
+ * memory that one retry does not settle: the sample is a surface of its own and is never made beside that debt.
  */
 export function composeDocumentSample(layers: readonly Layer[], documentFrame: DocumentFrame): DocumentSample | null {
   const size = documentFrameSize(documentFrame);
@@ -1033,7 +1034,7 @@ function prepareLayersPaintAttempt(
     const stoppedByDebt = (): boolean => {
       if (!debtStands()) return false;
       if (telemetry) telemetry.outcome = 'composition-failed';
-      reportQuietly('Stopped a paint: a layer draw left memory owed to the page');
+      reportQuietly('Stopped a paint: the page owes memory');
       return true;
     };
     try {

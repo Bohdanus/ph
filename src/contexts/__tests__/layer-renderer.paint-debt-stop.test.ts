@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { composeDocumentSample, drawLayerSource, drawLayersToCanvas, prepareLayersPaint } from '../layer-renderer.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import type { Layer } from '../layer-types.ts';
-import { pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
+import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import { PixelContext } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { TrackedCanvas, installTrackedCanvas, zeroings } from '../../__tests__/fixtures/trackedCanvas.ts';
 
@@ -12,7 +12,8 @@ import { TrackedCanvas, installTrackedCanvas, zeroings } from '../../__tests__/f
  * drawn through would not empty. The paint or the sample that drew it must not go on to the next layer, or to the private
  * copy of the target, as if nothing were owed: each of those allocates beside the surface the page still holds. The paint
  * is refused with the target untouched (an export refuses rather than leaves the layer out), and the sample is refused and
- * given back. A page that already owed memory when the work began is not what this work created: it goes on.
+ * given back. The rule is the page's, not the work's: a paint or a sample that meets memory the page already owes, after
+ * the one retry every allocating producer asks for first, makes nothing at all; when that retry settles the debt it goes on.
  */
 
 const WIDTH = 10;
@@ -312,6 +313,38 @@ describe('a sample whose layer draw left a surface owed', () => {
 
     expect(made.length - before).toBe(3);
     expect(owed()).toBe(false);
+  });
+});
+
+describe('the one retry a paint or a sample asks the page for', () => {
+  it('is asked once at the start of a paint of two shapes, not again for each layer', () => {
+    const retry = vi.spyOn(openPhysicalScope(), 'retryUnsettledMemory');
+
+    expect(
+      drawLayersToCanvas(target(), [shapeLayer('a'), shapeLayer('b')], frame, undefined, 1, false, 'display')
+    ).toBe(true);
+
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('is asked once at the start of a sample of two shapes, not again for each layer', () => {
+    const retry = vi.spyOn(openPhysicalScope(), 'retryUnsettledMemory');
+
+    expect(composeDocumentSample([shapeLayer('a'), shapeLayer('b')], frame)).not.toBeNull();
+
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it('is asked once by a refused paint, which does not call the owner to admit it', () => {
+    owePreviously();
+    const retry = vi.spyOn(openPhysicalScope(), 'retryUnsettledMemory');
+    const admit = vi.fn(() => true);
+
+    expect(prepareLayersPaint(target(), [shapeLayer('a')], frame, undefined, 1, false, { admit })).toBeNull();
+
+    expect(retry).toHaveBeenCalledTimes(1);
+    expect(admit).not.toHaveBeenCalled();
+    heal();
   });
 });
 

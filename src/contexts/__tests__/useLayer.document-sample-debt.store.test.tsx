@@ -144,13 +144,16 @@ describe('a sampling stroke that asks for its composite while the page owes memo
 
     expect(await preview(editor, target)).not.toBe(true);
     expect(dabOf(editor, target)).not.toEqual([255, 0, 0, 255]);
-    // Asked again while the page still owes: still refused, nothing made.
+    expect(asked.count).toBe(1);
+    // Asked again while the page still owes: the composite is asked for again, not served from a kept refusal, and refused.
     expect(await preview(editor, target)).not.toBe(true);
+    expect(asked.count).toBe(2);
 
     ready = true;
     expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
 
     expect(await preview(editor, target)).toBe(true);
+    expect(asked.count).toBe(3);
     expect(dabOf(editor, target)).toEqual([255, 0, 0, 255]);
   });
 
