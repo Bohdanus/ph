@@ -4,8 +4,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createOpenDecodeLane } from '../../contexts/open-decode-lane.ts';
 import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../../contexts/open-physical-scope.ts';
 import type { ImageUploadResponse } from '../../contexts/useFile.tsx';
+import * as runnerModule from '../../filters/webgl2-filter-runner.ts';
 import { resetWebGL2FilterRunnerForTests } from '../../filters/webgl2-filter-runner.ts';
 import { useGpuState } from '../useGpuState.ts';
+
+/** The runner's creating getter, counted and otherwise the real one: the hook asks it, and a test asks the real one itself. */
+vi.mock('../../filters/webgl2-filter-runner.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../filters/webgl2-filter-runner.ts')>();
+  return { ...actual, getWebGL2FilterRunner: vi.fn(actual.getWebGL2FilterRunner) };
+});
 
 /** PEWORK-1027: the GPU lifecycle as React state, and the probe that settles `unknown`. */
 
@@ -278,6 +285,26 @@ describe('useGpuState: the probe is asked on a page that admits a producer (PEWO
       lane.unmount();
     }
     expect(watchers()).toBe(0);
+  });
+
+  it('asks nothing when taking the page retried a debt whose cleanup already settled the lifecycle', () => {
+    const asked = vi.mocked(runnerModule.getWebGL2FilterRunner);
+    let tries = 0;
+    // Fails when it is registered; the retry that taking the page makes asks the runner itself, as a cleanup that probed would.
+    expect(
+      scope().retire({}, () => {
+        tries += 1;
+        if (tries === 1) return false;
+        runnerModule.getWebGL2FilterRunner();
+        return true;
+      })
+    ).toBe(false);
+    asked.mockClear();
+    const { result } = renderHook(() => useGpuState(true));
+    expect(tries).toBe(2);
+    expect(result.current.state).toBe('blocked');
+    expect(getContext).toHaveBeenCalledTimes(1);
+    expect(asked, 'once, by the cleanup; the hook does not ask a lifecycle that is known').toHaveBeenCalledTimes(1);
   });
 
   it('waits for nothing without a probe, or once the lifecycle is known', () => {

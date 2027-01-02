@@ -31,7 +31,8 @@ export function useGpuState(probe = false): GpuLifecycleSnapshot {
     // Not ours to start: wait for whatever holds the page to let go, then ask again from the top.
     if (!page) return pageView().watchIdle({}, askAgain);
     try {
-      getWebGL2FilterRunner();
+      // Taking the page retried what was owed, whose cleanup may have asked the runner itself: ask only what is still unknown.
+      if (getGpuState().state === 'unknown') getWebGL2FilterRunner();
     } finally {
       page();
     }
