@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { useLayers } from '../../contexts/useLayer.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useOptionalWorkspace } from '../../contexts/WorkspaceContext.tsx';
@@ -141,6 +141,8 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       documentFrame: currentFrame,
       documentId,
       documentRevision,
+      history,
+      historyIndex,
       getCurrentState,
       isStoreMounted,
       viewState,
@@ -163,12 +165,16 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
 
   const activeLayer = activeLayerId ? layers[activeLayerId] : null;
   const activeLayerSupportsRotation = isRotatableShapeLayer(activeLayer);
+  // Raised to hand useRect the active layer's box again, after it took another one for a press that was then dropped.
+  const [boxEpoch, restoreActiveBox] = useReducer((epoch: number) => epoch + 1, 0);
   const activeLayerRect = useMemo(
     () =>
       activeLayer && !activeLayer.isBedrock && activeLayer.locked !== true && activeLayer.visible !== false
         ? posToSortedRect(documentToCanvasPos(getLayerRect(activeLayer), documentFrame))
         : null,
-    [activeLayer, documentFrame]
+    // `boxEpoch` is not read: raising it is what makes this a new object for useRect to take.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activeLayer, documentFrame, boxEpoch]
   );
 
   const lastHoverRef = useRef<HoverPoint | null>(null);
@@ -203,15 +209,16 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
    * A layer move and a layer resize both write the document from
    * `onChangeEnd`, which `useRect` calls on release, so the press-to-release
    * window is exactly the window a document-mutating shortcut would corrupt. The
-   * claim is taken only when an interaction is actually active: a press that hit
+   * claim is taken only for a press that will drag a layer: a press that hit
    * no layer starts no gesture. A non-primary or second press never gets this
    * far — `handlePointerDown` returns before it selects or starts anything.
+   * False when the claim is refused, and then nothing may be dragged.
    */
-  function claimDocumentGestureForPress(pointerId: number | null) {
-    if (!isInteractionActiveRef.current) return;
-    if (claimDocumentGesture('layer-transform', pointerId)) {
-      claimedPointerIdRef.current = pointerId;
-    }
+  function claimDocumentGestureForPress(pointerId: number | null, dragsLayer: boolean): boolean {
+    if (!dragsLayer) return true;
+    if (!claimDocumentGesture('layer-transform', pointerId)) return false;
+    claimedPointerIdRef.current = pointerId;
+    return true;
   }
 
   function getPointerId(event: React.PointerEvent<HTMLDivElement>): number | null {
@@ -314,7 +321,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
       onPointerUp: handlePointerUp_useRect,
       onPointerCancel: handlePointerCancel_useRect,
     },
-    rectHandles: { clearSelection },
+    rectHandles: { clearSelection, redraw },
     pointerState: { getLocalCoords, isMouseDown, pointerIdRef },
   } = useRect({
     imageSize: totalSize,
@@ -378,6 +385,11 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     selectedLayerIdRef.current = activeLayer && !activeLayer.isBedrock ? activeLayer.id : null;
   }, [activeLayer]);
 
+  // After useRect has taken the restored box, which its own effect does first: the dropped press painted the other one.
+  useEffect(() => {
+    if (boxEpoch > 0) redraw();
+  }, [boxEpoch, redraw]);
+
   /**
    * The one answer press, hover and release cursor share. With Auto-Select on it is the topmost layer
    * with a pixel under the pointer, then the topmost layer whose box contains it; with it off, or
@@ -407,6 +419,16 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     )
       return null;
     return live;
+  }
+
+  /**
+   * A press or double-click is aimed at what is on screen. An accepted edit that React has not drawn yet may have put
+   * other pixels under it, so the History this component rendered must still be the live one.
+   */
+  function isRenderedContentStale() {
+    const live = currentDocument();
+    // The current entry, not the array: the live array is not the rendered one even when nothing has been accepted.
+    return !live || live.historyIndex !== historyIndex || live.history[historyIndex] !== history[historyIndex];
   }
 
   function matchesRenderedTarget(id: LayerId | null, rendered: Layer | null, expectedActive = activeLayerId) {
@@ -489,27 +511,24 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     // `false` also means "accepted, not a handle", so acceptance is read from the live pointer: a press refused for
     // capture or viewport gets no pointer-up, and nothing may be selected, claimed or recorded for it (PEWORK-1877).
     if (!isMouseDown.current || pointerIdRef.current !== pointerId) return;
-    if (!matchesRenderedTarget(targetLayerId, layer)) {
-      handlePointerCancel_useRect(event);
-      return;
-    }
+    // A handle resizes the selected layer, whatever lies under the pointer.
+    const pressedLayerId = dragHandleClicked ? selectedLayerIdRef.current : targetLayerId;
+    const pressedLayer = pressedLayerId ? (layers[pressedLayerId] ?? null) : null;
+    if (isRenderedContentStale() || !matchesRenderedTarget(pressedLayerId, pressedLayer)) return dropPress(event);
     if (dragHandleClicked) {
-      startLayerInteraction(selectedLayerIdRef.current, pointerId);
-      // The resize half of the gesture, and the reason this claim is taken on
-      // both exits of the press rather than at the end of this function: the
-      // drag-handle branch returns here, and it is a drag like any other.
-      claimDocumentGestureForPress(pointerId);
+      // The resize half of the gesture, claimed on both exits of the press: it is a drag like any other.
+      if (!claimDocumentGestureForPress(pointerId, pressedLayer !== null)) return dropPress(event);
+      startLayerInteraction(pressedLayerId, pointerId);
       return;
     }
 
     // The Store may refuse a rendered target after it was removed or the document changed.
     // Give the accepted pointer capture back before starting any layer interaction.
     if (targetLayerId !== activeLayerId) {
-      if (setActiveLayer(targetLayerId) === false || !matchesRenderedTarget(targetLayerId, layer, targetLayerId)) {
-        handlePointerCancel_useRect(event);
-        return;
-      }
+      if (setActiveLayer(targetLayerId) === false || !matchesRenderedTarget(targetLayerId, layer, targetLayerId))
+        return dropPress(event);
     }
+    if (!claimDocumentGestureForPress(pointerId, !isRefused && layer !== null)) return dropPress(event);
 
     if (isRefused) {
       clearSelection();
@@ -524,11 +543,14 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
     }
 
     ants.clear();
+  }
 
-    // The selection half. A press on no layer and a press on the bedrock layer
-    // both leave `isInteractionActiveRef` false, so neither takes a claim: there
-    // is no gesture here for the keyboard to wait on.
-    claimDocumentGestureForPress(pointerId);
+  /** Gives back a press the hook accepted and Move will not act on, with the box the hook had before it. */
+  function dropPress(event: React.PointerEvent<HTMLDivElement>) {
+    handlePointerCancel_useRect(event);
+    // An active layer with no box (hidden, locked, Background) gives the hook nothing new to take.
+    clearSelection();
+    restoreActiveBox();
   }
 
   function updateHover(hover: HoverPoint, isInverted: boolean) {
@@ -702,7 +724,7 @@ export const MoveToolArea = ({ className }: moveToolAreaProps) => {
   }
 
   function handleDoubleClick(event: React.MouseEvent<HTMLDivElement>) {
-    if (!currentDocument()) return;
+    if (isRenderedContentStale()) return;
     const point = canvasToDocumentPoint(
       getLocalCoords(event as unknown as React.PointerEvent<HTMLDivElement>),
       documentFrame

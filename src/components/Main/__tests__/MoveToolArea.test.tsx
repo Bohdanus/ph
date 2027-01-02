@@ -80,6 +80,8 @@ const layers: Record<LayerId, TestLayer> = {
 const storeState = {
   documentId: 'test-document',
   documentRevision: 0,
+  history: [],
+  historyIndex: 0,
   isStoreMounted: () => true,
   containerRef: { current: container },
   toolOverlayRef: { current: toolOverlay },
