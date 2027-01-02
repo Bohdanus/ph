@@ -13,6 +13,8 @@ const checkpoint = guide.slice(
 const statements = (text) => text.split(/(?<=[.!?])\s+/);
 const hasStatement = (text, patterns) =>
   statements(text).some((statement) => patterns.every((pattern) => pattern.test(statement)));
+const hasQualifyingExactHeadRun = (statement) =>
+  /(?:\\b(?:qualifying|qualified|full|required)\\b[^.!?]{0,20}\\b(?:PR\\s+)?CI\\s+(?:run|trigger)\\b[^.!?]{0,45}\\b(?:covers?|tests?|is scheduled for)\\b[^.!?]{0,25}\\b(?:that|the exact)\\s+head\\b|\\b(?:that|the exact)\\s+head\\b[^.!?]{0,45}\\b(?:is|was) covered by\\b[^.!?]{0,20}\\b(?:qualifying|qualified|full|required)\\b[^.!?]{0,20}\\b(?:PR\\s+)?CI\\s+(?:run|trigger)\\b)/i.test(statement);
 
 describe('delivery checkpoint instructions', () => {
   it('sends the repository rules to the checkpoint', () => {
@@ -53,27 +55,28 @@ describe('delivery checkpoint instructions', () => {
     expect(
       hasStatement(checkpoint, [/handoff/i, /prepar(?:e|ing|ation)/i, /delivery work/i])
     ).toBe(true);
+
+    const publisherWait = statements(checkpoint).find((statement) =>
+      /only waits?[^.]*authorized publisher/i.test(statement)
+    );
+    expect(Boolean(publisherWait)).toBe(true);
     expect(
-      hasStatement(checkpoint, [
-        /authorized publisher/i,
-        /wait(?:s|ing)?/i,
-        /demand/i,
-        /not demand|excluded|not counted|does not count/i,
-      ])
+      /\\b(?:are|is) not (?:review )?demand\\b|\\bdo not count toward (?:review )?demand\\b|\\bnot counted as (?:review )?demand\\b|\\bexcluded from (?:review )?demand\\b/i.test(
+        publisherWait ?? ''
+      )
     ).toBe(true);
+    expect(/\\b(?:is|are|counts? as|counts? toward) (?:review )?demand\\b/i.test(publisherWait ?? '')).toBe(false);
   });
 
   it('ties the ready transition to a qualifying exact-head CI run and records why none was triggered', () => {
-    expect(
-      hasStatement(guide, [
-        /exact head/i,
-        /marks? it ready/i,
-        /confirms? that a CI run covers that head/i,
-        /records? why none does/i,
-        /without waiting for (?:the )?result/i,
-        /\b(?:qualifying|qualified|full|complete|required)\b[^.]{0,80}\b(?:PR )?CI(?: run| trigger)?\b|\b(?:PR )?CI(?: run| trigger)?\b[^.]{0,80}\b(?:qualifying|qualified|full|complete|required)\b/i,
-      ])
-    ).toBe(true);
+    const readyStatement = statements(guide).find(
+      (statement) => /exact head/i.test(statement) && /marks? it ready/i.test(statement)
+    );
+    expect(Boolean(readyStatement)).toBe(true);
+    expect(/confirm(?:s)?[^.!?]{0,40}\\bCI\\s+(?:run|trigger)\\b/i.test(readyStatement ?? '')).toBe(true);
+    expect(/records? why none does/i.test(readyStatement ?? '')).toBe(true);
+    expect(/without waiting for (?:the )?result/i.test(readyStatement ?? '')).toBe(true);
+    expect(hasQualifyingExactHeadRun(readyStatement ?? '')).toBe(true);
   });
 
   it('never sends a worker straight from a recorded PR to new implementation', () => {
