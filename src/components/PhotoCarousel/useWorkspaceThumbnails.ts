@@ -158,6 +158,8 @@ function shrink(canvas: HTMLCanvasElement): HTMLCanvasElement | null {
     copy = document.createElement('canvas');
     copy.width = size.width;
     copy.height = size.height;
+    // A size that did not take would publish other bounds than the request states.
+    if (copy.width !== size.width || copy.height !== size.height) return null;
     const context = copy.getContext('2d');
     if (!context) return null;
     context.imageSmoothingEnabled = true;

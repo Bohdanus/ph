@@ -179,25 +179,41 @@ describe('a copy that could not be made (PEWORK-2380)', () => {
     expect(paint()).toBeDefined();
   });
 
-  it('owes a copy sized on one side only', () => {
+  /** The next canvas made, with `side` refusing any size but the one it was born with. */
+  function onNextCanvas(side: Side, fault: 'ignored' | 'thrown') {
     const create = document.createElement.bind(document);
-    const made: { canvas?: HTMLCanvasElement } = {};
+    const made: { canvas?: HTMLCanvasElement; unjam?: () => void } = {};
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(document, 'createElement').mockImplementationOnce(() => {
       const canvas = create('canvas');
-      Object.defineProperty(canvas, 'height', {
+      const born = canvas[side];
+      Object.defineProperty(canvas, side, {
         configurable: true,
-        get: () => 150,
+        get: () => born,
         set: () => {
-          throw new Error('allocation refused');
+          if (fault === 'thrown') throw new Error('allocation refused');
         },
       });
+      made.unjam = () => delete (canvas as unknown as Record<string, unknown>)[side];
       return (made.canvas = canvas);
     });
+    return made;
+  }
+
+  it.each([
+    ['width', 'ignored'],
+    ['width', 'thrown'],
+    ['height', 'ignored'],
+    ['height', 'thrown'],
+  ] as const)('publishes no copy whose %s was %s when sized, and owes it', (side, fault) => {
+    const made = onNextCanvas(side, fault);
 
     expect(paint()).toBeUndefined();
 
-    expect(made.canvas!.width).toBe(0);
     expect(pageView().hasUnsettledMemory()).toBe(true);
+    made.unjam!();
+    expect(pageView().retryUnsettledMemory()).toBe(false);
+    expect(sizeOf(made.canvas!)).toEqual([0, 0]);
+    expect(sizeOf(paint()!)).toEqual([256, 128]);
   });
 });
