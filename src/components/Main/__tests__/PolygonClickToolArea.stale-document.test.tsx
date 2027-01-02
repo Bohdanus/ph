@@ -86,6 +86,8 @@ function mount() {
     );
   });
   const area = view.container.firstElementChild as HTMLElement;
+  area.setPointerCapture = vi.fn();
+  area.releasePointerCapture = vi.fn();
   return area;
 }
 function open() {
