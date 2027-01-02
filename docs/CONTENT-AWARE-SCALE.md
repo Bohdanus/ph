@@ -147,6 +147,71 @@ positions up to full resolution. The loss is that full-resolution seams are an a
 the downscaled ones, so full-resolution threshold equality does not hold. Needs a visual and
 numeric study before it is admitted.
 
+## Numerical comparison kit (PEWORK-1380)
+
+**Native captures pending for every row.** The measurements below come from the CPU reference.
+Adobe describes [scaling controls](https://helpx.adobe.com/photoshop/desktop/crop-resize-transform/resize-adjust-resolution/preserve-visual-content-when-scaling-images.html)
+including the reference point, dimensions, Amount and skin protection, and
+[protecting content with a saved alpha channel](https://helpx.adobe.com/photoshop/desktop/crop-resize-transform/resize-adjust-resolution/specify-content-to-protect-when-scaling.html).
+Neither page specifies a seam cost, a mask threshold or an insertion kernel. Compare observable
+geometry and pixels. A matching image cannot establish which algorithm produced it.
+
+### Reproduce
+
+From the checkout on Node 24 with dependencies installed, choose a **new** directory outside
+the checkout. Its parent must exist. The exporter refuses an existing path.
+
+```sh
+node scripts/export-seam-corpus.mjs ../scale-capture
+npx vitest run src/util/__tests__/seam-carving.corpus.test.ts
+```
+
+[The corpus](../src/util/__tests__/seam-carving.corpus.ts) generates fourteen 32 × 16 RGBA inputs
+and nine grayscale protection maps under `inputs/`. [The tests](../src/util/__tests__/seam-carving.corpus.test.ts)
+pin the input digest, including transparent RGB and masks. Keep the 30 comparison images in
+`cpu/` separate from any native results. Record the commit and input digest with captures.
+A changed digest requires a new capture set.
+
+### Fixture matrix
+
+Coordinates start at zero in the transformed raster. Width pairs below are independent shrink
+and grow operations from the same original. Height stays 16 except in the final row.
+
+| Inputs                                   | Target widths | CPU observations to compare                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `bare`                                   | 24, 40        | Shrink loses all five red left markers and all 48 green pixels. Seven blue right markers survive. The yellow line stays straight at x=6 on shrink and x=22 on growth. Growth yields 80 exact green pixels.                                                                                                                                       |
+| `island`                                 | 24, 40        | Full protection on the green rectangle keeps its 6 × 8 extent at y=4, starting at x=0 and x=4 respectively. Shrink loses all 16 yellow pixels. Growth retains 16.                                                                                                                                                                                |
+| `barrier`                                | 24, 40        | The full-width white mask row at y=7 is unavoidable. Each seam intersects it once. Both outputs equal `bare` byte for byte.                                                                                                                                                                                                                      |
+| `free`, `soft`, `below`, `above`, `hard` | 31, 33        | Only the sample at (1,7) changes between masks, taking values 0, 64, 95, 96 and 255. Up through 95 the green column disappears on shrink and growth inserts grey 96 at x=2. At 96 and 255 the yellow column disappears instead and growth inserts grey 128 at x=19. The crossover is specific to this black-to-white contrast and mask geometry. |
+| `innerRed`, `innerBlue`                  | 31, 33        | Protect all columns except x=2 and x=18. Change only the transparent neighbor at x=1. Both variants keep green at x=2 and lose yellow at x=18 on shrink. Growth inserts grey 72 at x=19.                                                                                                                                                         |
+| `red`, `blue`                            | 31, 33        | Hidden colors differ at x=1 and x=3. Alpha and all visible samples agree between the pair in each direction. Growth at (1,0) gives grey 96 with alpha 128. Shrink there gives green with alpha 128.                                                                                                                                              |
+| `face`, `skin`                           | 24, 40        | Both contain the same schematic face and two swatches. Shrink keeps 24 exact warm pixels without the hook and 98 with it. With the hook, growth yields 104. This tests pigment sensitivity only. Photographic face quality remains unmeasured.                                                                                                   |
+| `skin` in two passes                     | 24 × 12       | Width then height closes the gap at x=6. Height then width preserves it. Both have 98 warm pixels, but 12 pixels differ at x=6 and x=11 over the first six rows. Recompute the hook each pass.                                                                                                                                                   |
+
+### Native protocol and thresholds
+
+1. Share a session with PEWORK-1379 for control and transaction observations. Log build, OS,
+   GPU mode, color settings, actual target dimensions and accepted control values. Work on
+   an ordinary RGB 8-bit layer, unscaled, with room for growth. Preserve the full input rectangle.
+   Verify the imported mask values and source samples before scaling. If the import normalizes
+   hidden colors, mark the hidden-RGB comparison inconclusive.
+2. Use top-left anchoring, unlinked dimensions, Amount 100%, and 75% or 125% width for
+   24 or 40 pixels. For 31 or 33 use 96.875% or 103.125%. Use the matching `-mask` image
+   as a saved alpha channel under Protect where supplied. Otherwise leave Protect unset.
+   Enable Protect Skin Tones only for `skin`. For the two-pass pair, commit each axis separately
+   at 75% with the other axis unchanged. Record unavailable controls or rounded dimensions.
+   The reference's remove mask is outside this comparison.
+3. Repeat each case twice from the original, save lossless RGBA and record transformed bounds
+   before cropping to them. Require exact dimensions, matched coordinates and repeatable
+   samples before drawing conclusions. Keep both captures and flag unstable results.
+4. For this investigation flag any missing marker, any one-pixel difference in position,
+   line span or subject extent, or any change in exact-color count. Count opaque green
+   (0,255,0), yellow (255,255,0) and warm (200,150,120) separately. Compare the alpha byte
+   at every coordinate and RGB wherever alpha is nonzero. Record maximum absolute byte
+   difference and number of differing pixels. Flag a single differing byte for inspection.
+   These are diagnostic thresholds chosen to expose small differences. They do not define a
+   product acceptance tolerance or justify changing the solver.
+
 ## Open questions
 
 1. **Border cropping.** Forward energy makes a straight edge seam free. Options: a border penalty,
