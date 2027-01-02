@@ -192,6 +192,13 @@ describe.each([7, null])('the claim of pointer %s', (pointerId) => {
   });
 });
 
+describe('a claim made without a slot', () => {
+  it('is not held by the null receipt of a surface that claimed nothing', () => {
+    expect(claimDocumentGesture('paint-stroke', 7)).toBe(true);
+    expect(holdsDocumentGesture(null)).toBe(false);
+  });
+});
+
 describe('a held page hands out no receipt', () => {
   it.each([
     [
@@ -247,6 +254,15 @@ describe('the selection drag preview', () => {
     publishSelectionDragPreview(next, {});
     clearSelectionDragPreview(own);
     expect(readSelectionDragPreview()).toBe(next);
+  });
+
+  it('belongs to the published value itself when no owner is named', () => {
+    const shown: SelectionDragPreview = { kind: 'marquee' };
+    publishSelectionDragPreview(shown);
+    clearSelectionDragPreview({});
+    expect(readSelectionDragPreview()).toBe(shown);
+    clearSelectionDragPreview(shown);
+    expect(readSelectionDragPreview()).toBeNull();
   });
 
   it("survives an earlier gesture's late clear, even when both published one value", () => {
