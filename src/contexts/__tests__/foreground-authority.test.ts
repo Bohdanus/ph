@@ -369,7 +369,7 @@ describe('who can reach the delegation', () => {
     expect(users).toEqual([join('src', 'contexts', 'StoreContext.tsx')]);
   });
 
-  it('takes the page for a semantic command only through the editor authority, and lets nothing call itself optional yet', () => {
+  it('takes the page for a semantic command only through the editor authority, and names who may call itself optional', () => {
     // An operation waits for heavy work that said it was optional, so who may say so is a decision, and each caller is a reviewed
     // one. The photo thumbnail holds the page only while its copy and encode start, so nothing ever waits on it (PEWORK-2228);
     // the Store's background presentation joins in the increment that gives it a reason to.
