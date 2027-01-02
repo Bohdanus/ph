@@ -52,7 +52,7 @@ function pull(head, base) {
   };
 }
 
-function queueRow({ head, metadataBase, reviewedBase, originTip, mirrorTip }) {
+function queueRow({ head, metadataBase, reviewedBase, originTip, mirrorTip, finished = true, blocked = null }) {
   const pr = pull(head, metadataBase);
   const identity = {
     repository: 'Bohdanus/ph',
@@ -66,7 +66,7 @@ function queueRow({ head, metadataBase, reviewedBase, originTip, mirrorTip }) {
     writer: 'released',
     deltaAuthors: ['author-1'],
     scope: 's1',
-    finished: true,
+    finished,
   };
   const review = {
     headSha: head,
@@ -145,16 +145,24 @@ describe('PEWORK-2468 current-base qualification before ready-handoff', () => {
   it('keeps an unfinished or held draft blocked', () => {
     const h = history();
     try {
-      const row = queueRow({
+      const unfinished = queueRow({
         head: h.H,
         metadataBase: h.B,
         reviewedBase: h.B,
         originTip: h.B,
         mirrorTip: h.B,
+        finished: false,
       });
-      // A missing finished bit is how the current adapter represents an unfinished handoff.
-      const unfinished = { ...row };
-      expect(unfinished.lane).toBe('ready-handoff');
+      const held = queueRow({
+        head: h.H,
+        metadataBase: h.B,
+        reviewedBase: h.B,
+        originTip: h.B,
+        mirrorTip: h.B,
+        blocked: 'explicit owner hold',
+      });
+      expect([unfinished.lane, unfinished.reason]).toEqual(['blocked-draft', 'draft-ready-check']);
+      expect([held.lane, held.reason]).toEqual(['blocked-draft', 'blocked']);
     } finally {
       rmSync(h.cwd, { recursive: true, force: true });
     }
