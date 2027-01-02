@@ -126,13 +126,14 @@ export function listWorkflowRuns({
 }
 
 /**
- * A main push replaced while it waited for its concurrency group: cancelled with no job, so there is no evidence to
- * reconcile. Anything unreadable keeps the run as a failed attempt.
+ * Cancelled with a complete, empty job list: nothing of this attempt executed, so there is no failure evidence to
+ * reconcile. Why it was cancelled is not established. Anything else, or anything unreadable, stays a failed attempt.
  */
-function wasSuperseded(source, { repo, getJson }) {
-  if (source.conclusion !== 'cancelled' || source.run_attempt !== 1) return false;
+function neverExecuted({ conclusion, runId, attempt }, { repo, getJson }) {
+  if (conclusion !== 'cancelled') return false;
   try {
-    return getJson(`repos/${repo}/actions/runs/${source.id}/jobs?per_page=1`)?.total_count === 0;
+    const listed = getJson(`/repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=1`);
+    return listed?.total_count === 0 && Array.isArray(listed.jobs) && listed.jobs.length === 0;
   } catch {
     return false;
   }
@@ -587,6 +588,7 @@ export function reconcileCiEvidence({
   reconciler = null,
   executedSha = null,
   readPriorReport = null,
+  currentTipSha = null,
 } = {}) {
   if (typeof repo !== 'string' || !REPOSITORY_PATTERN.test(repo))
     throw new Error('Provide a valid owner/repository name.');
@@ -626,7 +628,7 @@ export function reconcileCiEvidence({
       inspected: [],
     },
     skippedPreRolloutRuns: 0,
-    skippedSupersededRuns: 0,
+    unexecutedAttempts: [],
     deferred: [],
     issues: [],
     incomplete: false,
@@ -686,20 +688,37 @@ export function reconcileCiEvidence({
       }
       recentSourceRuns.push(source);
     }
+    // Waiting main runs are kept in arrival order, so the run of the current tip can be replaced by an older one.
+    // Only a run of the tip itself that has a result, or is still waiting for one, qualifies it.
+    if (
+      currentTipSha &&
+      !recentSourceRuns.some(
+        (source) =>
+          source.head_sha.toLowerCase() === currentTipSha &&
+          (source.status !== 'completed' || source.conclusion === 'success' || source.conclusion === 'failure')
+      )
+    ) {
+      report.issues.push({
+        kind: 'current-tip-unqualified',
+        detail: `No main push run of ${currentTipSha} has a result or is waiting for one. Rerun its push run, if it has one: a rerun has a concurrency group of its own.`,
+      });
+    }
     const eligibleRuns = [];
     for (const source of recentSourceRuns) {
       if (!ancestorCheck(report.rolloutSha, source.head_sha.toLowerCase())) {
         report.skippedPreRolloutRuns += 1;
         continue;
       }
-      if (wasSuperseded(source, { repo, getJson })) {
-        report.skippedSupersededRuns += 1;
-        continue;
-      }
       eligibleRuns.push(source);
     }
 
     const failureAttempts = [];
+    const addFailureAttempt = (failed) => {
+      if (neverExecuted(failed, { repo, getJson })) {
+        const { runId, attempt, headSha } = failed;
+        report.unexecutedAttempts.push({ runId, attempt, headSha });
+      } else failureAttempts.push(failed);
+    };
     let priorAttemptLookups = 0;
     for (const source of eligibleRuns) {
       const count = attemptNumber(source.run_attempt);
@@ -708,7 +727,7 @@ export function reconcileCiEvidence({
         report.issues.push({ kind: 'source-run-attempt-count-invalid', runId: String(source.id) });
         continue;
       }
-      if (FAILED_CONCLUSIONS.has(source.conclusion)) failureAttempts.push(failureAttemptFromRun(source));
+      if (FAILED_CONCLUSIONS.has(source.conclusion)) addFailureAttempt(failureAttemptFromRun(source));
 
       // The list endpoint exposes only the latest conclusion. A prior failed attempt may have
       // disappeared behind a later successful rerun, so query each earlier attempt explicitly.
@@ -732,7 +751,7 @@ export function reconcileCiEvidence({
           continue;
         }
         if (FAILED_CONCLUSIONS.has(prior.conclusion)) {
-          failureAttempts.push({
+          addFailureAttempt({
             runId: String(source.id),
             attempt,
             conclusion: prior.conclusion,
@@ -935,7 +954,7 @@ export function renderReconciliationMarkdown(report) {
     `- Unprocessed attempts this pass: ${report.unprocessedFailureAttempts ?? 0}`,
     ...(report.selection ? [`- Attempt selection: ${describeSelection(report.selection)}`] : []),
     `- Pre-rollout runs skipped: ${report.skippedPreRolloutRuns}`,
-    `- Superseded runs skipped (no job ran): ${report.skippedSupersededRuns}`,
+    `- Attempts cancelled before any job started (unqualified, cause not established): ${report.unexecutedAttempts?.length ?? 0}`,
     '',
   ];
   if (report.error) lines.push(`Reconciliation error: ${report.error}`, '');
@@ -945,6 +964,12 @@ export function renderReconciliationMarkdown(report) {
       const identity = issue.runId ? `run ${issue.runId}, attempt ${issue.attempt}` : '';
       lines.push(`- **${issue.kind}**${identity ? ` (${identity})` : ''}${issue.detail ? `: ${issue.detail}` : ''}`);
     }
+    lines.push('');
+  }
+  if (report.unexecutedAttempts?.length) {
+    lines.push('## Not executed', '');
+    for (const entry of report.unexecutedAttempts)
+      lines.push(`- Run ${entry.runId}, attempt ${entry.attempt}: ${entry.headSha} has no result from it`);
     lines.push('');
   }
   if (report.deferred.length) {
@@ -1044,11 +1069,15 @@ export function runReconciliationCli(
   }
   let report;
   try {
+    const reconciler = reconcilerFromEnvironment(args.runId, env);
+    const executedSha = readExecutedSha(run);
     report = reconcileCiEvidence({
       repo: args.repo,
       run,
-      reconciler: reconcilerFromEnvironment(args.runId, env),
-      executedSha: readExecutedSha(run),
+      reconciler,
+      executedSha,
+      // The dispatched main checkout is the tip to qualify; any other checkout says nothing about the tip.
+      currentTipSha: env.GITHUB_REF === 'refs/heads/main' && reconciler?.headSha === executedSha ? executedSha : null,
       readPriorReport: priorReportReader({ repo: args.repo, run }),
       ...overrides,
     });
@@ -1062,7 +1091,7 @@ export function runReconciliationCli(
       scannedSourceRuns: 0,
       checkedFailureAttempts: 0,
       skippedPreRolloutRuns: 0,
-      skippedSupersededRuns: 0,
+      unexecutedAttempts: [],
       deferred: [],
       issues: [],
       incomplete: false,

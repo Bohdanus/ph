@@ -99,6 +99,7 @@ const BUDGETED = [
   'ci-evidence-collector.test.mjs',
   'ci-bisect.test.mjs',
   'ci-pinned-citation-range.test.mjs',
+  'ci-push-base.test.mjs',
   'ci-push-guard.test.mjs',
   'ci-issue-detect.test.mjs',
   'ci-issue-detect.session-budget.test.mjs',

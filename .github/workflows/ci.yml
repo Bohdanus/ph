@@ -6,17 +6,17 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    # A draft runs the cheap jobs only; marking it ready starts the full pipeline.
-    types: [opened, synchronize, reopened, ready_for_review]
   repository_dispatch:
     types: [mirror-e2e-full]
 
+# ci-main-coalescing:v1
 # A newer pull_request run cancels the older one. Main pushes share one group and never cancel a running run: one run
-# goes and only the newest push waits behind it, so a push replaced while waiting gets no jobs (scripts/ci-push-base.mjs
-# widens the range checks over it). A rerun of a main push and a mirror repository dispatch keep a group each, so
-# neither can take the place of the waiting push.
+# goes and one waits behind it, so a push replaced while waiting gets no jobs and no verdict (scripts/ci-push-base.mjs
+# widens the range checks over it). The group keeps arrival order, not commit order: an older push that arrives late
+# replaces a newer waiting one. A rerun and a mirror dispatch keep a group each. Each kind of run is tagged by event,
+# so no dispatch payload can name the group of the main pushes.
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'repository_dispatch' && github.event.client_payload.request_id || github.event_name == 'push' && github.run_attempt > 1 && github.run_id || 'automatic' }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'push' && (github.run_attempt == 1 && 'push-latest-pending' || format('push-rerun-{0}', github.run_id)) || github.event_name == 'repository_dispatch' && (github.event.client_payload.request_id && format('dispatch-id-{0}', github.event.client_payload.request_id) || format('dispatch-run-{0}', github.run_id)) || 'automatic' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Read-only by default. No job in this workflow needs to write to the repository,
@@ -58,10 +58,10 @@ jobs:
   # ci-push-boundary-rollout:v1
   capture-push-boundary:
     name: Capture main push boundary
-    # After `CI checks` only for the boundary it resolved: a replaced push's commits belong to this run too. Without
-    # one there is no receipt, so attribution reports the range as unknown rather than too narrow.
+    # After `CI checks` only for what it resolved about earlier runs. Without that the receipt says so, and failure
+    # attribution reports the range as unknown rather than too narrow.
     needs: ci-checks
-    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.ci-checks.outputs.boundary != '' }}
+    if: ${{ always() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     continue-on-error: true
@@ -69,7 +69,9 @@ jobs:
     steps:
       - name: Write push event receipt
         env:
-          PUSH_BOUNDARY: ${{ needs.ci-checks.outputs.boundary }}
+          RANGE_BASE: ${{ needs.ci-checks.outputs.range_base }}
+          RANGE_REASON: ${{ needs.ci-checks.outputs.range_reason }}
+          ATTRIBUTION_BASE: ${{ needs.ci-checks.outputs.attribution }}
         shell: bash
         run: |
           set -euo pipefail
@@ -80,13 +82,12 @@ jobs:
           const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
           const shaPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i;
           const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
-          const before = process.env.PUSH_BOUNDARY;
           if (
             process.env.GITHUB_EVENT_NAME !== 'push' ||
             process.env.GITHUB_REF !== 'refs/heads/main' ||
             event.ref !== 'refs/heads/main' ||
             event.repository?.full_name !== process.env.GITHUB_REPOSITORY ||
-            !shaPattern.test(before ?? '') ||
+            !shaPattern.test(event.before ?? '') ||
             !shaPattern.test(event.after ?? '') ||
             event.after.toLowerCase() !== process.env.GITHUB_SHA?.toLowerCase() ||
             !/^\d{1,20}$/.test(process.env.GITHUB_RUN_ID ?? '') ||
@@ -94,6 +95,14 @@ jobs:
             attempt < 1
           ) {
             throw new Error('GitHub push event did not contain a valid main-push boundary.');
+          }
+
+          // Null means no earlier run that passed in full is known; the analyzer then attributes no range.
+          let attributionBase = null;
+          try {
+            attributionBase = JSON.parse(process.env.ATTRIBUTION_BASE || 'null');
+          } catch {
+            console.log('::warning::The attribution base could not be read');
           }
 
           const directory = join(process.env.RUNNER_TEMP, 'ci-push-boundary');
@@ -106,8 +115,11 @@ jobs:
             ref: event.ref,
             runId: process.env.GITHUB_RUN_ID,
             runAttempt: attempt,
-            before: before.toLowerCase(),
+            before: event.before.toLowerCase(),
             after: event.after.toLowerCase(),
+            attributionBase,
+            rangeBase: process.env.RANGE_BASE || null,
+            rangeReason: process.env.RANGE_REASON || null,
           };
           writeFileSync(join(directory, 'ci-push-boundary.json'), `${JSON.stringify(receipt)}\n`, {
             encoding: 'utf8',
@@ -126,12 +138,14 @@ jobs:
   ci-checks:
     name: CI checks
     needs: validate-dispatch
-    # `actions: read` is for the run list behind the push base.
+    # `actions: read` is for the earlier runs behind the push base.
     permissions:
       contents: read
       actions: read
     outputs:
-      boundary: ${{ steps.push-base.outputs.boundary }}
+      range_base: ${{ steps.push-base.outputs.base }}
+      range_reason: ${{ steps.push-base.outputs.reason }}
+      attribution: ${{ steps.push-base.outputs.attribution }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -219,7 +233,7 @@ jobs:
         # since that pin was recorded, and is inactive otherwise. See docs/TESTING.md.
         if: ${{ github.event_name == 'push' }}
         env:
-          PUSH_BASE: ${{ steps.push-base.outputs.base || github.event.before }}
+          PUSH_BASE: ${{ steps.push-base.outputs.base }}
         shell: bash
         run: node scripts/check-export-baseline-provenance.mjs --event "$GITHUB_EVENT_NAME" --base "$PUSH_BASE" --head HEAD
 
@@ -277,7 +291,6 @@ jobs:
   unit-tests:
     name: Unit tests (shard ${{ matrix.shard }}/4)
     needs: validate-dispatch
-    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -452,7 +465,6 @@ jobs:
   windows-platform-tests:
     name: Windows platform tests (${{ matrix.group }})
     needs: validate-dispatch
-    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 30
     # Two legs, because one runner often needed 28 or more of these 30 minutes and was cancelled at 30
@@ -690,7 +702,6 @@ jobs:
             timeout: 40
             install-command: npm run test:e2e:install
     needs: validate-dispatch
-    if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: ${{ matrix.timeout }}
     steps:
@@ -879,7 +890,7 @@ jobs:
   e2e-skip-baseline:
     name: E2E skip baseline
     needs: [validate-dispatch, e2e]
-    if: ${{ always() && needs.validate-dispatch.result == 'success' && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
+    if: ${{ always() && needs.validate-dispatch.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -934,8 +945,7 @@ jobs:
   ci:
     # prettier-ignore
     needs: [validate-dispatch, ci-checks, unit-tests, unit-coverage, e2e-unit, windows-platform-tests, e2e, e2e-skip-baseline]
-    # No verdict on a draft: its heavy jobs did not run.
-    if: ${{ always() && !(github.event_name == 'pull_request' && github.event.pull_request.draft) }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

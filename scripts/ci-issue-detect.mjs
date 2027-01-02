@@ -846,10 +846,32 @@ export function verifyPushBoundaryReceipt(receipt, { repo, run: sourceRun } = {}
     return unavailable('The boundary receipt did not match the repository, exact run attempt, or source SHA.');
   }
 
+  // `before` is what the push event said. A receipt that also carries `attributionBase` says which earlier commit was
+  // last tested in full, and the range starts there: never at an untested `before`.
+  let rangeStart = beforeSha;
+  if (Object.hasOwn(receipt, 'attributionBase')) {
+    const base = receipt.attributionBase;
+    if (base === null) {
+      return unavailable('No earlier main run that passed in full is known, so the push range is not attributed.');
+    }
+    rangeStart = typeof base?.sha === 'string' ? base.sha.toLowerCase() : '';
+    if (
+      !shaPattern.test(rangeStart) ||
+      rangeStart.length !== afterSha.length ||
+      /^0+$/.test(rangeStart) ||
+      rangeStart === afterSha ||
+      !/^\d{1,20}$/.test(base.runId ?? '') ||
+      !Number.isSafeInteger(base.runAttempt) ||
+      base.runAttempt < 1
+    ) {
+      return unavailable('The attribution base in the boundary receipt was malformed.');
+    }
+  }
+
   return {
     status: 'verified',
     source: 'github-push-event-receipt',
-    beforeSha,
+    beforeSha: rangeStart,
     reason: null,
   };
 }

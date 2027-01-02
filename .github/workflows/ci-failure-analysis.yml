@@ -70,12 +70,11 @@ jobs:
           fi
           if [[ "$RECONCILIATION_OUTCOME" != "success" ]]; then exit 1; fi
 
-  # A main push replaced while it waited for its concurrency group is cancelled with no job: nothing to analyze.
+  # A main push cancelled before any job started executed nothing, so there is no failure to diagnose. Why it was
+  # cancelled is not established here: it is reported as unqualified, never as green.
   source-ran:
     if: >-
-      (github.event.workflow_run.conclusion == 'failure' ||
-      github.event.workflow_run.conclusion == 'cancelled' ||
-      github.event.workflow_run.conclusion == 'timed_out') &&
+      github.event.workflow_run.conclusion == 'cancelled' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
@@ -86,23 +85,25 @@ jobs:
     outputs:
       ran: ${{ steps.jobs.outputs.ran }}
     steps:
-      - name: Check that the source run started a job
+      - name: Check that the source run attempt started a job
         id: jobs
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-          CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
         shell: bash
         run: |
           set -euo pipefail
           ran=true
-          if [[ "$CONCLUSION" == "cancelled" ]]; then
-            count="$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=1" --jq .total_count)" || count=unknown
-            if [[ "$count" == "0" ]]; then
-              ran=false
-              echo "::notice::Run $RUN_ID was replaced while waiting and started no job"
-            fi
+          # Only a complete, empty job list of this exact attempt counts; anything else is analyzed.
+          listed="$(gh api "repos/$REPO/actions/runs/$RUN_ID/attempts/$RUN_ATTEMPT/jobs?per_page=1" --jq '"\(.total_count) \(.jobs | length)"')" || listed=unknown
+          if [[ "$listed" == "0 0" ]]; then
+            ran=false
+            note="Unqualified: run $RUN_ID attempt $RUN_ATTEMPT (commit $HEAD_SHA) was cancelled before any job started. The cause is not established and the commit has no CI result."
+            echo "::notice::$note"
+            echo "$note" >> "$GITHUB_STEP_SUMMARY"
           fi
           echo "ran=$ran" >> "$GITHUB_OUTPUT"
 
@@ -111,7 +112,7 @@ jobs:
     # Keep evidence from failed, cancelled, and timed-out main pushes.
     # Reject PRs, foreign/deleted repositories, dispatches, and other branches before checkout or install.
     needs: source-ran
-    # Anything but an explicit 'false' is analyzed, including a failed check.
+    # Anything but an explicit 'false' is analyzed, including a skipped or failed check.
     if: >-
       always() && needs.source-ran.outputs.ran != 'false' &&
       (github.event.workflow_run.conclusion == 'failure' ||

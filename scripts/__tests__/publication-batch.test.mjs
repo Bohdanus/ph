@@ -25,6 +25,9 @@ import {
   BATCH_FILE,
   BATCH_MAX_AGE_MS,
   CI_PRECONDITION_VERSION,
+  COALESCING_CI_PRECONDITION_VERSION,
+  COALESCING_CI_WORKFLOW_BLOB,
+  COALESCING_WORKFLOWS_TREE,
   NON_CANCELLING_CI_WORKFLOW_BLOB,
   NON_CANCELLING_WORKFLOWS_TREE,
 } from '../lib/publication-batch.mjs';
@@ -134,7 +137,7 @@ function createFixture({ workflow = null } = {}) {
   if (workflow !== null) {
     const workflowPath = path.join(work, '.github', 'workflows');
     mkdirSync(workflowPath, { recursive: true });
-    if (workflow === 'approved') {
+    if (workflow === 'approved' || workflow === 'coalescing') {
       const fixturePath = path.join(REPOSITORY, 'scripts', '__tests__', 'fixtures', 'non-cancelling-workflows');
       for (const name of [
         'capture-linux-baselines.yml.snapshot',
@@ -145,6 +148,13 @@ function createFixture({ workflow = null } = {}) {
         'king-db-guards.yml.snapshot',
       ]) {
         cpSync(path.join(fixturePath, name), path.join(workflowPath, name.replace(/\.snapshot$/, '')));
+      }
+      if (workflow === 'coalescing') {
+        // The reviewed coalescing state is the legacy directory with these two files replaced.
+        const replaced = path.join(REPOSITORY, 'scripts', '__tests__', 'fixtures', 'coalescing-workflows');
+        for (const name of ['ci-failure-analysis.yml.snapshot', 'ci.yml.snapshot']) {
+          cpSync(path.join(replaced, name), path.join(workflowPath, name.replace(/\.snapshot$/, '')));
+        }
       }
     } else {
       writeFileSync(path.join(workflowPath, 'ci.yml'), workflow);
@@ -310,6 +320,69 @@ describe.skipIf(process.platform === 'win32')('one gate for the origin and mirro
     expect(ciWaits).toBe(0);
     expect(f.tips()).toEqual([f.candidate, f.candidate]);
     expect([f.gateStarts(), ...f.updates()]).toEqual([1, 1, 1]);
+  });
+
+  const LEGACY_RECEIPT = {
+    version: CI_PRECONDITION_VERSION,
+    kind: 'non-cancelling-ci',
+    workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+    workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+  };
+  const COALESCING_RECEIPT = {
+    version: COALESCING_CI_PRECONDITION_VERSION,
+    kind: 'pending-coalescing-ci',
+    workflowBlob: COALESCING_CI_WORKFLOW_BLOB,
+    workflowTree: COALESCING_WORKFLOWS_TREE,
+  };
+
+  /** Publishes while rewriting the receipt on disk just before each push, so the real hook judges the rewrite. */
+  async function publishWithReceipt(workflow, rewrite) {
+    const f = createFixture({ workflow });
+    const seen = [];
+    const networkGit = (args, options) => {
+      if (args[0] === 'push') {
+        const file = path.join(f.commonDir, BATCH_FILE);
+        const proof = JSON.parse(readFileSync(file, 'utf8'));
+        seen.push(proof.ciPrecondition);
+        proof.ciPrecondition = rewrite(proof.ciPrecondition);
+        writeFileSync(file, JSON.stringify(proof));
+      }
+      return pinnedGit(args, options);
+    };
+    let ciWaits = 0;
+    const guard = {
+      ...f.guard,
+      waitForCi: async () => {
+        ciWaits += 1;
+        return { outcome: OUTCOME.DEFERRED, reason: 'CI busy' };
+      },
+    };
+    const result = await publishMain(f.candidate, {
+      cwd: f.worktree,
+      env: f.env,
+      dependencies: { guard, networkGit },
+    });
+    return { f, result, seen, ciWaits };
+  }
+
+  it('publishes the reviewed coalescing workflow without the CI wait, under its own receipt', async () => {
+    const { f, result, seen, ciWaits } = await publishWithReceipt('coalescing', (receipt) => receipt);
+    expect(result.outcome).toBe(OUTCOME.PUBLISHED);
+    expect(seen).toEqual([COALESCING_RECEIPT, COALESCING_RECEIPT]);
+    expect(ciWaits).toBe(0);
+    expect(f.tips()).toEqual([f.candidate, f.candidate]);
+  });
+
+  it.each([
+    ['the legacy receipt on the coalescing workflow', 'coalescing', () => LEGACY_RECEIPT],
+    ['the coalescing receipt on the legacy workflow', 'approved', () => COALESCING_RECEIPT],
+    ['the legacy version with the new kind', 'coalescing', (r) => ({ ...r, version: CI_PRECONDITION_VERSION })],
+    ['the new version with the legacy kind', 'coalescing', (r) => ({ ...r, kind: 'non-cancelling-ci' })],
+    ['an unknown version', 'coalescing', (r) => ({ ...r, version: COALESCING_CI_PRECONDITION_VERSION + 1 })],
+  ])('the real hook refuses %s', async (_name, workflow, rewrite) => {
+    const { f, result } = await publishWithReceipt(workflow, rewrite);
+    expect(result.outcome).not.toBe(OUTCOME.PUBLISHED);
+    expect(f.tips()).toEqual([f.base, f.base]);
   });
 
   it.each([

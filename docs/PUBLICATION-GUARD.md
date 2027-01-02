@@ -4,18 +4,38 @@ PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
 A new push must not cancel the running CI of a previous publication. The publisher skips its pre-push hosted-CI
-registration wait only when the candidate contains the exact reviewed workflow directory tree
-`83decaec96f5c299ac90b6187343fed451a9a200`, including `ci.yml` Git blob
-`2c89a9610d006d8c7bcfe0c510bce3472a6b7ad6` at regular-file path `.github/workflows/ci.yml`. This pins every
-workflow file because GitHub concurrency groups can be shared across workflows. It writes a versioned local precondition
-receipt bound to both object IDs; the pre-push hook checks those candidate tree entries and receipt again for each leg. This is a local publication precondition, not a CI registration or success
-claim. Every other, missing, unreadable or changed workflow keeps the full hosted-CI registration and idle wait. The
-pinned workflow puts every `main` push in one concurrency group with `cancel-in-progress` off for pushes: a running
-run is never cancelled, and at most one newer run waits behind it. A push that arrives while one is waiting replaces
-it; the replaced run started no job, so it holds no evidence, and the run that takes its place tests a descendant.
-A commit replaced this way has no verdict of its own: cite a later run on `main` that contains it, and use such a
-run wherever a procedure asks for the run of that commit. The citation and
-export-baseline checks read back to the last main run whose `CI checks` passed (`scripts/ci-push-base.mjs`).
+registration wait only when the candidate contains one of two exact reviewed workflow directory trees with its
+`ci.yml` Git blob at regular-file path `.github/workflows/ci.yml`:
+
+| Receipt                           | Workflow directory tree                    | `ci.yml` blob                              | What a `main` push does                                 |
+| --------------------------------- | ------------------------------------------ | ------------------------------------------ | ------------------------------------------------------- |
+| version 1 `non-cancelling-ci`     | `df60e6a817c76a36ced854d0caf740264ff25645` | `ffd2185bd4098f0ae47864558fffd3015196a761` | Gets a run of its own                                   |
+| version 2 `pending-coalescing-ci` | `1a0a9ce95e46fb0502b0469730fcfe5b39a0217b` | `555c43f032495d045f917d21c463ab438c3847d7` | Waits behind the running run, replacing any waiting one |
+
+The whole directory is pinned because GitHub concurrency groups can be shared across workflows. The publisher writes
+the versioned local precondition receipt bound to both object IDs; the pre-push hook checks those candidate tree
+entries and the receipt again for each leg, so a receipt never stands for the other policy. This is a local publication
+precondition, not a CI registration or success claim. Every other, missing, unreadable or changed workflow keeps the
+full hosted-CI registration and idle wait, as does an older publisher that does not know the newer pin.
+
+### Coalesced `main` runs
+
+Under the version 2 workflow a running `main` run is never cancelled, and one newer arrival waits behind it. A push
+that arrives while one is waiting replaces it. The replaced run started no job: its commit has no CI result, and it is
+never green. Reruns and mirror dispatches each keep a group of their own.
+
+- **Arrival order, not commit order.** GitHub queues by arrival at the concurrency group, so a delayed older push can
+  replace the waiting run of the current tip. Nothing repairs this by itself. The manual reconciliation workflow
+  reports `current-tip-unqualified` when the dispatched `main` commit has no push run with a result or still waiting;
+  rerunning that commit's push run replaces nothing. A later run that contains a replaced commit is evidence about
+  that later tree, not about the replaced commit.
+- **Range checks** (`scripts/ci-push-base.mjs`) read back to the last `main` push run whose citation and
+  export-baseline steps both passed, and without one to the commit before coalescing began. They never fall back to
+  the push's own `before`.
+- **Failure attribution** reads from the last `main` push run that passed in full. Without one the boundary receipt
+  carries `attributionBase: null` and no range is attributed; `before` stays what the push event said.
+- **Never-started runs.** A cancelled attempt with a complete, empty job list is listed as unexecuted and is not
+  analyzed. Why it was cancelled is not established.
 
 ## Outcomes
 

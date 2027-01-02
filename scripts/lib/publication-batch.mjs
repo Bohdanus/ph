@@ -29,10 +29,30 @@ export const BATCH_VERSION = 2;
 export const BATCH_FILE = 'ph-publication-batch.json';
 /** Version the local CI disposition separately so unresolved version-2 push proofs keep their existing meaning. */
 export const CI_PRECONDITION_VERSION = 1;
-/** Exact reviewed ci.yml blob: a main push in this workflow never cancels a running run; it may replace a waiting one. */
-export const NON_CANCELLING_CI_WORKFLOW_BLOB = '2c89a9610d006d8c7bcfe0c510bce3472a6b7ad6';
+/** Exact reviewed ci.yml blob: every main push in this workflow gets a distinct run and cannot cancel the prior run. */
+export const NON_CANCELLING_CI_WORKFLOW_BLOB = 'ffd2185bd4098f0ae47864558fffd3015196a761';
 /** The full reviewed workflow directory; another workflow can share a concurrency group with ci.yml. */
-export const NON_CANCELLING_WORKFLOWS_TREE = '83decaec96f5c299ac90b6187343fed451a9a200';
+export const NON_CANCELLING_WORKFLOWS_TREE = 'df60e6a817c76a36ced854d0caf740264ff25645';
+/** A different promise than the one above, so it has a version and a kind of its own. */
+export const COALESCING_CI_PRECONDITION_VERSION = 2;
+/** Exact reviewed ci.yml blob: a main push never cancels a running run, but a newer arrival replaces a waiting one. */
+export const COALESCING_CI_WORKFLOW_BLOB = '555c43f032495d045f917d21c463ab438c3847d7';
+export const COALESCING_WORKFLOWS_TREE = '1a0a9ce95e46fb0502b0469730fcfe5b39a0217b';
+/** Every reviewed workflow state. A receipt means what its own version and kind say, never what a later one says. */
+const CI_PRECONDITIONS = Object.freeze([
+  Object.freeze({
+    version: CI_PRECONDITION_VERSION,
+    kind: 'non-cancelling-ci',
+    workflowBlob: NON_CANCELLING_CI_WORKFLOW_BLOB,
+    workflowTree: NON_CANCELLING_WORKFLOWS_TREE,
+  }),
+  Object.freeze({
+    version: COALESCING_CI_PRECONDITION_VERSION,
+    kind: 'pending-coalescing-ci',
+    workflowBlob: COALESCING_CI_WORKFLOW_BLOB,
+    workflowTree: COALESCING_WORKFLOWS_TREE,
+  }),
+]);
 /** The lease `createPublicationGuard` holds for the whole publication. */
 export const LEASE_FILE = 'ph-publication.lock';
 /** Names the batch a push belongs to. It grants nothing by itself: every fact is checked against the proof. */
@@ -56,7 +76,8 @@ export function ciPreconditionForCandidate(sha, cwd, gitResult) {
         ? /^040000 tree ([a-f0-9]{40})\t\.github\/workflows$/.exec(String(treeResult.stdout ?? '').trim())
         : null;
     const workflowTree = treeRow?.[1]?.toLowerCase() ?? '';
-    if (workflowTree !== NON_CANCELLING_WORKFLOWS_TREE) return null;
+    const reviewed = CI_PRECONDITIONS.filter((entry) => entry.workflowTree === workflowTree);
+    if (reviewed.length === 0) return null;
 
     const workflowResult = gitResult(['ls-tree', sha, '--', '.github/workflows/ci.yml'], { cwd });
     const workflowRow =
@@ -64,8 +85,8 @@ export function ciPreconditionForCandidate(sha, cwd, gitResult) {
         ? /^100644 blob ([a-f0-9]{40})\t\.github\/workflows\/ci\.yml$/.exec(String(workflowResult.stdout ?? '').trim())
         : null;
     const workflowBlob = workflowRow?.[1]?.toLowerCase() ?? '';
-    if (workflowBlob !== NON_CANCELLING_CI_WORKFLOW_BLOB) return null;
-    return { version: CI_PRECONDITION_VERSION, kind: 'non-cancelling-ci', workflowBlob, workflowTree };
+    const precondition = reviewed.find((entry) => entry.workflowBlob === workflowBlob);
+    return precondition ? { ...precondition } : null;
   } catch {
     return null;
   }
