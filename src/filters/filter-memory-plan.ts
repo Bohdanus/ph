@@ -1,5 +1,5 @@
 import { LedgerError, checkedAdd, checkedMul } from '../engine/memory/architecture-workspace-memory-ledger.ts';
-import { studioFilterApron } from '../util/studio-filters.ts';
+import { studioKernelScratchBytes } from '../util/studio-filters.ts';
 import { readStoredFilterStack, type StoredFilterStack } from './filter-contract.ts';
 import {
   getFilterDefinition,
@@ -9,7 +9,7 @@ import {
 } from './filter-registry.ts';
 import { activeFilters, MAX_FILTER_STACK_LENGTH } from './filter-stack.ts';
 import { gaussianWeights } from './gaussian.ts';
-import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
+import type { StudioFilterSpec } from './studio-bands.ts';
 
 /**
  * PEWORK-1028 (audit A6): the analytic peak memory of one live filter run, read from the code's
@@ -87,7 +87,9 @@ import { studioUnitSize, type StudioFilterSpec } from './studio-bands.ts';
  * The three sliced studio filters (Median, Surface Blur, Dust & Scratches) have no GPU form; their
  * live path is the dialog's sliced run then the commit (`useFilterDialog.ts`): the dialog's read
  * canvas 4N, the banded raster 4N (kept as the precomputed entry's input), the job's output 4N (its
- * output), the job's pad and mask scratch, then the processor base above. Their REPLAY runs the
+ * output), the kernel's typed-array scratch of one unit (the units run one at a time on the input and output
+ * already counted; each allocates it again, and the plan counts what one holds, not the sum), then the processor
+ * base above. Their REPLAY runs the
  * util's whole-raster reference, whose working set is not modelled here (stress list).
  *
  * Box Blur is registered but has neither a GPU nor a sliced form, so it has no live path under the
@@ -445,31 +447,15 @@ function selectionMaskItems(n: number): Item[] {
   return [item('selection rasterized coverage', n), item('selection feather distance planes', checkedMul(n, 8))];
 }
 
-function studioItems(
-  type: RegisteredFilterType,
-  params: FilterParams,
-  width: number,
-  height: number,
-  n: number
-): Item[] {
+function studioItems(type: RegisteredFilterType, params: FilterParams, n: number): Item[] {
   const raster = checkedMul(n, 4);
-  const kind = STUDIO_KINDS[type]!;
-  const spec = (
-    kind === 'median' ? { kind, radius: params.radius } : { kind, radius: params.radius, threshold: params.threshold }
-  ) as StudioFilterSpec;
-  const unit = studioUnitSize(spec, width, height);
-  const apron = studioFilterApron(params.radius);
-  const padPixels = checkedMul(
-    checkedAdd(Math.min(unit.unitWidth, width), 2 * apron),
-    checkedAdd(Math.min(unit.unitHeight, height), 2 * apron)
-  );
   return [
     { label: 'dialog read canvas', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'run' },
     { label: 'banded raster (precomputed input)', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'run' },
     { label: 'sliced job output (precomputed output)', bytes: raster, domain: 'cpu', basis: 'analytic', scope: 'run' },
     {
-      label: 'sliced job pad and mask scratch',
-      bytes: checkedMul(padPixels, 5),
+      label: 'sliced job kernel scratch',
+      bytes: studioKernelScratchBytes(STUDIO_KINDS[type]!, params.radius),
       domain: 'cpu',
       basis: 'analytic',
       scope: 'run',
@@ -556,7 +542,7 @@ function planEntries(
         }
         const run =
           path === 'cpu-sliced'
-            ? studioItems(entry.type, entry.params, width, height, n)
+            ? studioItems(entry.type, entry.params, n)
             : runItems(path, entry.type, entry.params, n);
         items.push(...run);
         paths.push(path);

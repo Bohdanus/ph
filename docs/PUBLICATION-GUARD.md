@@ -1,5 +1,23 @@
 # Publication guard (PEWORK-268/410, PEDEC-23/30/43)
 
+**Start here.** Every row also needs the paragraphs between this table and [Outcomes](#outcomes): who may publish, and the
+exact pinned workflow that lets a push skip the hosted-CI wait. Then read the row that matches what you are doing, not the
+whole file.
+
+| You are                                        | Read                                                                                                                     |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| Publishing                                     | [Publishing: one command](#publishing-one-command-one-gate-two-remotes), [Outcomes](#outcomes)                           |
+| Preparing a candidate                          | [Preparing a candidate](#preparing-a-candidate-what-repeatedly-costs-a-gate-run-or-a-red-ci)                             |
+| Stopped by BUSY, DEFERRED or a partial outcome | [The lease](#the-lease), [CI reads](#ci-reads), [Waiting for a delivery](#waiting-for-a-delivery-opt-in-never-publishes) |
+| Working from a damaged worktree                | [Continuing delivery](#continuing-delivery-when-a-worktree-is-damaged-pework-202)                                        |
+| Checking what was delivered                    | [Delivery receipt](#delivery-receipt-pework-390-read-only)                                                               |
+
+This guide covers how `main` is published. Whether a change first lands locally or goes through a
+pull request with hosted checks is [chosen by test effort and
+risk](ORCHESTRATION.md#choosing-the-delivery-route); both routes publish through the process here.
+For a PR, record its number, head, base and tree, the hosted run and its job results, and the
+published commit.
+
 PEDEC-43 supersedes PEDEC-21: one paid model, regardless of provider, may act as the sole publisher for canonical `origin/main` and normal `mirror/main` through the existing protected process. Other sessions may prepare/review and hand off; no other session merges or pushes either main. Every publication still follows the guard below.
 
 One decision, reached by every supported way of publishing `main`, **before** any expensive check or ref write.
@@ -148,9 +166,9 @@ git fetch origin main && git merge --no-ff --no-commit origin/main   # resolve c
 npx tsc -b && node scripts/publish-main.mjs --sha "$(git rev-parse HEAD)"
 ```
 
-The commit gate runs no unit test, the publication gate runs only the meta and smoke tests, and hosted CI runs the full
-suite after publication. Run the tests for what you changed, and these two, which have failed a gate after otherwise
-green commits:
+The commit gate runs no unit test, the publication gate's only tests are the meta and smoke ones, and hosted CI runs the full
+suite: on the pull request for the PR route, on `main` after publication for a small local landing. Run only the tests
+for what you changed, and these two, which have failed a gate after otherwise green commits:
 
 - `npm run docs:tools` when a tool description or note changed (`docs/TOOLS.md` is generated and compared byte for byte);
 - `npx vitest --run scripts/__tests__/test-write-boundaries.test.mjs` when a script test was added or gained subprocess/filesystem

@@ -485,13 +485,54 @@ test.describe('a second photo whose display the ledger will not charge', () => {
       expect(await custody(page)).toEqual(custodyOwed);
       expect(await workspaceIdentities(page)).toEqual(identities);
 
-      // The refused commands raise the file notice in the same place as this one, over "Try again": it has to be closed
-      // first. That overlap is PEWORK-2196.
-      await page.getByRole('button', { name: 'Dismiss message' }).click();
+      // The refused commands have raised the file notice at the top and the carousel's own message at the bottom. The retry
+      // notice is clear of both, and both buttons can be reached, on a desktop, a small desktop and a phone-sized screen.
+      const dismiss = page.getByRole('button', { name: 'Dismiss message' });
+      const viewport = page.viewportSize()!;
+      for (const size of [viewport, { width: 1024, height: 768 }, { width: 390, height: 844 }]) {
+        await page.setViewportSize(size);
+        await retry.click({ trial: true, timeout: 5000 });
+        await dismiss.click({ trial: true, timeout: 5000 });
+        // The layout is still moving for a moment after a resize, so the boxes are read until they hold.
+        await expect(async () => {
+          const top = (await dismiss.locator('..').boundingBox())!;
+          const bottom = (await retry.locator('..').boundingBox())!;
+          expect(top.y + top.height, `the notices stay apart at ${size.width} wide`).toBeLessThanOrEqual(bottom.y);
+          const carousel = (await page.getByTestId('photo-carousel').boundingBox())!;
+          const message = (await page.locator('[data-photo-notice]').first().boundingBox())!;
+          expect(bottom.y + bottom.height, `the carousel stays uncovered at ${size.width} wide`).toBeLessThanOrEqual(
+            Math.min(carousel.y, message.y)
+          );
+        }).toPass({ timeout: 5000 });
+      }
+      // Still phone-sized here. An open drawer lies over the notice, so a press meant for one of its items starts no retry.
+      const under = (await retry.boundingBox())!;
+      await page.getByTestId('mobile-menu-button').click();
+      const drawer = page.getByRole('dialog', { name: 'Mobile Navigation Menu' });
+      await expect(drawer).toBeVisible();
+      const drawerTakesThePress = await page.evaluate(
+        ([x, y]) => !!document.elementFromPoint(x, y)?.closest('[aria-label="Mobile Navigation Menu"]'),
+        [under.x + under.width / 2, under.y + under.height / 2] as const
+      );
+      expect(drawerTakesThePress).toBe(true);
+      await drawer.getByRole('button', { name: 'Close menu' }).click();
+      await expect(drawer).toHaveCount(0);
+      await page.setViewportSize(viewport);
+
+      // The file notice closes on its own button and the retry notice stays. The next refused command raises it again.
+      await dismiss.click();
+      await expect(dismiss).toHaveCount(0);
+      await expect(retry).toBeVisible();
+      await clickToolButton(page, 'draw');
+      await expect(dismiss).toBeVisible();
 
       // An ordinary retry while the refusal still stands: one more attempt, and nothing given up.
       const countBeforeRefusedRetry = (await displayCalls(page)).length;
-      await retry.click();
+      // By keyboard: the retry is one step back from the file notice's button.
+      await dismiss.focus();
+      await page.keyboard.press('Shift+Tab');
+      await expect(retry).toBeFocused();
+      await page.keyboard.press('Enter');
       await expect.poll(async () => (await displayCalls(page)).length).toBe(countBeforeRefusedRetry + attempt.length);
       expect((await displayCalls(page)).slice(countBeforeRefusedRetry)).toEqual(attempt);
       await expect(retry).toBeVisible();
@@ -504,8 +545,11 @@ test.describe('a second photo whose display the ledger will not charge', () => {
       // Only the injected refusal is lifted. The visible button settles what is owed.
       const countBeforeRetry = (await displayCalls(page)).length;
       await page.evaluate(() => void ((window as FaultWindow).__displayFault!.refusing = false));
+      // By pointer, with the file notice still up. It said the page was busy, so it goes by itself once the page is free.
+      await expect(dismiss).toBeVisible();
       await retry.click();
       await expect(retry).toHaveCount(0);
+      await expect(dismiss).toHaveCount(0);
       await expect.poll(() => custody(page)).toEqual({ debt: false, held: false, decoding: null, releasing: false });
       const settled = await ledgerState(page);
       const retryCalls = (await displayCalls(page)).slice(countBeforeRetry);
