@@ -1270,10 +1270,20 @@ export async function waitForCanvasRelativePixels(
   let pollCount = 0;
   let discarded = 0;
   let unmeasured = 0;
+  // `boundingBox()` waits for a detached canvas, so it carries this wait's own deadline (never less than a second,
+  // so the last poll can still measure an attached one). A canvas that stayed away is a missing box.
+  const measure = async () => {
+    try {
+      return await canvas.boundingBox({ timeout: Math.max(1000, deadline - Date.now()) });
+    } catch (error) {
+      if (error instanceof Error && error.name === 'TimeoutError') return null;
+      throw error;
+    }
+  };
 
   for (;;) {
     pollCount += 1;
-    const box = await canvas.boundingBox();
+    const box = await measure();
     if (!box) {
       unmeasured += 1;
     } else {
@@ -1281,7 +1291,7 @@ export async function waitForCanvasRelativePixels(
       const onScreen = await onScreenClip(page, clip);
       try {
         const screenshot = await page.screenshot({ clip: onScreen.clip });
-        const after = await canvas.boundingBox();
+        const after = await measure();
         if (!after) {
           unmeasured += 1;
         } else if (boxMovedDuringCapture(box, after, clip, onScreen.clip)) {
