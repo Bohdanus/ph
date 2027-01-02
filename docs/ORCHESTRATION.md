@@ -103,8 +103,10 @@ the GitHub mirror, and never outrank `origin/main`.
 ### Reconcile and publish
 
 `node scripts/publish-main.mjs --sha <full-reviewed-commit-sha>` pushes `origin/main` first, then
-the same SHA to `mirror/main`. Never force-push or reset. If `mirror` has commits that `origin`
-lacks, stop and audit every one; preserve both histories.
+the same SHA to `mirror/main`. First fetch both and read their live SHAs with
+`git ls-remote <remote> refs/heads/main`, never tracking refs alone. Never force-push or reset. If
+`mirror` has commits that `origin` lacks, stop and audit every one, and keep the unselected ones on
+their refs until their disposition is recorded.
 [Detail](ORCHESTRATION-DETAIL.md#reconcile-and-publish)
 
 ## Find the trap you are in
@@ -164,9 +166,10 @@ rules apply while status reports `mode: legacy`.
 
 ### The rule is enforced at the commit, not by the reader
 
-`pre-commit` refuses ordinary commits from the primary or `main` checkout. `ALLOW_MAIN_COMMIT=1` is
-only for a hotfix the operator asked for on `main` by name, and `Chat:` is still required. Read the
-detail before clearing a stuck or aborted prepared merge.
+`pre-commit` refuses ordinary commits from the primary or `main` checkout. `ALLOW_MAIN_COMMIT=1`
+(exactly `1`; any other value is no override) is only for a hotfix the operator asked for on `main`
+by name, and `Chat:` is still required. Read the detail before clearing a stuck or aborted prepared
+merge.
 [Detail](ORCHESTRATION-DETAIL.md#the-rule-is-enforced-at-the-commit-not-by-the-reader)
 
 ### Main landing ownership and deadlock recovery
@@ -180,7 +183,9 @@ session's lease, index and merge state.
 
 Read the detail before acting. `recover-blocked` and the four-hour `takeover` need a paid,
 confirmed actor and a proven-stopped owner (`takeover`: a dead chat too); free agents only report.
-After `LANDED as <sha>` never land again; on `landingUnverified` check `main` first.
+After `LANDED as <sha>` never land again; on `landingUnverified` check `main` first. Any partial
+proof keeps the 15-minute window. A lease that records a landing is not for `recover-blocked`:
+finish it as `status` says (`release-stale`, then `npm run main:freeze`).
 [Detail](ORCHESTRATION-DETAIL.md#blocked-landing-left-by-a-dead-owner-clean-merge_head-paid-recovery)
 
 ### Landing
