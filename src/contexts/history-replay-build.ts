@@ -17,6 +17,8 @@ import {
   type RasterFrame,
   type ReplayedRasterStep,
 } from './raster-frame.ts';
+import { reportQuietly } from './quiet-report.ts';
+import { pageView } from './open-physical-scope.ts';
 import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
 import type { DocumentResolution } from './document-resolution.ts';
 import { hasEnabledAffine, operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
@@ -36,6 +38,21 @@ function holdRaster(layer: Layer): Layer {
 }
 
 /**
+ * The check an observer of a switch makes after it compared a step: did the comparison leave memory owed to the page (a tile whose
+ * reset did not take)? Then the replay ends there and the switch is refused, because the next step would run a processor, and
+ * allocate, while that tile is still owed. Only what became owed after this call counts: a comparison refuses by itself when
+ * something was owed before it, and a switch that compares nothing is not held up by debt that is not its own.
+ */
+function stopWhenMemoryBecomesOwed(): () => void {
+  const owedBefore = pageView().hasUnsettledMemory();
+  return () => {
+    if (!owedBefore && pageView().hasUnsettledMemory()) {
+      throw new Error('A comparison of the switch left memory owed to the page');
+    }
+  };
+}
+
+/**
  * Whether a step that a switch leaves with nothing to do had its whole work outside the raster it now gets. The
  * timeline before the switch says so: a step that did nothing there either loses nothing. A comparison that cannot be
  * made answers 'unchecked', so the switch is refused rather than assumed safe.
@@ -45,13 +62,17 @@ function lostWork(
   replayBefore: (observe: (step: ReplayedRasterStep) => void) => unknown
 ): 'lost' | 'unchecked' | null {
   let lost = false;
+  const stopIfOwed = stopWhenMemoryBecomesOwed();
   try {
     replayBefore((step) => {
       const present = idle.get(step.historyId);
-      if (present && !lost) lost = worksOnlyOutside(step, present);
+      if (present && !lost) {
+        lost = worksOnlyOutside(step, present);
+        stopIfOwed();
+      }
     });
   } catch (error) {
-    console.error('History replay: checking a switch against the timeline before it failed', error);
+    reportQuietly('History replay: checking a switch against the timeline before it failed', error);
     return lost ? 'lost' : 'unchecked';
   }
   return lost ? 'lost' : null;
@@ -277,23 +298,31 @@ export function buildHistoryReplay(input: HistoryReplayBuildInput): HistoryRepla
   let replay: ReturnType<typeof replayTimeline>;
   try {
     const idle = new Map<string, RasterFrame>();
-    let uncompared = false;
-    replay = replayTimeline(
-      made,
-      replayEntries,
-      switched
-        ? (step) => {
-            // Caught here so that a failed comparison reads as a refusal, not as a broken replay.
-            try {
-              if (isIdleOnSmallerRaster(step)) idle.set(step.historyId, step.present);
-            } catch (error) {
-              console.error('History replay: comparing a step of the switch failed', error);
-              uncompared = true;
+    // The refusal a failed comparison ends the replay with: the replay wraps what its steps throw, so the builder says it itself.
+    let uncompared: RasterFrameMismatchError | undefined;
+    const stopIfOwed = stopWhenMemoryBecomesOwed();
+    try {
+      replay = replayTimeline(
+        made,
+        replayEntries,
+        switched
+          ? (step) => {
+              try {
+                if (isIdleOnSmallerRaster(step)) idle.set(step.historyId, step.present);
+                stopIfOwed();
+              } catch (error) {
+                reportQuietly('History replay: comparing a step of the switch failed', error);
+                // A comparison that failed is a refusal and the replay ends here: a later step would run a processor (and allocate)
+                // while the tile this one was reading may still be owed to the page, for a switch that is refused anyway.
+                uncompared = new RasterFrameMismatchError(true);
+                throw uncompared;
+              }
             }
-          }
-        : undefined
-    );
-    if (uncompared) throw new RasterFrameMismatchError(true);
+          : undefined
+      );
+    } catch (error) {
+      throw uncompared ?? error;
+    }
     const loss =
       idle.size > 0 ? lostWork(idle, (observe) => replayTimeline(compared, accepted.history, observe)) : null;
     if (loss) throw new RasterFrameMismatchError(loss === 'unchecked');
