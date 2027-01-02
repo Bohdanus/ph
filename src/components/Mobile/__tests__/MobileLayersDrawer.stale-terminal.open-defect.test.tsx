@@ -7,12 +7,17 @@
  * Mounted drawer, Store, tool provider and hooks; nothing is mocked. A stale schedule is one `act`: the real Store accepts
  * a rename, another opacity edit, a visibility toggle or an undo, and the event reaches the control that is still on screen.
  * A kept handler is the other schedule: the handler of an earlier render called after the next one, which no DOM event can
- * do. Only a change to the layer's own object makes an event stale: an edit of another layer must not get it refused.
+ * do. Only a change to the layer itself makes an event stale: an edit of another layer must not get it refused, and neither
+ * must a republish of the layer's raster cache.
+ *
+ * The Store computes the state it has accepted apart from the one React renders. A layer that a reducer rebuilds, as a
+ * reorder or a cache promotion does, is then equal on both sides and never the same object, so a check by identity can only
+ * compare an accepted layer with an accepted one.
  *
  * The `it.fails` cases state what the drawer does not do yet: they pass while the defect is there and fail once it is
  * fixed, and the change that fixes it turns them into ordinary cases. The other cases are the controls.
  */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useEffect } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -64,8 +69,10 @@ const shape = (id: string, order: number, color: string) =>
 
 const twoShapes = (): LayersRecord => ({ a: shape('a', 0, '#ff0000'), b: shape('b', 1, '#0000ff') });
 
-function load(documentId: string) {
+/** `cache` is a raster of `b` that a promotion can replace. */
+function load(documentId: string, cache?: HTMLCanvasElement) {
   const layers = twoShapes();
+  if (cache) layers.b!.tmpCanvas = cache;
   editor.dispatch({
     type: 'REPLACE_DOCUMENT',
     payload: {
@@ -91,7 +98,7 @@ function load(documentId: string) {
   });
 }
 
-function open() {
+function open(cache?: HTMLCanvasElement) {
   render(
     <StoreProvider>
       <CurrentToolProvider>
@@ -99,7 +106,7 @@ function open() {
       </CurrentToolProvider>
     </StoreProvider>
   );
-  act(() => load('doc-first'));
+  act(() => load('doc-first', cache));
 }
 
 /** The slider of the row of a layer, by the name the Store holds now. A rename keeps the node. */
@@ -108,12 +115,15 @@ const deleteButton = () => screen.getByRole('button', { name: 'Delete active lay
 const confirmButton = () => screen.getByTestId('confirm-dialog-confirm-button');
 const draw = (node: HTMLElement, percent: number) => fireEvent.change(node, { target: { value: String(percent) } });
 
-/** Each makes a request or a draft on layer `b` and returns the event that finishes it, on the control then rendered. */
+/**
+ * Each makes a request or a draft and returns the event that finishes it, on the control then rendered. The layer is `b` unless
+ * named; the delete control is the active layer's.
+ */
 const TERMINALS = [
   [
     'the delete confirmation',
     REMOVE_ACTION,
-    () => {
+    (_id?: string) => {
       fireEvent.click(deleteButton());
       const node = confirmButton();
       return () => fireEvent.click(node);
@@ -122,8 +132,8 @@ const TERMINALS = [
   [
     'the pointer release of an opacity draft',
     SET_LAYER_OPACITY_ACTION,
-    () => {
-      const node = slider();
+    (id?: string) => {
+      const node = slider(id);
       fireEvent.pointerDown(node, { pointerId: 1 });
       draw(node, 40);
       return () => fireEvent.pointerUp(node, { pointerId: 1 });
@@ -132,8 +142,8 @@ const TERMINALS = [
   [
     'the key release of an opacity draft',
     SET_LAYER_OPACITY_ACTION,
-    () => {
-      const node = slider();
+    (id?: string) => {
+      const node = slider(id);
       draw(node, 40);
       return () => fireEvent.keyUp(node, { key: 'ArrowLeft' });
     },
@@ -141,8 +151,8 @@ const TERMINALS = [
   [
     'the blur of an opacity draft',
     SET_LAYER_OPACITY_ACTION,
-    () => {
-      const node = slider();
+    (id?: string) => {
+      const node = slider(id);
       draw(node, 40);
       return () => fireEvent.blur(node);
     },
@@ -217,16 +227,16 @@ function expectRefused({ before, after, keptPreview }: Awaited<ReturnType<typeof
 }
 
 /** The request or draft made now, on what is rendered now, is accepted as exactly one titled step. */
-function expectTakenOnce(actionName: string, arm: () => () => void) {
+function expectTakenOnce(actionName: string, arm: () => () => void, id = 'b') {
   const { history, historyIndex } = live();
   const other = live().layers.a;
   act(arm());
   expect(live().historyIndex).toBe(historyIndex + 1);
   expect(live().history).toHaveLength(historyIndex + 2);
   expect(live().history.slice(0, historyIndex + 1)).toEqual(history.slice(0, historyIndex + 1));
-  expect(live().history.at(-1)).toMatchObject({ layerId: 'b', actionName });
-  if (actionName === REMOVE_ACTION) expect(live().layers.b).toBeUndefined();
-  else expect(live().layers.b!.opacity).toBe(0.4);
+  expect(live().history.at(-1)).toMatchObject({ layerId: id, actionName });
+  if (actionName === REMOVE_ACTION) expect(live().layers[id]).toBeUndefined();
+  else expect(live().layers[id]!.opacity).toBe(0.4);
   expect(live().layers.a).toBe(other);
   expect(screen.queryByTestId('confirm-dialog')).toBeNull();
 }
@@ -398,6 +408,102 @@ describe('control: after another layer was renamed and before the drawer renders
     draw(node, 40);
     fireEvent.pointerUp(node, { pointerId: 1 });
     expect(live().layers.b!.opacity).toBe(0.4);
+  });
+});
+
+/**
+ * What a user does that leaves the accepted copy of a layer and the rendered one apart, each returning the layer to act on.
+ * The drawer has drawn it all: nothing is stale, and every event must act.
+ */
+const REBUILT = [
+  [
+    'a new layer whose cache was promoted',
+    async () => {
+      fireEvent.click(screen.getByTestId('mobile-add-layer-button'));
+      const id = live().activeLayerId!;
+      // The accepted copy has the cache as soon as it is dispatched; wait for the one that is drawn.
+      await waitFor(() => expect(editor.store.layers[id]?.bitmap).toBeTruthy());
+      return id;
+    },
+  ],
+  [
+    'a reorder of the layers',
+    async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Move b down' }));
+      return 'b';
+    },
+  ],
+] as const;
+
+describe.each(REBUILT)('control: after %s', (_, rebuild) => {
+  /** The rendered layer is equal to the accepted one and is another object. */
+  async function openRebuilt() {
+    open();
+    const id = await rebuild();
+    expect(editor.store.layers[id]).toEqual(live().layers[id]);
+    expect(editor.store.layers[id]).not.toBe(live().layers[id]);
+    return id;
+  }
+
+  it.each(TERMINALS)('%s is taken once', async (__, actionName, arm) => {
+    const id = await openRebuilt();
+    expectTakenOnce(actionName, () => arm(id), id);
+  });
+
+  it('a press on the slider captures the pointer, and its gesture is taken once', async () => {
+    const id = await openRebuilt();
+    const node = slider(id);
+    const capture = vi.fn();
+    Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: capture });
+    expectTakenOnce(
+      SET_LAYER_OPACITY_ACTION,
+      () => {
+        fireEvent.pointerDown(node, { pointerId: 1 });
+        expect(capture).toHaveBeenCalledExactlyOnceWith(1);
+        draw(node, 40);
+        return () => fireEvent.pointerUp(node, { pointerId: 1 });
+      },
+      id
+    );
+  });
+});
+
+/** A promotion replaces the raster cache of the layer and nothing a user can see or History records. */
+describe('control: after a cache-only republish of the layer and before the drawer renders it', () => {
+  function openCached() {
+    const cache = document.createElement('canvas');
+    cache.width = size.width;
+    cache.height = size.height;
+    open(cache);
+    return () => {
+      const was = live().layers.b!;
+      const bitmap = { ...size, close: vi.fn() } as unknown as ImageBitmap;
+      editor.dispatch({
+        type: 'PROMOTE_LAYER_PRESENTATIONS',
+        payload: { promotions: [{ layerId: 'b', canvas: cache, bitmap }] },
+      });
+      expect(live().layers.b).not.toBe(was);
+      expect(live().layers.b!.bitmap).toBe(bitmap);
+    };
+  }
+
+  it.each(TERMINALS)('%s is taken once', async (_, actionName, arm) => {
+    const promote = openCached();
+    const { before, after } = await fireAfter(promote, arm());
+    expect(after.history).toHaveLength(before.history.length + 1);
+    expect(after.history.at(-1)).toMatchObject({ layerId: 'b', actionName });
+    if (actionName === REMOVE_ACTION) expect(after.layers.b).toBeUndefined();
+    else expect(after.layers.b!.opacity).toBe(0.4);
+  });
+
+  // The render of the new cache ends the gesture, as it did before it; only the press itself is in question.
+  it('a press on the slider still captures the pointer', async () => {
+    const promote = openCached();
+    const node = slider();
+    const capture = vi.fn();
+    Object.defineProperty(node, 'setPointerCapture', { configurable: true, value: capture });
+    await fireAfter(promote, () => fireEvent.pointerDown(node, { pointerId: 1 }));
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1);
   });
 });
 
