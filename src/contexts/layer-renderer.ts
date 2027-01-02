@@ -139,7 +139,7 @@ function createShapeSurface(
   let surface: SnapshotSurface | null = null;
   let transferred = false;
   try {
-    surface = createSnapshotSurface(size);
+    surface = createSnapshotSurface(size, onOwed);
     let context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context || typeof context.drawImage !== 'function') {
       const emptied = retireRenderSurface(surface);
@@ -566,7 +566,12 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
 
 type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;
 
-function createSnapshotSurface(backingSize: Size): SnapshotSurface {
+/**
+ * A private surface of the given size. A DOM canvas that took part of its size and then refused the rest is given back
+ * through the exact receipt before the failure goes on; one that will not empty stays owed to the page, and `onOwed` is
+ * told, because the caller never receives the surface it could have given back itself.
+ */
+function createSnapshotSurface(backingSize: Size, onOwed?: () => void): SnapshotSurface {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(backingSize.width, backingSize.height);
   const snapshot = document.createElement('canvas');
   try {
@@ -574,7 +579,7 @@ function createSnapshotSurface(backingSize: Size): SnapshotSurface {
     snapshot.height = backingSize.height;
     return snapshot;
   } catch (error) {
-    releaseRenderScratch(snapshot);
+    if (!retireRenderSurface(snapshot)) onOwed?.();
     throw error;
   }
 }

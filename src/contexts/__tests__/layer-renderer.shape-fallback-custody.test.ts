@@ -509,16 +509,17 @@ describe('a cached bitmap that holds the shape and nothing else', () => {
   });
 });
 
+/** A target that takes the renderer's staging and restore, and does not have to be a DOM canvas. */
+const exportTarget = () =>
+  Object.assign(new Surface(WIDTH, HEIGHT), {
+    getAttribute: () => null,
+    setAttribute() {},
+    removeAttribute() {},
+    style: {},
+  }) as unknown as HTMLCanvasElement;
+const frame = documentFrameFromSize({ width: WIDTH, height: HEIGHT });
+
 describe('a file written while the surface of a sharp render is owed', () => {
-  /** A target that takes the renderer's staging and restore, and does not have to be a DOM canvas. */
-  const exportTarget = () =>
-    Object.assign(new Surface(WIDTH, HEIGHT), {
-      getAttribute: () => null,
-      setAttribute() {},
-      removeAttribute() {},
-      style: {},
-    }) as unknown as HTMLCanvasElement;
-  const frame = documentFrameFromSize({ width: WIDTH, height: HEIGHT });
   const render = (purpose: 'display' | 'export') =>
     drawLayersToCanvas(exportTarget(), [shapeLayer()], frame, undefined, 1, false, purpose);
 
@@ -560,4 +561,137 @@ describe('a file written while the surface of a sharp render is owed', () => {
       expect(owed()).toBe(true);
     }
   );
+});
+
+describe('a renderer with no offscreen canvas, where a DOM canvas takes its size in two steps', () => {
+  const SIZE_REFUSED = ['width', 'height'] as const;
+  const withoutOffscreen = () => vi.stubGlobal('OffscreenCanvas', undefined);
+
+  it('control: draws the shape through a DOM canvas, gives it back, and owes nothing', () => {
+    withoutOffscreen();
+    const lender = lent(BLUE);
+
+    expect(draw(shapeLayer({ tmpCanvas: lender }))).toMatchObject({ drawn: true, isRed: true });
+
+    expect(made).toHaveLength(1);
+    expect(made.map(zeroings)).toEqual(['1w/1h']);
+    expect(owed()).toBe(false);
+  });
+
+  it.each(SIZE_REFUSED)(
+    'gives the canvas back and goes on, owing nothing, when it refuses its %s and empties',
+    (side) => {
+      withoutOffscreen();
+      plan.sizeRefused.add(`0:${side}`);
+      const lender = lent(BLUE);
+
+      expect(draw(shapeLayer({ tmpCanvas: lender }))).toMatchObject({ drawn: true, isBlue: true });
+
+      expect(made).toHaveLength(1);
+      expect(made.map(zeroings)).toEqual(['1w/1h']);
+      expect(owed()).toBe(false);
+      expect(untouched(lender)).toEqual([WIDTH, HEIGHT]);
+    }
+  );
+
+  /** The class is missing when the first surface is asked for and there for whatever is made after it. */
+  const offscreenFromTheSecondRead = () => {
+    let reads = 0;
+    Object.defineProperty(globalThis, 'OffscreenCanvas', {
+      configurable: true,
+      get: () => (reads++ === 0 ? undefined : Surface),
+    });
+  };
+
+  it.each(SIZE_REFUSED)('makes the raster again when it refuses its %s, empties, and nothing is cached', (side) => {
+    offscreenFromTheSecondRead();
+    plan.sizeRefused.add(`0:${side}`);
+
+    expect(draw(shapeLayer())).toMatchObject({ drawn: true, isRed: true });
+
+    expect(made).toHaveLength(2);
+    expect(made.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
+    expect(owed()).toBe(false);
+  });
+
+  describe.each(SIZE_REFUSED)('a canvas that refuses its %s when it is sized', (refused) => {
+    it.each(REFUSED)(
+      'owes the canvas and makes nothing beside it when %s refuses %s to empty',
+      (mode, _label, sides) => {
+        withoutOffscreen();
+        plan.sizeRefused.add(`0:${refused}`);
+        refusing(0, sides, mode);
+        const lender = lent(BLUE);
+
+        expect(draw(shapeLayer({ tmpCanvas: lender }))).toMatchObject({ drawn: true, isBlue: true });
+
+        expect(made).toHaveLength(1);
+        expect(made.map(zeroings)).toEqual(['1w/1h']);
+        expect(owed()).toBe(true);
+        expect(pageView().retirementStarted(made[0]!)).toBe(true);
+        expect(pageRefusesHeavyWork()).toBe(true);
+        expect(untouched(lender)).toEqual([WIDTH, HEIGHT]);
+        healAndSettle(made[0]!);
+      }
+    );
+
+    it.each(REFUSED)(
+      'draws nothing and makes nothing when %s refuses %s to empty and nothing is cached',
+      (mode, _label, sides) => {
+        withoutOffscreen();
+        plan.sizeRefused.add(`0:${refused}`);
+        refusing(0, sides, mode);
+
+        expect(draw(shapeLayer())).toMatchObject({ drawn: false, isBlank: true });
+
+        expect(made).toHaveLength(1);
+        expect(owed()).toBe(true);
+        healAndSettle(made[0]!);
+      }
+    );
+  });
+});
+
+describe('the private copy of a strict paint in a renderer with no offscreen canvas', () => {
+  // The target is the first canvas, the staging surface the second, the private copy the third.
+  it('control: takes the copy, paints, and owes nothing', () => {
+    vi.stubGlobal('OffscreenCanvas', undefined);
+
+    expect(drawLayersToCanvas(exportTarget(), [], frame, undefined, 1, false, 'display')).toBe(true);
+
+    expect(made).toHaveLength(3);
+    expect(owed()).toBe(false);
+  });
+
+  it.each(REFUSED)(
+    'paints nothing and owes a copy that took its width, refused its height and will not empty (%s refuses %s)',
+    (mode, _label, sides) => {
+      vi.stubGlobal('OffscreenCanvas', undefined);
+      plan.sizeRefused.add('2:height');
+      refusing(2, sides, mode);
+      const target = exportTarget();
+
+      expect(drawLayersToCanvas(target, [], frame, undefined, 1, false, 'display')).toBe(false);
+
+      expect(made).toHaveLength(3);
+      expect(made[0]!.events).toEqual([]);
+      expect(owed()).toBe(true);
+      expect(pageView().retirementStarted(made[2]!)).toBe(true);
+      expect(pageRefusesHeavyWork()).toBe(true);
+      healAndSettle(made[2]!);
+    }
+  );
+
+  it('paints nothing and owes nothing when the copy that refused its height empties', () => {
+    vi.stubGlobal('OffscreenCanvas', undefined);
+    plan.sizeRefused.add('2:height');
+    const target = exportTarget();
+
+    expect(drawLayersToCanvas(target, [], frame, undefined, 1, false, 'display')).toBe(false);
+
+    expect(made).toHaveLength(3);
+    expect(made[0]!.events).toEqual([]);
+    expect(made.map(zeroings)[2]).toBe('1w/1h');
+    expect(owed()).toBe(false);
+  });
 });
