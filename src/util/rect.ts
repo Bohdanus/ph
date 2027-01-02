@@ -305,7 +305,11 @@ export const calculateNewRect = (
     const inkRect = { ...rect, x1: rect.x1 - inset, x2: rect.x2 + inset };
     const dragged = isTurned ? sortRect(inkRect) : trimRect2(inkRect, imageSize);
     const draft = atLeastMinParagraphWidth(dragged, isParagraph);
-    const oneLine = { ...draft, y2: draft.y1 + size * lineHeight + 2 * TEXT_PADDING };
+    const lineBox = size * lineHeight + 2 * TEXT_PADDING;
+    // Typing keeps a point box centred (below), so one emptied of several lines shrinks about that centre (PEWORK-2393).
+    // A click has no height yet, and its line starts where it was pressed.
+    const top = !isParagraph && draft.y2 - draft.y1 > lineBox ? (draft.y1 + draft.y2 - lineBox) / 2 : draft.y1;
+    const oneLine = { ...draft, y1: top, y2: top + lineBox };
     // Measured from the dragged box, so widening to the minimum is held still along with the new height.
     return holdsFirstLine ? keepTurnedBoxStill(dragged, oneLine, angle) : oneLine;
   }

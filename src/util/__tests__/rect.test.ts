@@ -566,6 +566,30 @@ describe('calculateNewRect', () => {
     expect(result).toEqual({ x1: 0, y1: 0, x2: 1, y2: 16 * 1.2 + 2 * 5 });
   });
 
+  it('shrinks an emptied point box about its centre, upright or turned', () => {
+    const emptied = (kind: 'point' | 'paragraph', angle: number) =>
+      calculateNewRect(
+        {
+          ...baseArgs,
+          text: '',
+          kind,
+          angle,
+          fontSize: 20,
+          lineHeight: 1,
+          rect: { x1: 100, y1: 100, x2: 300, y2: 220 },
+          align: 'left',
+        } as TextToolArgs,
+        makeCanvasRef(0),
+        imageSize
+      )!;
+
+    // One 20px line and the padding, in the middle of the four lines that were deleted.
+    expect(emptied('point', 0)).toMatchObject({ y1: 145, y2: 175 });
+    expect(emptied('point', 90)).toMatchObject({ y1: 145, y2: 175 });
+    // A paragraph box is the one the user dragged, and fills from its top.
+    expect(emptied('paragraph', 0)).toMatchObject({ y1: 100, y2: 130 });
+  });
+
   it('keeps an empty draft box inside the document when the press is in the letterbox', () => {
     const canvasRef = makeCanvasRef(0);
     const result = calculateNewRect(
