@@ -1134,24 +1134,6 @@ describe('loadImageFile rejection paths', () => {
     expect(decoders.readerInput?.size).toBe(atob(tinyPngDataUrl.split(',')[1]).length);
   });
 
-  it('hands the reader exactly the embedded PNG bytes, without copying the decoded buffer again', async () => {
-    const decoders = installBrowserDecoders();
-    // Every byte value, in a chunk long enough to cross several base64 groups and end in padding.
-    const payload = Uint8Array.from({ length: 4097 }, (_, i) => (i * 31 + 7) & 255);
-    const expected = pngFileBytes(3, 2, [pngChunk('teSt', payload)]);
-    const file = flattenedSvgFile(3, 2, pngDataUrl(3, 2, [pngChunk('teSt', payload)]));
-    const copies = vi.spyOn(ArrayBuffer.prototype, 'slice');
-
-    await loadDocumentFile(file);
-
-    expect(copies.mock.contexts.filter((buffer) => (buffer as ArrayBuffer).byteLength === expected.length)).toEqual([]);
-    copies.mockRestore();
-    const received = new Uint8Array(await decoders.readerInput!.arrayBuffer());
-    expect(decoders.readerInput!.type).toBe('image/png');
-    expect(received.length).toBe(expected.length);
-    expect(received.findIndex((value, i) => value !== expected[i])).toBe(-1);
-  });
-
   it('uses the same bounded PNG path for direct SVG image loading', async () => {
     const decoders = installBrowserDecoders();
     const file = flattenedSvgFile(1, 1);
@@ -2280,5 +2262,23 @@ describe('loadImageFile rejection paths', () => {
     expect(decoders.objectUrls[0].source).not.toBe(file);
     expect(decoders.objectUrls[0].source).toMatchObject({ type: 'image/gif', size: file.size });
     expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
+  });
+
+  it('hands the reader exactly the embedded PNG bytes, without copying the decoded buffer again', async () => {
+    const decoders = installBrowserDecoders();
+    // Every byte value, in a chunk long enough to cross several base64 groups and end in padding.
+    const payload = Uint8Array.from({ length: 4097 }, (_, i) => (i * 31 + 7) & 255);
+    const expected = pngFileBytes(3, 2, [pngChunk('teSt', payload)]);
+    const file = flattenedSvgFile(3, 2, pngDataUrl(3, 2, [pngChunk('teSt', payload)]));
+    const copies = vi.spyOn(ArrayBuffer.prototype, 'slice');
+
+    await loadDocumentFile(file);
+
+    expect(copies.mock.contexts.filter((buffer) => (buffer as ArrayBuffer).byteLength === expected.length)).toEqual([]);
+    copies.mockRestore();
+    const received = new Uint8Array(await decoders.readerInput!.arrayBuffer());
+    expect(decoders.readerInput!.type).toBe('image/png');
+    expect(received.length).toBe(expected.length);
+    expect(received.findIndex((value, i) => value !== expected[i])).toBe(-1);
   });
 });
