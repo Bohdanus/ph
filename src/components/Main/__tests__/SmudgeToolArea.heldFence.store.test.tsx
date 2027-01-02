@@ -526,6 +526,8 @@ describe('SmudgeToolArea held large stroke against the real store (PEWORK-1047)'
       expect(live().history).toHaveLength(republished.history.length + 1);
       expect(live().history.at(-1)).toMatchObject({ actionName: TOOL_ACTION, layerId: 'target' });
       expect(heldStrokeRenders().length).toBeGreaterThan(0);
+      // The row has its pixels: the stroke was rendered over the republished cache, not left out of its own commit.
+      expect(live().layers.target!.bitmap).not.toBe(republished.layers.target!.bitmap);
     });
 
     it('commits once on the original target after a switch away and back to the same unchanged document', async () => {
@@ -791,5 +793,36 @@ describe('SmudgeToolArea held large stroke against the real store (PEWORK-1047)'
       await releasePaint();
       expect(hasFilterGalleryDraftOwners()).toBe(false);
     });
+  });
+});
+
+describe('SmudgeToolArea at 0% Strength against the real store (PEWORK-2238)', () => {
+  const drag = (surface: HTMLDivElement) => {
+    const at = (clientX: number) => ({ button: 0, pointerId: 1, clientX, clientY: 20 });
+    fireEvent.pointerDown(surface, at(20));
+    fireEvent.pointerMove(surface, at(60));
+    fireEvent.pointerUp(surface, at(100));
+  };
+
+  it('writes no preview or history, and a positive stroke afterwards appends one entry', async () => {
+    toolState.toolArgs = { ...hugeArgs(), size: 3, strength: 0 };
+    const { surface } = mount();
+    const before = live();
+
+    await act(async () => drag(surface));
+
+    expect(live().history).toBe(before.history);
+    expect(live().layers).toBe(before.layers);
+    expect(previews()).toEqual({});
+    expect(smudgeRenders).toEqual([]);
+
+    toolState.toolArgs = { ...hugeArgs(), size: 3 };
+    // Any store change re-renders the surface, which then reads the new toolbar value.
+    act(() => P().layers.updateLayer('other', { locked: true }, LOCK_LAYER_ACTION));
+    const ready = live();
+    await act(async () => drag(surface));
+
+    expect(live().history).toHaveLength(ready.history.length + 1);
+    expect(live().history.at(-1)).toMatchObject({ actionName: TOOL_ACTION, layerId: 'target' });
   });
 });

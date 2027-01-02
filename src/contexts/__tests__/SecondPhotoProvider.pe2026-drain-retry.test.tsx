@@ -6,7 +6,7 @@
  * A refusal credits nothing, so the charge and the custody stay and nothing starts beside them, until a retry of that exact
  * release returns the scratch. A release that throws has an unknown effect: it is never tried again and the custody stays.
  */
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { useEffect, useRef, useSyncExternalStore } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -390,6 +390,18 @@ const createLayer = () => {
   return screen.getByTestId('creator').textContent;
 };
 
+/** Past the life of a passing message: the reload warning is still up, with nothing to press and off the menus. */
+async function expectReloadWarningToStay() {
+  await act(async () => void (await vi.advanceTimersByTimeAsync(8_100)));
+  const warning = screen.getByText(UNCONFIRMED).parentElement!;
+  expect(within(warning).queryByRole('button')).toBeNull();
+  // It cannot be dismissed, so it leaves the top of the screen to the menus and to what a refused command says.
+  expect(warning).toHaveClass('bottom-36', 'pointer-events-none');
+  expect(warning).not.toHaveClass('top-14');
+  expect(custody()).toBe('taken');
+  expect(screen.getByTestId('file-open-notice').parentElement).toHaveClass('top-14');
+}
+
 /** The added photo whose screen is not counted: its notice is up and the refused charge has been asked for once. */
 async function addOwedPhoto() {
   await renderEditor();
@@ -468,6 +480,7 @@ describe('an accepted second photo whose screen cannot be charged yet', () => {
 
   it('never tries a release again when it failed some other way, and offers no retry', async () => {
     await renderEditor();
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     charge.mode = 'throw';
     await addSecondPhoto();
     await waitFor(() => expect(notice()).toMatch(UNCONFIRMED));
@@ -484,6 +497,7 @@ describe('an accepted second photo whose screen cannot be charged yet', () => {
     expect(charge.asked).toBe(1);
     expect(charged()).toEqual(held);
     expect(live().sessions).toBe(2);
+    await expectReloadWarningToStay();
   });
 
   it('changes nothing for a photo whose scratch goes back at once', async () => {
@@ -587,6 +601,7 @@ describe('an accepted second photo whose screen cannot be charged yet', () => {
     await addOwedPhoto();
     const owed = charged();
 
+    vi.useFakeTimers({ shouldAdvanceTime: true });
     charge.mode = 'throw';
     await pressTryAgain();
     expect(charge.asked).toBe(2);
@@ -604,5 +619,6 @@ describe('an accepted second photo whose screen cannot be charged yet', () => {
     expect(brush).toEqual({ previews: 0, layers: 0 });
     expect(custody()).toBe('taken');
     expect(charged()).toEqual(owed);
+    await expectReloadWarningToStay();
   });
 });

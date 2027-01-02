@@ -981,6 +981,57 @@ describe('SingleRowColumnMarqueeToolArea', () => {
     });
   });
 
+  // PEWORK-2235: a browser may report the last position only on the release, with no move before it.
+  describe('a release somewhere the last move was not', () => {
+    type At = { clientX: number; clientY: number };
+    const drag = (toolArea: HTMLDivElement, down: At, moves: At[], up: At) => {
+      fireEvent.pointerDown(toolArea, { button: 0, pointerId: 1, ...down });
+      moves.forEach((point) => fireEvent.pointerMove(toolArea, { button: 0, pointerId: 1, ...point }));
+      fireEvent.pointerUp(toolArea, { button: 0, pointerId: 1, ...up });
+    };
+    const row = (y: number) => ({ x: 0, y, width: 200, height: 1 });
+    const column = (x: number) => ({ x, y: 0, width: 1, height: 120 });
+
+    it.each<[SingleRowOrColumnMarqueeToolName, string, At[], At, ReturnType<typeof row>]>([
+      ['single-row-marquee', 'with no move', [], canvas(9, 33), row(33)],
+      ['single-column-marquee', 'with no move', [], canvas(9, 33), column(9)],
+      ['single-row-marquee', 'after an earlier move', [canvas(5, 40)], canvas(5, 55), row(55)],
+      ['single-row-marquee', 'outside the document', [], canvas(5, 500), row(119)],
+    ])('creates with the %s at the release point %s', (toolName, _, moves, up, expected) => {
+      storeState.toolName = toolName;
+
+      drag(renderArea(), canvas(5, 20), moves, up);
+
+      expect(committedSelection(singleSelectionEdit()).pos).toEqual(expected);
+    });
+
+    it.each<[SingleRowOrColumnMarqueeToolName, Selection, At, At, At[], ReturnType<typeof row>]>([
+      ['single-row-marquee', bandSelection(60), canvas(100, 60), canvas(100, 81), [], row(81)],
+      ['single-row-marquee', bandSelection(60), canvas(100, 60), canvas(100, 90), [canvas(100, 70)], row(90)],
+      ['single-column-marquee', columnBandSelection(35), canvas(35, 50), canvas(42, 50), [], column(42)],
+      // The band keeps its own orientation under the other tool.
+      ['single-column-marquee', bandSelection(60), canvas(100, 60), canvas(100, 81), [], row(81)],
+    ])('moves the band with the %s to the release point (%#)', (toolName, band, down, up, moves, expected) => {
+      storeState.toolName = toolName;
+      storeState.selections = [band];
+      storeState.activeSelectionId = 'selection-1';
+
+      drag(renderArea(), down, moves, up);
+
+      const [moved] = singleSelectionEdit().payload.updates.selections;
+      expect(moved.pos).toEqual(expected);
+    });
+
+    it('commits nothing when the pointer left the band and was released back on it', () => {
+      storeState.selections = [bandSelection(60)];
+      storeState.activeSelectionId = 'selection-1';
+
+      drag(renderArea(), canvas(100, 60), [canvas(100, 80)], canvas(100, 60));
+
+      expect(selectionEdits()).toEqual([]);
+    });
+  });
+
   describe('abort routes', () => {
     it('tracks a captured drag through leave and re-entry, then commits at the release row', () => {
       const toolArea = renderArea();

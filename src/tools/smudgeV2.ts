@@ -33,7 +33,7 @@
  */
 
 import type { Point, Pos, Size } from '../contexts/general-types.ts';
-import { retireCanvas } from '../contexts/retire-canvas.ts';
+import { retireScratch } from '../contexts/retire-scratch.ts';
 import { clampBrushTipSettings } from '../util/brush-engine.ts';
 import { emitResumableStrokeDabs } from '../util/smudge-spline.ts';
 import { smudge, smudgeOntoContext, type SmudgeToolArgs } from './smudge.ts';
@@ -50,6 +50,32 @@ import { DocumentSampleMissingError, requiresDocumentSample, type DocumentSample
 
 export const SMUDGE_ALGORITHM_LEGACY = 1;
 export const SMUDGE_ALGORITHM_PICKUP = 2;
+
+/** A private canvas the stroke needs could not be used, or an earlier one could not be given back. No pixels result. */
+export class SmudgeSurfaceError extends Error {
+  constructor(reason: string) {
+    super(`smudge: ${reason}`);
+    this.name = 'SmudgeSurfaceError';
+  }
+}
+
+/** Private canvases whose reset did not take. Nothing further is allocated until each is confirmed given back. */
+const unsettled = new Set<{ width: number; height: number }>();
+
+const giveBack = (canvas: { width: number; height: number }): boolean => {
+  const settled = retireScratch(canvas);
+  if (settled) unsettled.delete(canvas);
+  else unsettled.add(canvas);
+  return settled;
+};
+
+/** The set above outlives a test's page; a test that resets one resets both. */
+export const resetSmudgeSurfacesForTests = () => unsettled.clear();
+
+const requireSettled = () => {
+  for (const canvas of unsettled) giveBack(canvas);
+  if (unsettled.size > 0) throw new SmudgeSurfaceError('an earlier private canvas has not been given back');
+};
 
 /**
  * The slider value as a half-life of the carried colour, in reference travels (5% of the
@@ -173,7 +199,7 @@ export const smudgeLegacyClipped = (
     );
     return [output.canvas];
   } catch (error) {
-    retireCanvas(output.canvas);
+    giveBack(output.canvas);
     throw error;
   }
 };
@@ -269,13 +295,13 @@ const canvasWith = (width: number, height: number, bitmap: CanvasImageSource, x:
   try {
     const ctx = canvas.getContext('2d');
     if (!ctx) {
-      retireCanvas(canvas);
+      giveBack(canvas);
       return null;
     }
     ctx.drawImage(bitmap, x, y);
     return { canvas, ctx };
   } catch (error) {
-    retireCanvas(canvas);
+    giveBack(canvas);
     throw error;
   }
 };
@@ -292,22 +318,30 @@ export const sampleRegionFromComposite = (
   layerBounds: Point,
   region: PixelRect
 ): Uint8ClampedArray | null => {
+  requireSettled();
   const canvas = new OffscreenCanvas(region.width, region.height);
+  let read: Uint8ClampedArray | null = null;
   try {
     const ctx = canvas.getContext('2d');
-    if (!ctx || typeof ctx.getImageData !== 'function') return null;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(
-      sample.bitmap as CanvasImageSource,
-      sample.x - (layerBounds.x + region.x),
-      sample.y - (layerBounds.y + region.y)
-    );
-    const image = ctx.getImageData(0, 0, region.width, region.height);
-    return image.width === region.width && image.height === region.height ? image.data : null;
-  } finally {
-    // ImageData owns the returned bytes. The sampling surface has no further reader.
-    retireCanvas(canvas);
+    if (ctx && typeof ctx.getImageData === 'function') {
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(
+        sample.bitmap as CanvasImageSource,
+        sample.x - (layerBounds.x + region.x),
+        sample.y - (layerBounds.y + region.y)
+      );
+      const image = ctx.getImageData(0, 0, region.width, region.height);
+      if (image.width === region.width && image.height === region.height) read = image.data;
+    }
+  } catch (error) {
+    // The read's own failure is the one to report; a reset that does not take stays owed.
+    giveBack(canvas);
+    throw error;
   }
+  // ImageData owns the returned bytes, so the surface has no further reader. While it is still held, nothing is built on
+  // the bytes.
+  if (!giveBack(canvas)) throw new SmudgeSurfaceError('the sampling canvas has not been given back');
+  return read;
 };
 
 const LAYER_ORIGIN: Point = { x: 0, y: 0 };
@@ -361,6 +395,7 @@ export const smudgeV2 =
     const sampleAllLayers = requiresDocumentSample(args);
     if (sampleAllLayers && (!documentSample || !args.layerBounds)) throw new DocumentSampleMissingError('smudge');
     const plan = planSmudgeV2(args, width, height);
+    requireSettled();
     // Decided before any allocation, like the pickup processor: a stroke whose working region would
     // not fit the engine's memory budget is rendered by the version-1 renderer rather than risk the tab.
     // That renderer reads the active layer only, so such a stroke ignores Sample All Layers (a
@@ -372,15 +407,12 @@ export const smudgeV2 =
     }
 
     const source = bitmap as CanvasImageSource;
+    // A copy the caller may keep. Without a context it would be blank, which is a different picture, not an unchanged one.
     const identity = (): ToolResult => {
-      const canvas = new OffscreenCanvas(width, height);
-      try {
-        canvas.getContext('2d')?.drawImage(source, 0, 0);
-        return [canvas];
-      } catch (error) {
-        retireCanvas(canvas);
-        throw error;
-      }
+      requireSettled();
+      const copy = canvasWith(width, height, source, 0, 0);
+      if (!copy) throw new SmudgeSurfaceError('no 2D context for an unchanged copy');
+      return [copy.canvas];
     };
     if (!plan) return identity();
 
@@ -449,6 +481,8 @@ export const smudgeV2 =
                 : {}),
             })
           : 'unsupported';
+      // The session answers a failed read by asking for a full render. A canvas that was not given back refuses instead.
+      requireSettled();
       const dirty = resumed === 'unsupported' ? renderInFull() : resumed.dirty;
       if (!dirty) return identity();
       work.ctx.putImageData(image, region.x - workLeft, region.y - workTop);
@@ -483,8 +517,8 @@ export const smudgeV2 =
       returned = output;
       return [output, patch];
     } finally {
-      if (output && output !== work.canvas && output !== returned) retireCanvas(output);
-      if (work.canvas !== returned) retireCanvas(work.canvas);
+      if (output && output !== work.canvas && output !== returned) giveBack(output);
+      if (work.canvas !== returned) giveBack(work.canvas);
     }
   };
 

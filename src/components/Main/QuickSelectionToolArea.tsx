@@ -1,7 +1,7 @@
 import { type PointerEvent, type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { v4 as uuidv4 } from 'uuid';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
-import { isPaintedForOtherDocument } from '../../contexts/painted-document.ts';
+import { isPaintedForOtherDocument, paintedDocument } from '../../contexts/painted-document.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
 import { useSelectionHistory } from '../../contexts/useSelectionHistory.ts';
 import { usePointerPosition } from '../../hooks/usePointerPosition.ts';
@@ -387,22 +387,31 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
     if (isDocumentGestureOpen()) return;
     if (!isPointerDownValid(event)) return;
 
-    const current = getCurrentState();
-    const liveFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
-    if (
-      current.documentId !== documentId ||
-      current.documentRevision !== documentRevision ||
-      current.historyIndex !== historyIndex ||
-      current.branchRevision !== branchRevision ||
-      current.activeSelectionId !== activeSelectionId ||
-      current.selections !== selections ||
-      current.totalSize.width !== totalSize.width ||
-      current.totalSize.height !== totalSize.height ||
-      liveFrame.x !== documentFrame.x ||
-      liveFrame.y !== documentFrame.y ||
-      liveFrame.width !== documentFrame.width ||
-      liveFrame.height !== documentFrame.height
-    ) {
+    const canvas = canvasRef.current;
+    const paint = canvas ? paintedDocument(canvas) : null;
+    const startIsCurrent = () => {
+      const current = getCurrentState();
+      const liveFrame = current.documentFrame ?? documentFrameFromSize(current.totalSize);
+      return !(
+        current.documentId !== documentId ||
+        current.documentRevision !== documentRevision ||
+        current.historyIndex !== historyIndex ||
+        current.branchRevision !== branchRevision ||
+        current.activeSelectionId !== activeSelectionId ||
+        current.selections !== selections ||
+        current.totalSize.width !== totalSize.width ||
+        current.totalSize.height !== totalSize.height ||
+        liveFrame.x !== documentFrame.x ||
+        liveFrame.y !== documentFrame.y ||
+        liveFrame.width !== documentFrame.width ||
+        liveFrame.height !== documentFrame.height ||
+        current.renderSelector?.source === 'pending' ||
+        canvasRef.current !== canvas ||
+        (canvas !== null && paintedDocument(canvas) !== paint) ||
+        isPaintedForOtherDocument(canvas, current.documentId)
+      );
+    };
+    if (!startIsCurrent()) {
       releasePointer();
       return;
     }
@@ -428,8 +437,12 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
         return;
       }
       releasePageRef.current = owner;
+      if (!startIsCurrent()) {
+        releasePointer();
+        return;
+      }
       // Asked before the readback: a refused stroke allocates nothing and leaves nothing behind.
-      const admission = admitQuickSelectionStroke(canvasRef.current, totalSize, activeSelection ?? null);
+      const admission = admitQuickSelectionStroke(canvas, totalSize, activeSelection ?? null);
       if (admission && !admission.ok) {
         releasePointer();
         reportCommandRefusal(
@@ -443,7 +456,11 @@ export const QuickSelectionToolArea = ({ className, overlayCtxRef }: QuickSelect
         clearCommandStatus();
       }
 
-      const imageData = readCanvasImageDataAtLogicalSize(canvasRef.current, totalSize);
+      if (!startIsCurrent()) {
+        releasePointer();
+        return;
+      }
+      const imageData = readCanvasImageDataAtLogicalSize(canvas, totalSize);
       if (!imageData) {
         // The hook captured the pointer before the readback. No component pointer id has
         // been installed yet, so pointer-up cannot reach its normal release path.

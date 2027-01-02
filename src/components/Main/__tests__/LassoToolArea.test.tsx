@@ -69,6 +69,7 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
         historyIndex: -1,
         documentFrame: { x: 30, y: 40, width: 800, height: 600 },
       }),
+      isStoreMounted: () => true,
     },
     dispatchMock,
   ],
@@ -85,6 +86,12 @@ describe('PolygonClickToolArea', () => {
     dispatchMock.mockClear();
     storeState.activeSelectionId = null;
     storeState.selectionDraft = { status: 'idle' };
+    // As the store's reducer does for the draft: the tool starts one only once the store reflects it (PEWORK-2178).
+    dispatchMock.mockImplementation((action: { type: string; payload?: { sourceTool: 'polygonal-lasso' } }) => {
+      if (action.type === 'START_SELECTION_DRAFT')
+        storeState.selectionDraft = { status: 'draft', sourceTool: action.payload!.sourceTool };
+      if (action.type === 'CANCEL_SELECTION_DRAFT') storeState.selectionDraft = { status: 'idle' };
+    });
     storeState.selections = [];
     currentToolState.toolName = 'polygonal-lasso';
     shortcutHandlers.clear();
@@ -728,8 +735,8 @@ describe('PolygonClickToolArea', () => {
       fireEvent.pointerDown(toolArea, { button: 0, clientX: 400, clientY: 400 });
       fireEvent.pointerDown(toolArea, { button: 0, clientX: 500, clientY: 400 });
       fireEvent.pointerDown(toolArea, { button: 0, clientX: 500, clientY: 500 });
-      // `START_SELECTION_DRAFT` is what sets the store flag in production.
-      storeState.selectionDraft = { status: 'draft', sourceTool: 'polygonal-lasso' };
+      // `START_SELECTION_DRAFT` is what sets the store flag, here as in production.
+      expect(storeState.selectionDraft.status).toBe('draft');
 
       expect(rawShortcuts.get('Backspace')?.enabled).toBe(true);
 

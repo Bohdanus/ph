@@ -91,7 +91,14 @@ trusting a figure stored here.
   `ADOPT_LAYER_BITMAPS`, `SET_DURABLE_PRESENTATION` and `COMMIT_HISTORY_PLAN` (the
   commit of the private `publishHistoryPlan` command: a History timeline and the
   presentation of its target as one transition, dispatched only by that command and
-  never by a caller). The reducer accepts
+  never by a caller). The paint callback of that command is shown `detachLayersForPaint()`
+  of the layers it will install: plain metadata detached and frozen, native rasters
+  borrowed, and each source object detached once so the renderer's bitmap-holds-this-source
+  cache still hits from paint to paint; the cache compares an opaque frozen token that a
+  source and its detached views share, never the state's own source object. What the command
+  reports it reports quietly (a logger that throws changes no decision and skips no cleanup), and
+  what it composed belongs to the accepted state from the moment the Store accepts the action,
+  before anything is reported. The reducer accepts
   `StoreAction = Action | InternalAction`; `PublicAction` aliases `Action`, and
   `StoreDispatch` dispatches `PublicAction`.
 - **The reducer has 40 case arms**, covering the public and internal kinds. The
@@ -311,6 +318,90 @@ source or processor that throws leaves the visible canvas exactly as it was —
 `restoreVisibleCanvas()` is what puts it back. Callers act on the boolean:
 `useHistory.ts`'s `resetHistoryTo()` throws rather
 than dispatching a transition whose pixels were never produced.
+
+**A paint an owner judges afterwards.** `prepareLayersPaint()` makes the same paint but
+returns a `PreparedPaint` instead of giving back the one private copy of the previous
+presentation. `accept()` gives the copy back; `restore()` puts the previous pixels, backing
+size, ratio and paint mark back from that same copy, so undoing a paint draws nothing and
+allocates nothing, a failed restore keeps the copy for another ask, and a receipt writes nothing once
+another paint has replaced its own. Every answer other than `'restored'` and `'kept'` wrote nothing and
+says why (`'given-back'`, `'not-current'`, or `'superseded-complete'`/`-partial`/`-unknown` for what the
+target shows instead), so an owner can tell a later paint that drew every layer from a target nobody can
+vouch for; whether that later paint was also accepted is the owner's to know. Putting back is verified, not
+assumed: the backing is written by the one primitive `resizeCanvas()` uses (`writeBackingSize()`, which putting back asks to
+write both axes even at the size the canvas holds, because a write is what clears a partial paint), the size and ratio the canvas
+took are read back, and the copy must be exactly the backing it goes back into, or the answer is `'kept'` and the copy stays. A
+paint an owner judges afterwards also reads back the surfaces it is made on: a staging surface, or a target, that did not take its
+size and ratio is refused or put back before it is reported, and the ordinary draw does not. Whichever way the copy leaves
+(`accept()`, `restore()` in any of its answers, `abandon()`), the first answer of giving it back is the answer: a copy that would
+not empty stays owed to the page and is never reported as given back. A
+null result means only "nothing was written to the target": a paint that failed after it began to write the target returns a
+`FailedPaint` that holds the one copy, with no `accept()`, for the owner that made the paint to `restore()` (again while it says
+`'kept'`), or `abandon()` for a caller that repaints anyway (the ordinary draw restores first, and abandons only on `'kept'`). A strict paint (`requireVisibleLayerBitmaps`) is a complete one: a visible
+layer left out for a filter the browser cannot apply refuses it before the target is touched, and a best-effort
+paint's receipt says it is not `complete`. A copy that will not
+empty stays owed to the page as an exact receipt. The caller may state what the paint and its
+way back need before anything is allocated (`admit`) and whether the target still belongs to
+it (`stillCurrent`); `backing-resize.ts` states the axis order `resizeCanvas` writes in and
+what backing that passes through, for the forward resize and the way back alike. It has no
+production caller yet: `drawLayersToCanvas()` is `prepareLayersPaint()` followed at once by
+`accept()`.
+
+**The canvas half of a History command.** `history-paint-host.ts` (dormant) is the paint
+callback of the command's publication and what the command settles with the Store's answer
+before it releases the page. One host is one attempt: `paint()` is a strict prepared paint that
+keeps the one copy, and it answers false, allocating and writing nothing, to every call after the
+first, where there is no canvas (a visible command never says it drew where there is nothing to
+draw on; what a headless replay needs is another port), and when the canvas is no longer the
+one it captured at entry or the command no longer holds the target, including right after the
+renderer returned (the receipt is then kept for `settle(false)`). `settle(published)` accepts a
+published paint and otherwise puts the old pixels, geometry, ratio and mark back from that
+copy as the same owner, with one bounded immediate retry when the first putting back could not
+be confirmed; its first answer is the answer, so a refused paint is never accepted by a later
+call, and only a putting back that stayed `kept` is ever tried again, through `retry()` alone
+(asked early, before the Store has answered, it does nothing). A canvas the command no longer
+holds is left alone (`left`), and a copy that would not empty stays owed to the page without
+changing an accepted result. It allocates nothing after the paint and never draws twice.
+`prepareLayersPaint` asks the owner's `stillCurrent` before it reserves, after the reservation
+has answered, and before it copies the target, so a target that is gone makes neither a staging
+surface nor a copy; every report it makes goes through `reportQuietly`, and the receipt of a
+failed putting back is built before anything is reported, so a logger that throws cannot take
+the only copy. There is ONE way back: a write that failed after it began (the context missing
+after the resize, a failed blit) is never put back inside `prepareLayersPaint`; it returns the
+failed receipt with the copy held and the old pixels come back through `restore()`, which asks
+the paint's `rollbackCurrent` (by default its `stillCurrent`) and the identity of the paint on the
+canvas, so an owner that ended, a moved canvas or a newer paint is never written over. The two
+predicates are apart so that a command whose logical owner has ended can keep the right to put back
+while every start stays refused; `rollbackCurrent` permits nothing forward. The ordinary draw is its
+own owner and settles its failed paint through the same `restore()`.
+
+**The History command of the host.** `history-command.ts` (dormant) is the flow around that
+paint, as one command: `run()` admits through `authority.holdOperation` synchronously, waits for
+an earlier holder (`operation-wait.ts`; Cancel and the 30 s bound only while it waits), looks
+at owed memory again before the Text flush and before the plan (a ready notice is a judgement,
+not a grant), flushes Text once, plans from the accepted state, and makes exactly one
+publication attempt with the host's paint. Whatever happened, in this order: the canvas is put
+back (`settle`) while the page is still held, the page is released, then
+`retryDisplayBacking()` (the display backing grows only once nothing holds the page). A
+refusal, a debt seen at any point or a cancelled wait ends that intent with one truthful
+notice, and nothing is retried or resumed under the old owner: the next command is a fresh
+intent with a fresh owner. The intent is captured by the caller in the tick of the click and
+handed through `run(label, intent)` to `plan(intent)`, never read from anything shared that a
+second click could rewrite; the owner is asked again (`operation.admits()`) right after the wait
+and before the Text flush, which receives that exact operation. What follows a decision already
+made (the refusal notice, the waiting notice, the display-backing retry after the release) reports
+its failure and never replaces a published result, a refusal, or the primary error of a publication
+that threw. The Store enforces the same rule from its side: `publishHistoryPlan` takes one
+offer per operation, whatever it came to (a publication, a refusal, a debt, a throw), asks
+`ownsReadyOperation` first (an operation that is not this Store's, or not ready yet, is refused
+without being marked, so asking too early does not end the intent), and refuses a second offer on
+the same operation before any producer starts; a fresh command has its own operation. A second
+command while one runs is dropped, not queued. When the
+canvas cannot be put back the command keeps the page and the copy (`recovering()`), refuses
+new commands with `recovery-required`, and `recover()` tries once per call; a canvas the
+command no longer held asks for one coalesced redraw of the accepted state. It has no
+production caller yet, and the ledger admission of the paint's own backing is the `admit` its
+caller passes.
 
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
@@ -761,8 +852,9 @@ dropped offset.
 **A refused write consumes nothing.** `createLayerFromTool()` and `replaceLayerSource()`
 answer a layer only when the Store accepted the exact action they dispatched
 (`wasDocumentEditAccepted`). Refused, the Text draft, the overlay, the preview, the timeline
-and the pixels stay as they were, and only the raster the call itself built, which is
-private until published, is given back. Both refuse before they build anything while a file
+and the pixels stay as they were, and only a raster private to the call is given back:
+one its creator's cache also keeps (the Text creator's) is left whole (`releaseCanvas` skips
+it), because other layers may hold that same canvas. Both refuse before they build anything while a file
 opens, a release runs, or a semantic command that is not the flush holds the page (they
 ask `refusesEdits`, which says so for every layer writer). The command's own Text flush
 passes `owned` through `commitDirtyTool` to the two leaves: the operation the Store's
@@ -785,7 +877,8 @@ action that was dispatched, not by whether the write returned. The writers keep 
 layer append judge their own faults, and each records the receipt even when its dispatch threw. A fault after the Store accepted the
 layer (a listener, the presentation request, the overlay) is said through a non-throwing diagnostic and the write stands: the flush
 spends the draft once and answers the Store's accepted layers, so the next flush cannot write it a second time. A fault before
-the receipt is the caller's error: the draft stays, and the raster that was built for it is given back.
+the receipt is the caller's error: the draft stays, and the raster that was built for it is given back
+unless a cache keeps it.
 
 **A Text draft is frozen while a command holds the page.** The command reads the draft once,
 through its own flush, so what is typed, pasted, composed or styled after it was asked for

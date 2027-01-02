@@ -81,6 +81,10 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       get documentId() {
         return storeState.documentId;
       },
+      documentRevision: 0,
+      isStoreMounted: () => true,
+      // The accepted state of this stand-in is always the rendered one.
+      getCurrentState: () => ({ ...storeState, documentRevision: 0 }),
       get documentFrame() {
         return storeState.documentFrame;
       },

@@ -177,6 +177,8 @@ claim that the automatic fallback is implemented. Follow the verified fresh-clon
 procedure in [WSL setup](WSL-SETUP.md)
 (or the equivalent native filesystem procedure on macOS). Do not use the broken
 clone as an object alternate, copy its Git directory, or borrow its index/hooks.
+For a candidate that has not landed yet, the WSL setup guide also has the
+`recovery-land` handoff, which checks these pins before the ordinary lander.
 Separate clones have separate publication locks: keep the current paid sole
 publisher, or perform the existing authorized handoff/takeover. The one-hour
 ownership inactivity rule is unchanged. Before changing publisher custody,

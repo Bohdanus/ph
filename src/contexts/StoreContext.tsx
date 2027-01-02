@@ -72,6 +72,7 @@ import type { ToolArgs, ToolName } from './tool-types.ts';
 import type { HistoryItem } from './history-types.ts';
 import { updateHistoryTimeline, type HistoryTimeline } from './history-timeline.ts';
 import { buildHistoryReplay } from './history-replay-build.ts';
+import { detachLayersForPaint } from './paint-view.ts';
 import { RasterFrameMismatchError } from './raster-frame.ts';
 import { currentDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import {
@@ -125,6 +126,7 @@ import { getAssetRegistry, type DocumentAssetTransaction } from './asset-registr
 import { containFit } from '../util/contain-fit.ts';
 import { useResizeObserverRAF } from '../hooks/useResizeObserver.ts';
 import { captureDocumentSlice, applyDocumentSlice, isDocumentSlice, type DocumentSlice } from './document-slice.ts';
+import { reportQuietly } from './quiet-report.ts';
 import { SelectionClipboardCharge } from './selection-clipboard-charge.ts';
 import { useDevicePixelRatio } from '../hooks/useDevicePixelRatio.ts';
 import { hydrateToolSettingsFromStorage } from '../util/tool-settings-storage.ts';
@@ -315,7 +317,7 @@ export type StoreData = {
    * page is issued (PEWORK-1672). The plan is a request by row identity and the state it was chosen against, not a timeline and not
    * a replay: the Store reads it once at the offer (what the caller does to its own objects afterwards is not its input), derives
    * the timeline from the accepted rows, makes the replay itself from those rows (there is nothing for a caller to offer: no layer,
-   * frame, selection or pixel), and publishes once per operation (a refused attempt does not use the operation up).
+   * frame, selection or pixel), and takes one offer per operation, whatever it came to (a refusal ends the intent; a fresh command has a fresh operation).
    *
    * What the host owes it: `plan.base` read from `getCurrentState()`; `operation.release()` in a `finally` after the outcome and
    * never inside `paint`, followed by whatever the page could not do while the command held it (the display backing grows only
@@ -1027,11 +1029,8 @@ function conversionSettler(projection: DurableProjection): (published: DurableDo
       if (published) settlement.commit(published);
       else settlement.rollback();
     } catch (error) {
-      try {
-        console.error('Unable to settle the assets of a durable conversion', error);
-      } catch {
-        // A report that cannot be made must not replace the error that was already leaving.
-      }
+      // A report that cannot be made must not replace the error that was already leaving.
+      reportQuietly('Unable to settle the assets of a durable conversion', error);
     }
   };
 }
@@ -1797,7 +1796,7 @@ function buildDurableDocument(
     try {
       deferred?.rollback();
     } catch (settleError) {
-      console.error('Unable to release the assets of a durable conversion that failed', settleError);
+      reportQuietly('Unable to release the assets of a durable conversion that failed', settleError);
     }
     return {
       status: 'unavailable' as const,
@@ -2274,10 +2273,10 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     () => ({
       contexts: new WeakMap<HistoryPlanCommit, HistoryPlanContext>(),
       accepted: new WeakSet<HistoryPlanCommit>(),
-      // One publication at a time per operation: a second composition would double the native peak for a result that cannot win.
-      inFlight: new WeakSet<EditorOperation>(),
-      // The operations whose one publication was accepted.
-      published: new WeakSet<EditorOperation>(),
+      // The operations that have been offered a plan: one offer per operation, whatever it came to. A second composition in flight
+      // would double the native peak for a result that cannot win, and an offer after a refusal or a debt would resume an intent the
+      // command has ended (a fresh command has a fresh operation).
+      attempted: new WeakSet<EditorOperation>(),
     }),
     []
   );
@@ -3304,10 +3303,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // Drawn before anything is installed, so a canvas that cannot be drawn leaves the accepted state, leases and selector alone.
       let painted = false;
       try {
-        // A frame of its own: the drawing cannot move the one the state keeps.
-        painted = paint(next.layers, cloneDocumentFrame(next.documentFrame));
+        // A view of its own: the metadata is detached and frozen and the frame a copy, so the drawing cannot move what the state
+        // keeps. The rasters are the state's own, borrowed.
+        painted = paint(detachLayersForPaint(next.layers), cloneDocumentFrame(next.documentFrame));
       } catch (error) {
-        console.error('Unable to draw the plan of a History command', error);
+        reportQuietly('Unable to draw the plan of a History command', error);
       }
       if (!painted) {
         context.refusal = 'paint';
@@ -3338,8 +3338,6 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         presentationScope.trackPublishedLease(next.documentId, bitmap, release);
       latestStateRef.current = next;
       historyPlans.accepted.add(action);
-      // The command has had its one publication from this moment, whatever a later step reports or throws.
-      historyPlans.published.add(context.operation);
       try {
         rawDispatch(action);
       } finally {
@@ -3739,7 +3737,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         dpr: currentDevicePixelRatio(),
       });
     } catch (error) {
-      console.error('History replay is unavailable', error);
+      reportQuietly('History replay is unavailable', error);
       return { status: 'refused', reason: 'replay', failure: historyReplayFailure(error) };
     }
     // Asked again where the replay is over and before the conversion, which registers assets of its own: the replay is native work, and
@@ -3761,7 +3759,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       built = appendBoundaryDiagnostics(converted, []);
     } catch (error) {
       settle?.(null);
-      console.error('Unable to convert the plan of a History command', error);
+      reportQuietly('Unable to convert the plan of a History command', error);
       return refused('conversion');
     }
 
@@ -3836,7 +3834,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
             try {
               detached?.release();
             } catch (cleanupError) {
-              console.error('Unable to release refused durable presentation layers', cleanupError);
+              reportQuietly('Unable to release refused durable presentation layers', cleanupError);
             }
             detached = undefined;
             holdings = [];
@@ -3859,42 +3857,47 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       const context: HistoryPlanContext = { holdings, operation, paint, refusal: null };
       historyPlans.contexts.set(action, context);
       if (!submitOwnWrite(operation, action)) return refused('operation');
+      let dispatchFault: { error: unknown } | undefined;
       try {
         dispatchInternalAction(action);
       } catch (error) {
-        // A fault after the Store accepted is reported, never a reason to undo or to publish again.
-        if (!historyPlans.accepted.has(action)) {
-          console.error('Unable to publish the plan of a History command', error);
+        dispatchFault = { error };
+      }
+      // Decided on what the Store accepted, and before anything is reported: what was composed belongs to the accepted state from
+      // the moment it took the action, so no report, however it ends, may leave it to the cleanup below. A fault after the Store
+      // accepted is reported, never a reason to undo or to publish again.
+      const taken = historyPlans.accepted.has(action);
+      if (taken) {
+        published = true;
+        detached = undefined;
+        if (dispatchFault) reportQuietly('A History plan was published and a later step failed', dispatchFault.error);
+      } else {
+        if (dispatchFault) {
+          reportQuietly('Unable to publish the plan of a History command', dispatchFault.error);
           return refused('stale');
         }
-        console.error('A History plan was published and a later step failed', error);
+        return refused(context.refusal ?? 'stale');
       }
-      if (!historyPlans.accepted.has(action)) return refused(context.refusal ?? 'stale');
-      published = true;
-      detached = undefined;
       // Reported once the replay is accepted, as the hook does: skipping a malformed entry is right, and doing it silently is a user
       // edit that vanished unnoticed.
       for (const diagnostic of replayRun.diagnostics) {
-        try {
-          console.error(`History replay skipped an entry (${diagnostic.code})`, diagnostic.error);
-        } catch {
-          // A report that cannot be made is not a reason to un-publish.
-        }
+        reportQuietly(`History replay skipped an entry (${diagnostic.code})`, diagnostic.error);
       }
       return { status: 'published', presentation: presentation?.record.status === 'durable' ? 'durable' : 'legacy' };
     } catch (error) {
-      console.error('Unable to publish the plan of a History command', error);
+      reportQuietly('Unable to publish the plan of a History command', error);
       return refused('conversion');
     } finally {
+      // Each cleanup is its own: one that throws, and a report of it that throws, leaves the others to run.
       try {
         if (!published) detached?.release();
       } catch (cleanupError) {
-        console.error('Unable to release refused durable presentation layers', cleanupError);
+        reportQuietly('Unable to release refused durable presentation layers', cleanupError);
       }
       try {
         whileReleasing(() => composite?.release());
       } catch (cleanupError) {
-        console.error('Unable to retire durable composition backing', cleanupError);
+        reportQuietly('Unable to retire durable composition backing', cleanupError);
       }
       settle?.(published ? built.document : null);
     }
@@ -3904,17 +3907,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     operation: EditorOperation,
     paint: (layers: LayersRecord, frame: DocumentFrame) => boolean
   ): Promise<HistoryPlanOutcome> => {
-    // One command is one publication: a second on one operation would put a second composition in flight for a result that cannot
-    // win, and once a plan is published the command has had its one. A refused attempt does not use it up.
-    if (historyPlans.inFlight.has(operation) || historyPlans.published.has(operation)) {
+    // One command is one offer: the owner is asked first, so an operation that is not this Store's (or not ready) is refused without
+    // being marked, and then the operation is marked before anything runs. A second offer on it, while the first is in flight or
+    // after it came to anything (a publication, a refusal, a debt, a throw), is refused before any producer starts: the intent a
+    // refusal ended is never resumed under the old owner, and the next command has its own operation.
+    if (!authority.ownsReadyOperation(operation) || historyPlans.attempted.has(operation)) {
       return { status: 'refused', reason: 'operation' };
     }
-    historyPlans.inFlight.add(operation);
-    try {
-      return await runHistoryPlan(plan, operation, paint);
-    } finally {
-      historyPlans.inFlight.delete(operation);
-    }
+    historyPlans.attempted.add(operation);
+    return await runHistoryPlan(plan, operation, paint);
   };
   const beginHistoryReplayPresentation = (documentId: string, documentRevision: number): number => {
     // A foreground Open owns the document from its reservation: a replay attempt is a mutation of the presentation, and a number

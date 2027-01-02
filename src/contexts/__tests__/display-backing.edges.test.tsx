@@ -208,14 +208,16 @@ describe('the room a growth needs', () => {
     expect(none.every((write) => write.split('x').every((side) => Number(side) <= 9))).toBe(true);
   });
 
-  it('admits exactly that peak, and writes the width before the height', () => {
+  // The reservation still counts the backing a width-first write passed through; `resizeCanvas` now shrinks the height
+  // first (PEWORK-2164), so that backing is never there and the reservation is an upper bound.
+  it('admits the width-first peak it reserves for, and shrinks the height before growing the width', () => {
     const refs = mounted(3, 9);
     leaveFree(3 * (504 + 108));
     const writes = watchWrites(refs);
     applyDisplayBacking(refs, 9, 3, 1.5);
     expect(dims(refs)).toEqual(all(14, 5));
     expect(scales(refs)).toEqual(['1.5', '1.5', '1.5']);
-    expect(writes.filter((write) => write === '14x9')).toHaveLength(3);
+    expect(writes).toEqual(['3x5', '14x5', '3x5', '14x5', '3x5', '14x5']);
     expect(chargedDisplayBytes()).toBe(3 * 280);
     expect(free()).toBe(3 * (504 + 108) - 3 * 280);
   });
@@ -711,9 +713,22 @@ describe('what an activation asks of the ledger', () => {
     expect(neighborActivationBytes(photo(3, 3), photo(3, 5), 1)).toBe(2 * 36 + 3 * 36 + 60 + (3 * 60 + 60));
   });
 
-  it('counts the backing the width passes through', () => {
-    // 3 x 9 to 9 x 3: the width is written first, so 9 x 9 (324 bytes) exists on the way.
-    expect(neighborActivationBytes(photo(3, 9), photo(9, 3), 1)).toBe(2 * 108 + 3 * 108 + 108 + (3 * 108 + 324));
+  it('counts no more than the new size when the height is written first', () => {
+    // 3 x 9 to 9 x 3: the height goes first (PEWORK-2164), so only 3 x 3 exists on the way, never 9 x 9 (PEWORK-2226).
+    expect(neighborActivationBytes(photo(3, 9), photo(9, 3), 1)).toBe(2 * 108 + 3 * 108 + 108 + (3 * 108 + 108));
+    // 100 x 4000 to 4000 x 100: every backing is 1.6 MB, and no 64 MB square is ever written.
+    expect(neighborActivationBytes(photo(100, 4000), photo(4000, 100), 1)).toBe(16_000_000);
+    expect(neighborActivationBytes(photo(100, 4000), photo(4000, 100), 2)).toBe(64_000_000);
+  });
+
+  it('counts the backing the width passes through when it is written first', () => {
+    // 9 x 9 to 3 x 5: both shrink, the width goes first, and 3 x 9 (108 bytes) is larger than the new 3 x 5 (60).
+    expect(neighborActivationBytes(photo(9, 9), photo(3, 5), 1)).toBe(2 * 324 + 3 * 324 + 60 + (3 * 60 + 108));
+  });
+
+  it('counts no passing backing when only the height shrinks', () => {
+    // 9 x 9 to 9 x 3: one write, straight to the new size.
+    expect(neighborActivationBytes(photo(9, 9), photo(9, 3), 1)).toBe(2 * 324 + 3 * 324 + 108 + (3 * 108 + 108));
   });
 
   it('takes the overlays at the scale they really have', () => {

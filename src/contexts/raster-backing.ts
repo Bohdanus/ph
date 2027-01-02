@@ -76,6 +76,12 @@ export function captureRasterBacking(
   }
 }
 
+/** The same bytes read as one word per RGBA cell, without a copy; undefined when the view cannot be read that way. */
+function rgbaWords(bytes: ArrayBufferView): Uint32Array | undefined {
+  if (!ArrayBuffer.isView(bytes) || bytes.byteOffset % 4 || bytes.byteLength % 4) return undefined;
+  return new Uint32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
+}
+
 /**
  * Copy changed logical pixels into the original backing grid. Pixels in
  * unchanged cells keep their original bytes, including subpixel detail.
@@ -135,13 +141,28 @@ export function restoreRasterBacking(
     ) {
       throw new Error('Invalid eraser coverage placement');
     }
+    // Most cells are unchanged, so compare each as one word; equality of a whole word does not depend on byte order.
+    const resultWords = read.result && rgbaWords(read.result);
+    const baselineWords = read.result && rgbaWords(baseline.data);
     const changedAt = (x: number, y: number) => {
       if (read.coverage) return read.coverage.data[(y * processed.width + x) * 4 + 3] !== 255;
       const originalX = x - offsetX;
       const originalY = y - offsetY;
       const inside = originalX >= 0 && originalX < baseline.width && originalY >= 0 && originalY < baseline.height;
-      const source = (y * processed.width + x) * 4;
-      const previous = (originalY * baseline.width + originalX) * 4;
+      const cell = y * processed.width + x;
+      const previousCell = originalY * baseline.width + originalX;
+      // A cell outside either view falls through to the per-channel rule.
+      if (
+        resultWords &&
+        baselineWords &&
+        cell >= 0 &&
+        cell < resultWords.length &&
+        (!inside || previousCell < baselineWords.length)
+      ) {
+        return resultWords[cell] !== (inside ? baselineWords[previousCell] : 0);
+      }
+      const source = cell * 4;
+      const previous = previousCell * 4;
       for (let channel = 0; channel < 4; channel++) {
         if (read.result[source + channel] !== (inside ? baseline.data[previous + channel] : 0)) return true;
       }

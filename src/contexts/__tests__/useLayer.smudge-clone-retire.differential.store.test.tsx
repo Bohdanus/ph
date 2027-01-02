@@ -36,6 +36,17 @@ import { useLayers } from '../useLayer.ts';
 
 const gate = vi.hoisted(() => ({ retire: true }));
 
+vi.mock('../retire-scratch.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../retire-scratch.ts')>();
+  return {
+    ...actual,
+    retireScratch: (canvas: { width: number; height: number }) => {
+      if (!gate.retire && /smudgeV2|cloneStamp/.test(new Error().stack ?? '')) return true;
+      return actual.retireScratch(canvas);
+    },
+  };
+});
+
 vi.mock('../retire-canvas.ts', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../retire-canvas.ts')>();
   return {
