@@ -1978,10 +1978,10 @@ function flattenedPngFromSvg(root: Element, width: number, height: number, sourc
   }
 
   const href = image.getAttribute('href') ?? '';
-  const base64 = /^data:image\/png;base64,((?:[A-Za-z0-9+/]{4})+(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?)$/i.exec(
-    href
-  )?.[1];
-  if (!base64) return undefined;
+  // One run over the alphabet and a length test, not a repeated group of four: the matcher keeps a backtracking frame
+  // per group, which overflows the stack for a PNG of a few megabytes.
+  const base64 = /^data:image\/png;base64,([A-Za-z0-9+/]+={0,2})$/i.exec(href)?.[1];
+  if (!base64 || base64.length % 4 !== 0) return undefined;
   const canonicalSource = `<svg xmlns="${SVG_NAMESPACE}" width="${rootWidth}" height="${rootHeight}" viewBox="0 0 ${width} ${height}"><image href="${href}" width="${rootWidth}" height="${rootHeight}" /></svg>`;
   if (sourceText !== canonicalSource) return undefined;
 

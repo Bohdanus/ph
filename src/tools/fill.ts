@@ -112,9 +112,20 @@ type FillMatch = {
   /** 1 = a raster pixel the fill replaces. */
   mask: Uint8Array;
   bounds: { left: number; top: number; right: number; bottom: number };
+  /**
+   * Present when `mask` covers only part of the raster: pixel `(x, y)` is at `(y - top) * stride + (x - left)`, for the
+   * pixels within `bounds`. Absent, the mask is laid out as the raster is.
+   */
+  maskWindow?: { left: number; top: number; stride: number };
 };
 
 type FillRegion = FillMatch & { imageData: ImageData };
+
+/** Raster pixel `(x, y)` is at `y * stride - shift + x` in the match's mask. */
+const maskLayout = ({ maskWindow }: FillMatch, rasterWidth: number) =>
+  maskWindow
+    ? { stride: maskWindow.stride, shift: maskWindow.top * maskWindow.stride + maskWindow.left }
+    : { stride: rasterWidth, shift: 0 };
 
 /**
  * The indices in `0..count` whose coordinate is within `first..last`, as a half-open span. `coordinateAt` must never
@@ -157,6 +168,16 @@ export const createAllLayersFillMask = (
   size: Size,
   args: Pick<FillToolArgs, 'pos' | 'tolerance' | 'contiguous'>,
   readPixels: (bitmap: BitmapSource, size: Size) => ImageData | null = readSourcePixels
+): FillMatch | null => matchAllLayers(sample, layerBounds, size, args, readPixels, false);
+
+/** `createAllLayersFillMask`; `windowed` lets a projected mask cover only the raster pixels that can be hits. */
+const matchAllLayers = (
+  sample: DocumentSample,
+  layerBounds: Pos,
+  size: Size,
+  args: Pick<FillToolArgs, 'pos' | 'tolerance' | 'contiguous'>,
+  readPixels: (bitmap: BitmapSource, size: Size) => ImageData | null,
+  windowed: boolean
 ): FillMatch | null => {
   const { width, height } = sample.bitmap;
   // The flood fill answers `null` for an over-budget image, which here would read as "nothing matched".
@@ -221,8 +242,14 @@ export const createAllLayersFillMask = (
     : { start: 0, end: size.height };
   if (restrictTo && (columns.start === columns.end || rows.start === rows.end)) return null;
 
+  const compact = windowed && restrictTo !== null;
+  const left = compact ? columns.start : 0;
+  const top = compact ? rows.start : 0;
+  const stride = compact ? columns.end - columns.start : size.width;
+  const length = compact ? stride * (rows.end - rows.start) : size.width * size.height;
+
   // A restricted projection builds its mask at the first hit: holes in the match can leave it with none.
-  let mask = restrictTo ? null : new Uint8Array(size.width * size.height);
+  let mask = restrictTo ? null : new Uint8Array(length);
   const bounds = { left: size.width, top: size.height, right: -1, bottom: -1 };
   for (let y = rows.start; y < rows.end; y++) {
     const row = rowAt(y);
@@ -230,8 +257,8 @@ export const createAllLayersFillMask = (
     for (let x = columns.start; x < columns.end; x++) {
       const column = columnAt(x);
       if (column < 0 || column >= width || !region.mask[row * width + column]) continue;
-      mask ??= new Uint8Array(size.width * size.height);
-      mask[y * size.width + x] = 1;
+      mask ??= new Uint8Array(length);
+      mask[(y - top) * stride + (x - left)] = 1;
       bounds.left = Math.min(bounds.left, x);
       bounds.top = Math.min(bounds.top, y);
       bounds.right = Math.max(bounds.right, x);
@@ -239,7 +266,8 @@ export const createAllLayersFillMask = (
     }
   }
 
-  return mask && bounds.right >= 0 ? { mask, bounds } : null;
+  if (!mask || bounds.right < 0) return null;
+  return compact ? { mask, bounds, maskWindow: { left, top, stride } } : { mask, bounds };
 };
 
 /**
@@ -265,7 +293,7 @@ const resolveFillRegion = (
     // Fail closed: matching the layer instead would fill a different region from the one clicked.
     if (!documentSample || !args.layerBounds) throw new DocumentSampleMissingError(args.toolName);
     const bounds = stagedLayerBounds(args.layerBounds, layerOrigin, layerExtent);
-    const match = createAllLayersFillMask(documentSample, bounds, size, args);
+    const match = matchAllLayers(documentSample, bounds, size, args, readSourcePixels, true);
     return match && { ...match, imageData: readSourcePixels(bitmap, size) };
   }
 
@@ -338,11 +366,12 @@ export const paintBucket =
       const { alpha } = fillArgs;
       const { data, width } = region.imageData;
       const { left, top, right, bottom } = region.bounds;
+      const { stride, shift } = maskLayout(region, width);
 
       for (let y = top; y <= bottom; y++) {
         for (let x = left; x <= right; x++) {
+          if (!region.mask[y * stride - shift + x]) continue;
           const pixelIndex = y * width + x;
-          if (!region.mask[pixelIndex]) continue;
 
           const coverage = coverageAt(x, y);
           blendPixel(data, pixelIndex * 4, { r: fillRed, g: fillGreen, b: fillBlue, a: 255 }, alpha * coverage);
@@ -361,6 +390,7 @@ const eraseRegion =
   (changed: () => void) => (region: FillRegion, fillArgs: FillToolArgs, coverageAt: SelectionCoverage) => {
     const { data, width } = region.imageData;
     const { left, top, right, bottom } = region.bounds;
+    const { stride, shift } = maskLayout(region, width);
     // An opacity that is not a finite number cannot say how much to erase, so it erases nothing
     // (the bucket's `blendPixel` refuses the same inputs); a finite one outside 0..1 is clamped,
     // so a negative value can no longer ADD alpha and a value above 1 cannot overshoot.
@@ -369,8 +399,8 @@ const eraseRegion =
 
     for (let y = top; y <= bottom; y++) {
       for (let x = left; x <= right; x++) {
+        if (!region.mask[y * stride - shift + x]) continue;
         const pixelIndex = y * width + x;
-        if (!region.mask[pixelIndex]) continue;
 
         const coverage = coverageAt(x, y);
         // Outside the selection nothing is erased, before any alpha arithmetic touches the pixel.

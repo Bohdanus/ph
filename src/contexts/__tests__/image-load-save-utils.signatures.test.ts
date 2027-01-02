@@ -1153,6 +1153,35 @@ describe('loadImageFile rejection paths', () => {
     expect(oversized.reader).toBeUndefined();
   });
 
+  it('opens a flattened SVG whose embedded PNG is several megabytes', async () => {
+    const decoders = installBrowserDecoders();
+    // Built with Buffer: spreading millions of bytes into String.fromCharCode overflows the stack by itself.
+    const png = pngFileBytes(3, 2, [pngChunk('teSt', new Uint8Array(8 * 1024 * 1024))]);
+    const file = flattenedSvgFile(3, 2, `data:image/png;base64,${Buffer.from(png).toString('base64')}`);
+
+    await loadDocumentFile(file);
+
+    const source = decoders.objectUrls[0].source as Blob;
+    expect(source.type).toBe('image/png');
+    expect(source.size).toBe(png.length);
+    expect(decoders.reader).toBeUndefined();
+  });
+
+  it.each([
+    ['a length that is not a multiple of four', (base64: string) => base64.slice(0, -1)],
+    ['padding in the middle', (base64: string) => `${base64.slice(0, 20)}=${base64.slice(21)}`],
+    ['three padding characters', (base64: string) => `${base64.slice(0, -3)}===`],
+    ['a character outside the alphabet', (base64: string) => `${base64.slice(0, 20)}-${base64.slice(21)}`],
+  ])('does not take the embedded PNG path for base64 with %s', async (_name, damage) => {
+    const decoders = installBrowserDecoders();
+    const [prefix, base64] = pngDataUrl(3, 2).split(',') as [string, string];
+    const file = flattenedSvgFile(3, 2, `${prefix},${damage(base64)}`);
+
+    // Not our own wrapper any more, so the general SVG path refuses the embedded resource.
+    await expect(loadDocumentFile(file)).rejects.toThrow('embedded resource that cannot be safely preflighted');
+    expect(decoders.reader).toBeUndefined();
+  });
+
   it('uses the same bounded PNG path for direct SVG image loading', async () => {
     const decoders = installBrowserDecoders();
     const file = flattenedSvgFile(1, 1);

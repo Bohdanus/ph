@@ -5,9 +5,10 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createAllLayersFillMask } from '../fill.ts';
+import { createAllLayersFillMask, paintBucket } from '../fill.ts';
 import * as floodFill from '../../util/floodFill.ts';
 import type { DocumentSample } from '../documentSample.ts';
+import type { ProcessorToolParams } from '../toolProcessors.ts';
 import type { Pos, Size } from '../../contexts/general-types.ts';
 import { bitmapFrom, stubPixelOffscreenCanvas } from '../../__tests__/fixtures/pixelCanvas.ts';
 
@@ -384,5 +385,82 @@ describe('PEWORK-2209 what is still projected whole', () => {
 
   it('a negative raster width, which is refused as before', () => {
     expect(() => ask(placed(CENTRE, 0, 0, { width: -3, height: 3 }))).toThrow(RangeError);
+  });
+});
+
+/** The bucket with All Layers over a raster of distinct opaque pixels. The Magic Eraser has no All Layers. */
+const bucket = ({ composite, flood, origin, layer, size }: Scene) => {
+  vi.spyOn(floodFill, 'createFloodFillMask').mockReturnValue(flood as floodFill.FloodFillResult);
+  const pixels = (extent: Size, data: Uint8ClampedArray) =>
+    bitmapFrom({ data, ...extent, colorSpace: 'srgb' } as unknown as ImageData);
+  const before = Uint8ClampedArray.from({ length: size.width * size.height * 4 }, (_, i) =>
+    i % 4 === 3 ? 255 : (i * 7) % 200
+  );
+  const documentSample = {
+    bitmap: pixels(composite, new Uint8ClampedArray(composite.width * composite.height * 4)),
+    ...origin,
+  } as DocumentSample;
+  const params = { bitmap: pixels(size, before.slice()), size, documentSample } as unknown as ProcessorToolParams;
+  const [canvas] = paintBucket(params)({
+    toolName: 'paint-bucket',
+    sampleAllLayers: true,
+    layerBounds: layer,
+    pos: { x: 0, y: 0 },
+    tolerance: 0,
+    contiguous: true,
+    alpha: 1,
+    color: '#fffefd',
+  });
+  const after = (canvas as OffscreenCanvas).getContext('2d')!.getImageData(0, 0, size.width, size.height).data;
+  return { before, after };
+};
+
+/** The first byte that differs from the fill of the mask projected over the whole raster, or -1. */
+const firstWrongByte = (scene: Scene) => {
+  const { before, after } = bucket(scene);
+  const wanted = before.slice();
+  projectWhole(scene)?.mask.forEach((hit, i) => {
+    if (hit) wanted.set([255, 254, 253, 255], i * 4);
+  });
+  return after.findIndex((value, i) => value !== wanted[i]);
+};
+
+describe('PEWORK-2272 the processor keeps the projected mask to its window', () => {
+  it.each([
+    ['random places and scales', randomScene, 2272],
+    ['pixel centres tied to composite edges', tiedScene, 7222],
+    ['more random places and scales', randomScene, 2227],
+    ['more tied pixel centres', tiedScene, 2722],
+  ] as const)('the bucket changes exactly the pixels of the whole projection for %s', (_name, scene, seed) => {
+    const random = seeded(seed);
+    let hits = 0;
+    for (let index = 0; index < 500; index++) {
+      const given = scene(random);
+      expect(firstWrongByte(given), `case ${index}`).toBe(-1);
+      if (projectWhole(given)) hits++;
+    }
+    expect(hits).toBeGreaterThan(50);
+  });
+
+  it('builds a mask of the window and none of the raster', () => {
+    // A 97 x 89 raster and a 3 x 3 match: no other byte array here has 8633 elements.
+    const scene = placed(CENTRE, 0, 0, { width: 97, height: 89 });
+    const Bytes = Uint8Array;
+    const lengths: number[] = [];
+    vi.stubGlobal(
+      'Uint8Array',
+      new Proxy(Bytes, {
+        construct: (target, args) => {
+          if (typeof args[0] === 'number') lengths.push(args[0]);
+          return Reflect.construct(target, args) as object;
+        },
+      })
+    );
+    bucket(scene);
+    vi.stubGlobal('Uint8Array', Bytes);
+
+    expect(lengths).toContain(9);
+    expect(lengths).not.toContain(97 * 89);
+    expect(firstWrongByte(scene)).toBe(-1);
   });
 });

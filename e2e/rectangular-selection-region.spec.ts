@@ -420,6 +420,8 @@ test('Quick Selection takes from and adds to a rectangular marquee, and the rest
     await selectFromFlyout(page, { toolName: 'quick-selection', label: 'Quick Selection Tool' });
     await page.locator('#quick-selection-mode').selectOption(mode);
     await page.locator('#quick-selection-size').press('Home');
+    // Published a frame later; a stroke started sooner uses the default brush.
+    await expect(page.locator('#quick-selection-size')).toHaveValue('1');
     await commit(() => drag({ x: x - 2, y: 300 }, { x: x + 2, y: 300 }));
   };
   // The Brush clips to the selection; choosing Draw would clear it.

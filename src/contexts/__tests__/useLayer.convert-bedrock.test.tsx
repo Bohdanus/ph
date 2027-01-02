@@ -250,7 +250,8 @@ describe('useLayers convertBedrockLayer', () => {
     expect(converted!.source).toBeDefined();
 
     expect(mockStoreAdoptLayerBitmaps).toHaveBeenCalledTimes(1);
-    expect(mockDrawLayersToCanvas).toHaveBeenCalledTimes(1);
+    // The redraw belongs to whoever watches the layer records, which this harness does not mount.
+    expect(mockDrawLayersToCanvas).not.toHaveBeenCalled();
   });
 
   it('lets a same-id replacement convert while the outgoing Background raster is pending', async () => {
@@ -1034,6 +1035,23 @@ describe('useLayers convertBedrockLayer with an edit of the pixels', () => {
     expect(history).toHaveLength(before + 1);
     expect(history.at(-1)).toMatchObject({ actionName: NEW_LAYER_ACTION, args: { toolName: 'magic-eraser' } });
     expect(layers[background]!.isBedrock).toBe(false);
+  });
+
+  it('paints no frame from the render that still holds the Background', async () => {
+    const { result, background } = await openStack(0);
+    mockDrawLayersToCanvas.mockReturnValue(true);
+    mockDrawLayersToCanvas.mockClear();
+
+    await act(async () => {
+      await result.current.layers.convertBedrockLayer(background, () => ({
+        canvas: edited(),
+        args: { toolName: 'magic-eraser', tolerance: 0, contiguous: true, alpha: 1 } as never,
+      }));
+    });
+
+    // Publication releases the Background's raster, so a draw of that record would skip the layer and log an error.
+    const drawn = mockDrawLayersToCanvas.mock.calls.map(([, layers]) => layers as Layer[]);
+    expect(drawn.filter((layers) => layers.some((layer) => layer.isBedrock))).toEqual([]);
   });
 
   it.each([
