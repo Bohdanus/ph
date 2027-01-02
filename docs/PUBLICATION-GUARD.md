@@ -11,7 +11,7 @@ registration wait only when the candidate contains one of the exact reviewed pai
 | --------------------------------- | ------------------------------------------ | ------------------------------------------ | ------------------------------------------------------------------- |
 | version 1 `non-cancelling-ci`     | `df60e6a817c76a36ced854d0caf740264ff25645` | `ffd2185bd4098f0ae47864558fffd3015196a761` | per-commit `main` runs                                              |
 | version 1 `non-cancelling-ci`     | `1a67f8a768b1c7228e1fbb38dededa27edace8ae` | `9053fbc6be49278021407c6590b6b8d24ba43128` | the same, with draft pull requests kept cheap                       |
-| version 2 `pending-coalescing-ci` | `aeb8e6484a38e708342540c4ec03f6e8613f0161` | `0b0847c3dd300b8a79ecc7164aaa90570cdee38e` | draft pull requests kept cheap, and waiting `main` runs replaceable |
+| version 2 `pending-coalescing-ci` | `c9df9f919d560b4815f76776923c3340ffbc743e` | `e1df72fe134671c1a135dfa42d7f9e78d123fb6e` | draft pull requests kept cheap, and waiting `main` runs replaceable |
 
 A tree is accepted only with its own blob. The whole directory is pinned because GitHub concurrency groups can be shared
 across workflows. The publisher writes the versioned local precondition receipt bound to both object IDs; the pre-push
