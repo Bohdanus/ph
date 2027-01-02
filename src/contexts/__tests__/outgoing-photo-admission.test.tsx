@@ -913,6 +913,59 @@ describe('charging the second photo canvases at the drain point', () => {
 });
 
 describe('commit and rollback', () => {
+  it('does not spend an exact incoming receipt for an arbitrary id while A is still active', async () => {
+    const a = openA();
+    install(1_000_000);
+    // Deliberately do not use reserve(): its legacy teardown can commit an arbitrary id.
+    const grant = await reserveSecondPhotoOpen(fileB().file, a.picked());
+    if (!grant.ok || !grant.outgoing) throw new Error('expected an outgoing grant');
+    const phantom = `foreign-${++sequence}`;
+    opened.push(phantom);
+    const raster = bitmap(3, 2);
+    const adopted = grant.pending.acquire(raster);
+    if (!adopted.ok) throw new Error(adopted.message);
+    const before = ledger.snapshot();
+    try {
+      expect(a.store().getCurrentState().documentId).toBe(a.documentId);
+      expect(grant.outgoing.commit(phantom)).toBe(false);
+      expect(ledger.snapshot()).toEqual(before);
+      ledger.assertConsistent();
+    } finally {
+      raster.close();
+      adopted.lease.release();
+      grant.outgoing.drain();
+      grant.outgoing.rollback();
+      releaseWorkspaceCharge(a.sources);
+    }
+  });
+
+  it('does not treat an unrelated active document as the exact incoming publication', async () => {
+    const a = openA();
+    install(1_000_000);
+    const grant = await reserveSecondPhotoOpen(fileB().file, a.picked());
+    if (!grant.ok || !grant.outgoing) throw new Error('expected an outgoing grant');
+    const raster = bitmap(3, 2);
+    const adopted = grant.pending.acquire(raster);
+    if (!adopted.ok) throw new Error(adopted.message);
+    const foreign = `foreign-${++sequence}`;
+    opened.push(foreign);
+    try {
+      showDocument(a, foreign, { [foreign]: imageLayer(foreign, bitmap(3, 2)) });
+      expect(a.store().getCurrentState().documentId).toBe(foreign);
+      expect(grant.outgoing.drain().ok).toBe(false);
+      expect(grant.outgoing.rollback()).toBe(false);
+      ledger.assertConsistent();
+    } finally {
+      raster.close();
+      adopted.lease.release();
+      // Restore A through the fixture's normal workspace transition before cleanup.
+      if (a.store().getCurrentState().documentId === foreign) switchTo(a, a.documentId);
+      grant.outgoing.drain();
+      grant.outgoing.rollback();
+      releaseWorkspaceCharge(a.sources);
+    }
+  });
+
   it('rolls back a second photo that was never published, once, after the drain', async () => {
     const a = openA();
     install(1_000_000);
