@@ -31,6 +31,28 @@ const QUALIFYING = [
 
 const hasBash = spawnSync('bash', ['-c', '[[ "$PROBE" == 1 ]]'], { env: { ...process.env, PROBE: '1' } }).status === 0;
 
+/** A `run:` block as GitHub runs `shell: bash`. */
+const bash = (script, env) => {
+  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+    env: { ...process.env, ...env },
+    encoding: 'utf8',
+  });
+  return { status: result.status, out: `${result.stdout}${result.stderr}` };
+};
+
+const verdict = workflow.jobs.ci.steps.find(({ name }) => name === 'Enforce required checks');
+
+/** The final check, with every required job successful unless `results` says otherwise. */
+function aggregate(results = {}) {
+  const env = {};
+  for (const [name, expression] of Object.entries(verdict.env)) {
+    const job = /^\$\{\{ needs\.([a-z0-9-]+)\.result \}\}$/.exec(expression)?.[1];
+    if (!job) throw new Error(`Unexpected step input: ${expression}`);
+    env[name] = results[job] ?? 'success';
+  }
+  return bash(verdict.run, env);
+}
+
 const roots = [];
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -52,7 +74,6 @@ function validate(event, { draft = '', dispatch = false } = {}) {
     '${{ github.ref }}': 'refs/heads/main',
   };
   const env = {
-    ...process.env,
     GITHUB_EVENT_NAME: event,
     GITHUB_REPOSITORY: 'Bohdanus/ph',
     GITHUB_SHA: SHA,
@@ -62,11 +83,8 @@ function validate(event, { draft = '', dispatch = false } = {}) {
     if (!(expression in expressions)) throw new Error(`Unexpected step input: ${expression}`);
     env[name] = expressions[expression];
   }
-  const result = spawnSync('bash', ['--noprofile', '--norc', '-eo', 'pipefail', '-c', step.run], {
-    env,
-    encoding: 'utf8',
-  });
-  return { status: result.status, out: `${result.stdout}${result.stderr}`, output: readFileSync(output, 'utf8') };
+  const { status, out } = bash(step.run, env);
+  return { status, out, output: readFileSync(output, 'utf8') };
 }
 
 describe.skipIf(!hasBash)('the draft gate of ci.yml', () => {
@@ -124,5 +142,23 @@ describe('the jobs behind the draft gate', () => {
   it('keeps the final check running over every required job, so a stopped draft is not green', () => {
     expect(workflow.jobs.ci.if).toBe('${{ always() }}');
     expect(workflow.jobs.ci.needs).toEqual(QUALIFYING);
+  });
+});
+
+describe.skipIf(!hasBash)('the final check of ci.yml', () => {
+  it('passes only over the results of the required jobs', () => {
+    expect(Object.values(verdict.env)).toEqual(QUALIFYING.map((job) => `\${{ needs.${job}.result }}`));
+    expect(aggregate().status).toBe(0);
+  });
+
+  it('fails a stopped draft, where the jobs behind the gate are skipped', () => {
+    const skipped = Object.fromEntries(QUALIFYING.map((job) => [job, 'skipped']));
+    expect(aggregate({ ...skipped, 'validate-dispatch': 'failure' }).status).not.toBe(0);
+  });
+
+  it.each(QUALIFYING)('fails when %s did not succeed', (job) => {
+    for (const result of ['failure', 'skipped', 'cancelled', '']) {
+      expect(aggregate({ [job]: result }).status, result).not.toBe(0);
+    }
   });
 });
