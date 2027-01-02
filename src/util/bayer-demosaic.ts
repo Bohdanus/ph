@@ -320,16 +320,16 @@ export function demosaicBayer(mosaic: Mosaic, cfa: CfaPattern): RgbImage {
     return { width, height, data: out };
   }
   const { data: p, stride } = pad(mosaic);
-  const rows = height + 2 * PAD;
   const colorAt = (px: number, py: number): CfaColor => cfaColorAt(cfa, px - PAD, py - PAD);
 
   // Green plane over the image plus a one-pixel ring (needed by the colour differences).
-  const green = new Float32Array(stride * rows);
-  for (let py = PAD - 1; py < height + PAD + 1; py++) {
+  const green = new Float32Array(stride * 3);
+  const fillGreenRow = (py: number): void => {
+    const row = (py % 3) * stride;
     for (let px = PAD - 1; px < width + PAD + 1; px++) {
       const i = py * stride + px;
       if (colorAt(px, py) === 'G') {
-        green[i] = p[i]!;
+        green[row + px] = p[i]!;
         continue;
       }
       const c = p[i]!;
@@ -345,15 +345,21 @@ export function demosaicBayer(mosaic: Mosaic, cfa: CfaPattern): RgbImage {
       const vV = Math.abs(gu - gd) + Math.abs(vCorr);
       const wH = vV / (vH + vV + DIRECTION_EPSILON);
       const g = wH * gH + (1 - wH) * gV;
-      green[i] = Math.min(Math.max(g, Math.min(gl, gr, gu, gd)), Math.max(gl, gr, gu, gd));
+      green[row + px] = Math.min(Math.max(g, Math.min(gl, gr, gu, gd)), Math.max(gl, gr, gu, gd));
     }
-  }
+  };
+  fillGreenRow(PAD - 1);
+  fillGreenRow(PAD);
 
   const out = new Float32Array(width * height * 3);
   for (let y = 0; y < height; y++) {
+    const py = y + PAD;
+    fillGreenRow(py + 1);
+    const prev = ((py - 1) % 3) * stride;
+    const curr = (py % 3) * stride;
+    const next = ((py + 1) % 3) * stride;
     for (let x = 0; x < width; x++) {
       const px = x + PAD;
-      const py = y + PAD;
       const i = py * stride + px;
       const o = (y * width + x) * 3;
       const color = colorAt(px, py);
@@ -364,10 +370,10 @@ export function demosaicBayer(mosaic: Mosaic, cfa: CfaPattern): RgbImage {
         g = p[i]!;
         // Both horizontal neighbours of a green site have the same colour; the vertical pair has the other.
         const horizontalIsRed = colorAt(px - 1, py) === 'R';
-        const left = p[i - 1]! - green[i - 1]!;
-        const right = p[i + 1]! - green[i + 1]!;
-        const up = p[i - stride]! - green[i - stride]!;
-        const down = p[i + stride]! - green[i + stride]!;
+        const left = p[i - 1]! - green[curr + px - 1]!;
+        const right = p[i + 1]! - green[curr + px + 1]!;
+        const up = p[i - stride]! - green[prev + px]!;
+        const down = p[i + stride]! - green[next + px]!;
         const hMean = (left + right) / 2;
         const vMean = (up + down) / 2;
         if (horizontalIsRed) {
@@ -378,13 +384,13 @@ export function demosaicBayer(mosaic: Mosaic, cfa: CfaPattern): RgbImage {
           r = g + vMean;
         }
       } else {
-        g = green[i]!;
+        g = green[curr + px]!;
         const diag =
           (p[i - stride - 1]! -
-            green[i - stride - 1]! +
-            (p[i - stride + 1]! - green[i - stride + 1]!) +
-            (p[i + stride - 1]! - green[i + stride - 1]!) +
-            (p[i + stride + 1]! - green[i + stride + 1]!)) /
+            green[prev + px - 1]! +
+            (p[i - stride + 1]! - green[prev + px + 1]!) +
+            (p[i + stride - 1]! - green[next + px - 1]!) +
+            (p[i + stride + 1]! - green[next + px + 1]!)) /
           4;
         if (color === 'R') {
           r = p[i]!;
