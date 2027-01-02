@@ -170,4 +170,27 @@ describe('the callbacks of the target still open', () => {
     view.unmount();
     expect(frames.size).toBe(0);
   });
+
+  it('take nothing from a newer frame when a cancelled one still runs', () => {
+    current().queue('value');
+    const [late] = frames.values();
+    current().cancel();
+    current().queue('newer');
+    const scheduled = [...frames.keys()];
+
+    act(() => late(0));
+
+    expect([...frames.keys()]).toEqual(scheduled);
+    expect(applied).not.toHaveBeenCalled();
+    runFrames();
+    expect(applied.mock.calls).toEqual([['newer']]);
+  });
+
+  it('schedule nothing once the surface has unmounted', () => {
+    const kept = current();
+    view.unmount();
+    kept.queue('after');
+    expect(frames.size).toBe(0);
+    expect(applied).not.toHaveBeenCalled();
+  });
 });

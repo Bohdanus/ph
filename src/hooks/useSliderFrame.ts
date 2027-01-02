@@ -14,6 +14,15 @@ export function useSliderFrame<T>(apply: (value: T) => void) {
   });
   const rafIdRef = useRef<number | null>(null);
   const waitingRef = useRef<{ value: T; target: string } | null>(null);
+  /** Counts drops, so that a frame that runs although it was cancelled can tell. */
+  const dropsRef = useRef(0);
+  const mountedRef = useRef(true);
+  useLayoutEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   // What this render's controls were showing. A callback kept from an earlier render speaks for that, not for what is
   // open now.
@@ -30,6 +39,7 @@ export function useSliderFrame<T>(apply: (value: T) => void) {
     if (rafIdRef.current !== null) cancelAnimationFrame(rafIdRef.current);
     rafIdRef.current = null;
     waitingRef.current = null;
+    dropsRef.current += 1;
   }, []);
 
   // Dropped at the switch too, so leaving and coming back before the frame drops it. So does unmounting.
@@ -54,9 +64,11 @@ export function useSliderFrame<T>(apply: (value: T) => void) {
   };
 
   const queue = (value: T) => {
-    if (isStale()) return;
+    if (!mountedRef.current || isStale()) return;
     waitingRef.current = { value, target: renderTarget };
+    const scheduledAt = dropsRef.current;
     rafIdRef.current ??= requestAnimationFrame(() => {
+      if (scheduledAt !== dropsRef.current) return;
       // Not `take`: this frame outlives the render that scheduled it, so it judges the value's own target.
       const due = waitingRef.current;
       drop();
