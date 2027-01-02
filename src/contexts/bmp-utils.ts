@@ -127,7 +127,28 @@ export async function preflightBmpFile(
     throw new Error('Invalid BMP pixel data range');
   }
 
+  // decodeBmp refuses bad channel masks only once the whole raster has been read; they are a few bytes, so look first.
+  // The native-decode route is left to the browser's own mask rules.
+  if (compression === BI_BITFIELDS && !allowNativeCompression) {
+    const { maskOffset, maskCount } = bitfieldMaskLayout(dibSize, bitsPerPixel);
+    checkWanted?.();
+    const masksBuffer = await file.slice(maskOffset, maskOffset + maskCount * 4).arrayBuffer();
+    checkWanted?.();
+    const masksView = new DataView(masksBuffer);
+    ensureRange(masksView, 0, maskCount * 4);
+    const masks = Array.from({ length: maskCount }, (_, index) => masksView.getUint32(index * 4, true));
+    assertValidBitfieldMasks(masks, bitsPerPixel);
+  }
+
   return file.slice(0, pixelEnd, file.type);
+}
+
+/** Where a BI_BITFIELDS file keeps its channel masks, and how many of them its header declares. */
+function bitfieldMaskLayout(dibSize: number, bitsPerPixel: number) {
+  return {
+    maskOffset: dibSize >= 52 ? 14 + 40 : 14 + dibSize,
+    maskCount: bitsPerPixel === 32 && dibSize >= 56 ? 4 : 3,
+  };
 }
 
 function ensureRange(view: DataView, offset: number, length: number) {
@@ -208,12 +229,12 @@ export function decodeBmp(buffer: ArrayBuffer): RgbaImageData {
   let blueMask = 0x000000ff;
   let alphaMask = 0;
   if (compression === BI_BITFIELDS) {
-    const maskOffset = dibSize >= 52 ? dibOffset + 40 : dibOffset + dibSize;
-    ensureRange(view, maskOffset, bitsPerPixel === 32 && dibSize >= 56 ? 16 : 12);
+    const { maskOffset, maskCount } = bitfieldMaskLayout(dibSize, bitsPerPixel);
+    ensureRange(view, maskOffset, maskCount * 4);
     redMask = view.getUint32(maskOffset, true);
     greenMask = view.getUint32(maskOffset + 4, true);
     blueMask = view.getUint32(maskOffset + 8, true);
-    if (bitsPerPixel === 32 && dibSize >= 56) alphaMask = view.getUint32(maskOffset + 12, true);
+    if (maskCount === 4) alphaMask = view.getUint32(maskOffset + 12, true);
     assertValidBitfieldMasks([redMask, greenMask, blueMask, alphaMask], bitsPerPixel);
   }
 

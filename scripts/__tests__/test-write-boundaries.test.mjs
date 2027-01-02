@@ -326,8 +326,8 @@ const REVIEWED = {
   },
   'ci-issue-detect.test.mjs': {
     scope:
-      'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate (with commands that only print, exit or signal their own shell) and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output.',
-    patterns: `filesystem-write:mkdirSync=5 filesystem-write:writeFileSync=5 filesystem-write:symlinkSync=1 subprocess:spawnSync=6`,
+      'Report, source-dependency, failed-link and shadow workflow fixtures are confined to unique temporary directories cleaned by afterEach or test finally. Bash runs the bisect predicate (with commands that only print, exit or signal their own shell) and the extracted shadow step with a temporary Node stub. Other Node children check quiet import and fixed --help output. The dependency cases write and remove package-lock.json inside the same temporary repository.',
+    patterns: `filesystem-write:mkdirSync=9 filesystem-write:rmSync=1 filesystem-write:writeFileSync=7 filesystem-write:symlinkSync=1 subprocess:spawnSync=6`,
   },
   'ci-issue-detect.session-budget.test.mjs': {
     scope:

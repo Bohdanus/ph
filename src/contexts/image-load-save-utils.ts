@@ -2018,10 +2018,11 @@ function flattenedPngFromSvg(root: Element, width: number, height: number, sourc
     return undefined;
   }
   if (binary.length !== decodedLength) return undefined;
-  const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+  // An indexed loop into one array of exactly this length, whose buffer goes to the Blob as it is.
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
   if (!isCompleteStaticPng(bytes)) throw new Error('SVG flattened PNG must be a complete, non-animated PNG');
-  const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
-  return new Blob([buffer], { type: 'image/png' });
+  return new Blob([bytes.buffer], { type: 'image/png' });
 }
 
 async function rejectOversizedPng(file: File, existingHeader?: Uint8Array, isWanted?: () => boolean): Promise<void> {
