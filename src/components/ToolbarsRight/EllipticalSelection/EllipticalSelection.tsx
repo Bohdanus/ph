@@ -15,6 +15,7 @@ import {
   isValidMarqueeSize,
 } from '../../../tools/ellipticalSelection.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
+import MarqueeNumberInput from '../MarqueeNumberInput.tsx';
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const SELECT_CLASS = 'h-7 rounded border border-gray-300 bg-white px-2 text-xs dark:border-gray-600 dark:bg-gray-800';
@@ -37,7 +38,7 @@ const HINT_CLASS =
  * one.
  */
 const EllipticalSelection: React.FC<{}> = () => {
-  const { getToolArgs, patchToolArgs } = useCurrentTool();
+  const { getToolArgs, patchToolArgs, toolArgsSourceRevision } = useCurrentTool();
   const { activeSelection, copyActiveSelection, hasSelectionClipboard, pasteSelectionClipboard } =
     useSelectionClipboard();
   const { clearSelections } = useSelectionHistory();
@@ -50,30 +51,6 @@ const EllipticalSelection: React.FC<{}> = () => {
     if (!isMarqueeStyle(style)) return;
 
     patchToolArgs('elliptical-selection', { style });
-  };
-
-  // A half-typed number reaches here as `0` or `''`, and a locked ratio of zero is not a
-  // constraint at all — `resolveEllipseRect` would silently fall back to a free drag while
-  // the field claims a ratio, so an incomplete value is not written.
-  const handleRatioChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const fixedRatio = Number(event.target.value);
-    if (!isValidMarqueeRatio(fixedRatio)) return;
-
-    patchToolArgs('elliptical-selection', { fixedRatio });
-  };
-
-  const handleWidthChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const fixedWidth = Number(event.target.value);
-    if (!isValidMarqueeSize(fixedWidth)) return;
-
-    patchToolArgs('elliptical-selection', { fixedWidth });
-  };
-
-  const handleHeightChange = (event: ChangeEvent<HTMLInputElement>) => {
-    const fixedHeight = Number(event.target.value);
-    if (!isValidMarqueeSize(fixedHeight)) return;
-
-    patchToolArgs('elliptical-selection', { fixedHeight });
   };
 
   const handleCopy = () => {
@@ -116,15 +93,16 @@ const EllipticalSelection: React.FC<{}> = () => {
       {args.style === 'fixed-ratio' && (
         <label htmlFor="elliptical-selection-ratio" className={FIELD_CLASS}>
           Ratio
-          <input
+          <MarqueeNumberInput
             id="elliptical-selection-ratio"
             className={NUMBER_CLASS}
             max={MARQUEE_RATIO_MAX}
             min={MARQUEE_RATIO_MIN}
             step={MARQUEE_RATIO_STEP}
-            type="number"
-            value={args.fixedRatio}
-            onChange={handleRatioChange}
+            accepted={args.fixedRatio}
+            revision={toolArgsSourceRevision}
+            isValid={isValidMarqueeRatio}
+            onAccept={(fixedRatio) => patchToolArgs('elliptical-selection', { fixedRatio })}
           />
         </label>
       )}
@@ -133,29 +111,31 @@ const EllipticalSelection: React.FC<{}> = () => {
         <>
           <label htmlFor="elliptical-selection-width" className={FIELD_CLASS}>
             Width
-            <input
+            <MarqueeNumberInput
               id="elliptical-selection-width"
               className={NUMBER_CLASS}
               max={MARQUEE_SIZE_MAX}
               min={MARQUEE_SIZE_MIN}
               step={MARQUEE_SIZE_STEP}
-              type="number"
-              value={args.fixedWidth}
-              onChange={handleWidthChange}
+              accepted={args.fixedWidth}
+              revision={toolArgsSourceRevision}
+              isValid={isValidMarqueeSize}
+              onAccept={(fixedWidth) => patchToolArgs('elliptical-selection', { fixedWidth })}
             />
           </label>
 
           <label htmlFor="elliptical-selection-height" className={FIELD_CLASS}>
             Height
-            <input
+            <MarqueeNumberInput
               id="elliptical-selection-height"
               className={NUMBER_CLASS}
               max={MARQUEE_SIZE_MAX}
               min={MARQUEE_SIZE_MIN}
               step={MARQUEE_SIZE_STEP}
-              type="number"
-              value={args.fixedHeight}
-              onChange={handleHeightChange}
+              accepted={args.fixedHeight}
+              revision={toolArgsSourceRevision}
+              isValid={isValidMarqueeSize}
+              onAccept={(fixedHeight) => patchToolArgs('elliptical-selection', { fixedHeight })}
             />
           </label>
         </>
