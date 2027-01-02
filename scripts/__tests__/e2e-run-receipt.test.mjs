@@ -191,3 +191,54 @@ describe('e2e-run receipt: terminal record (PEWORK-1827)', () => {
     expect(readRecord()).not.toHaveProperty('error');
   });
 });
+
+// The slots are released before the outcome is known, so a newer run can start while an older one is still finishing.
+describe('e2e-run receipt: a newer run keeps the shared record (PEWORK-1827)', () => {
+  const port = (value) => async () => ({ port: value, attempt: 1 });
+
+  /** Run A, which passes; `whileReleasing` runs after A gave the slots back and before A records its outcome. */
+  const finishAfter = (whileReleasing) =>
+    start([], {
+      reservePort: port(5901),
+      lock: fakeLock({
+        release: async () => {
+          await whileReleasing();
+          return true;
+        },
+      }),
+    });
+
+  it('leaves a run that started during the release in place, and keeps that run truthful', async () => {
+    let finishB;
+    let b;
+    const a = await finishAfter(
+      () =>
+        new Promise((started) => {
+          b = start([], {
+            reservePort: port(5902),
+            runner: () =>
+              new Promise((resolve) => {
+                finishB = resolve;
+                started();
+              }),
+          });
+        })
+    );
+
+    expect(a.code).toBe(0);
+    expect(readRecord().port).toBe('5902');
+    expect(readRecord()).not.toHaveProperty('finishedAt');
+
+    finishB(1);
+    await b;
+
+    expect(readRecord()).toMatchObject({ port: '5902', exitCode: 1 });
+    expect(readRecord().finishedAt).toBeTruthy();
+  });
+
+  it('leaves the outcome of a newer run that has already finished', async () => {
+    await finishAfter(() => start([], { reservePort: port(5902), runner: async () => 1 }));
+
+    expect(readRecord()).toMatchObject({ port: '5902', exitCode: 1 });
+  });
+});

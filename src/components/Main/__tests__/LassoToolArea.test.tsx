@@ -83,6 +83,9 @@ vi.mock('../../../contexts/useCurrentTool.tsx', () => ({
 
 describe('PolygonClickToolArea', () => {
   beforeEach(() => {
+    // jsdom has no pointer capture, and a drag that cannot capture is refused (PEWORK-2352).
+    Element.prototype.setPointerCapture = vi.fn();
+    Element.prototype.releasePointerCapture = vi.fn();
     dispatchMock.mockClear();
     storeState.activeSelectionId = null;
     storeState.selectionDraft = { status: 'idle' };
