@@ -10,6 +10,7 @@ import {
   isRasterSelectionPixelSelected,
   MAX_RASTER_SELECTION_PIXELS,
   readRasterSelectionMask,
+  readRasterSelectionBoundary,
 } from '../selection-mask.ts';
 import { createSelectionAlphaMask, createSelectionRegionMask } from '../selection.ts';
 
@@ -35,6 +36,30 @@ describe('packed raster selection masks', () => {
     expect(isRasterSelectionPixelSelectedAt(encoded!, 2, 1)).toBe(true);
     expect(isRasterSelectionPixelSelectedAt(encoded!, 1, 0)).toBe(false);
     expect(isRasterSelectionPixelSelectedAt(encoded!, -1, 0)).toBe(false);
+  });
+
+  it('uses a private boundary reader without copying or exposing packed bytes', () => {
+    const mask = encodeRasterSelectionMask(Uint8Array.of(1, 1, 0, 1), 4, 1, {
+      x: 0,
+      y: 0,
+      width: 4,
+      height: 1,
+    })!;
+    const reader = readRasterSelectionBoundary(mask);
+    expect(reader).not.toBeNull();
+    expect(reader!(0, 0)).toBe(true);
+    expect(reader!(2, 0)).toBe(true);
+
+    const owned = decodeRasterSelectionMask(mask)!;
+    owned.fill(0);
+    expect(reader!(0, 0)).toBe(true);
+
+    const slice = vi.spyOn(Uint8Array.prototype, 'slice');
+    const warmReader = readRasterSelectionBoundary({ ...mask });
+    expect(warmReader).not.toBeNull();
+    expect(slice).not.toHaveBeenCalled();
+    expect(warmReader!(0, 0)).toBe(true);
+    slice.mockRestore();
   });
 
   it('rejects non-finite and fractional pixel coordinates', () => {
