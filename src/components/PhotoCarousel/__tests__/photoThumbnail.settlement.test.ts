@@ -29,6 +29,7 @@ function stubBrowser(fault: Fault = 'ignored') {
   };
   for (const side of ['width', 'height'] as const) {
     Object.defineProperty(canvas, side, {
+      configurable: true,
       get: () => size[side],
       set(next: number) {
         if (next === 0 && jammed.has(side)) {
@@ -108,6 +109,17 @@ describe('the encoder surface (PEWORK-2381)', () => {
       expect(pageView().hasUnsettledMemory()).toBe(true);
     }
   );
+
+  it.each(['width', 'height'] as const)('is not encoded when its %s did not take', async (side) => {
+    const { canvas, context } = stubBrowser();
+    Object.defineProperty(canvas, side, { get: () => 150, set: () => {} });
+
+    await expect(renderInBrowser(source, 192, 96)).rejects.toThrow('wrong size');
+
+    expect(context.drawImage).not.toHaveBeenCalled();
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    Object.defineProperty(canvas, side, { get: () => 0, set: () => {} });
+  });
 
   it('is not touched before the encoder answers', async () => {
     const { canvas, size } = stubBrowser();

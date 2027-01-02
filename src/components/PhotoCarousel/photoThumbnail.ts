@@ -148,6 +148,7 @@ export async function renderInBrowser(source: ThumbnailSource, width: number, he
     canvas = document.createElement('canvas');
     canvas.width = width;
     canvas.height = height;
+    if (canvas.width !== width || canvas.height !== height) throw new Error('Thumbnail surface has the wrong size');
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('No 2D context for the thumbnail');
     ctx.imageSmoothingEnabled = true;
