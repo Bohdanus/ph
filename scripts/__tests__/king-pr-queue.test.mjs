@@ -397,7 +397,7 @@ describe('PR review queue lanes', () => {
   it('keeps one row per PR, and never counts an incomplete acquisition', () => {
     const duplicate = project(input({ pullRequests: [pull(), pull()] }));
     assert.equal(duplicate.rows.length, 1);
-    assert.equal(duplicate.inventoryComplete, true);
+    assert.equal(duplicate.inventoryComplete, false);
     const conflict = project(input({ pullRequests: [pull(), pull(1, { headRefOid: sha(2) })] }));
     assert.equal(conflict.rows.length, 1);
     assert.equal(conflict.rows[0].lane, 'unknown');
@@ -887,6 +887,55 @@ describe('evidence completeness', () => {
     const evidence = [{ number: 2, priority: 'P3', handoff: handoff({ headSha: sha(2) }) }];
     const pulls = [pull(1), pull(1, { headRefOid: other }), pull(2)];
     assert.deepEqual(advise(project(input({ pullRequests: pulls, evidence }))), unknownAdvice);
+  });
+
+  it('counts two distinct covered PRs exactly', () => {
+    const report = project(input({ pullRequests: two }));
+    assert.deepEqual(report.reasons, []);
+    assert.equal(report.unlistedPullRequestsPossible, false);
+    assert.equal(report.counts.lanes['blocked-draft'], 2);
+    assert.equal(advise(report).next, 'implementation');
+  });
+
+  const reviewable = (priority) => [{ number: 1, priority, handoff: handoff() }];
+  it.each([
+    ['twice in one page', [pull(1), pull(1), pull(2)]],
+    ['again on a later page', [pull(1), pull(2), pull(1)]],
+  ])('never calls a list complete that names a PR %s', (_label, pullRequests) => {
+    const report = project(input({ pullRequests }));
+    assert.deepEqual(report.reasons, ['pull-request-records-repeated']);
+    assert.equal(report.inventoryComplete, false);
+    assert.equal(report.counts, null);
+    assert.equal(report.oldestActionableAgeMinutes, null);
+    assert.equal(report.rows.length, 2);
+    const unlisted = { unlistedPossible: report.unlistedPullRequestsPossible };
+    assert.deepEqual(advise(report, unlisted), unknownAdvice);
+    assert.deepEqual(advise(report, { ...unlisted, implementations: [] }), unknownAdvice);
+
+    // The unique rows stay usable: a known P0 review is still named, and a lower one does not become a zero.
+    const urgent = project(input({ pullRequests, evidence: reviewable('P0') }));
+    assert.equal(urgent.counts, null);
+    assert.equal(urgent.oldestActionableAgeMinutes, null);
+    const advice = advise(urgent, unlisted);
+    assert.deepEqual([advice.next, advice.item.number, advice.item.headSha], ['review', 1, head]);
+    const low = project(input({ pullRequests, evidence: reviewable('P2') }));
+    assert.deepEqual(advise(low, unlisted), unknownAdvice);
+  });
+
+  it('keeps conflicting records of one PR unknown and the other rows usable', () => {
+    const pullRequests = [pull(1), pull(2), pull(1, { headRefOid: other })];
+    const evidence = [{ number: 2, priority: 'P0', handoff: handoff({ headSha: sha(2) }) }];
+    const report = project(input({ pullRequests, evidence }));
+    assert.deepEqual(report.reasons, ['pull-request-records-repeated', 'conflicting-pull-request-records']);
+    assert.equal(report.counts, null);
+    assert.deepEqual(
+      report.rows.map((item) => [item.number, item.lane, item.reason]),
+      [
+        [2, 'needs-review', 'review'],
+        [1, 'unknown', 'conflicting-pr-records'],
+      ]
+    );
+    assert.equal(advise(report, { unlistedPossible: true }).item.number, 2);
   });
 
   it('does not prefer implementation over a lower verified review while a PR is unread', () => {

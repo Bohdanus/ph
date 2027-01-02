@@ -12,7 +12,7 @@
 // naming this exact head and base and this acquisition. 'no-handoff' says none was observed and goes with a row
 // without one; 'complete' goes with a row that has one. A handoff that is neither absent, null nor an object, or a
 // field this module and the classifier do not know, is no observation either. Any other PR is unknown and none of
-// its facts count. An input whose PR list may be truncated can hide a PR of any priority.
+// its facts count. An input whose PR list may be truncated, or names a PR twice, can hide a PR of any priority.
 //
 // A covered row may also carry these caller-checked facts about its PR:
 //   priority: 'P0'..'P3'
@@ -26,8 +26,8 @@
 // or ready. GitHub's check rollup can veto a green receipt but cannot stand in for one, because it does not
 // say which checks are required. A review, finding or CI failure counts only for the exact head, scope and
 // base it names, and publish-ready also needs that base to be the tip of both mains.
-// A finding about this head that lacks its base, scope or receipt makes the row unknown. One recorded against an
-// earlier base keeps the head from becoming ready until the caller confirms it on this base or stops sending it.
+// A finding about this head that lacks its base, scope or receipt, or was recorded against an earlier base, is not
+// repair work by itself, but keeps the head from becoming ready until the caller confirms it or stops sending it.
 // ready-handoff (a reviewed draft whose handoff says finished: true) and publish-ready name a next step for
 // whoever is authorised to take it. Neither grants permission to mark ready, merge or publish, and both need a
 // handoff scope. publish-ready also needs the tree the green run checked (ci.mergeTree).
@@ -245,6 +245,8 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
 
   const pulls = new Map();
   const conflicts = new Set();
+  // Pages that overlap have moved under the read and may have skipped a PR, so the Map size proves nothing.
+  let repeated = false;
   for (const raw of input.pullRequests) {
     const pr = normalizePr(pullRequest(raw, new Map()), null);
     const entry = {
@@ -253,15 +255,18 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
       mergeable: typeof raw.mergeable === 'string' ? raw.mergeable : 'UNKNOWN',
     };
     const previous = pulls.get(pr.number);
+    if (previous) repeated = true;
     if (previous && JSON.stringify(previous) !== JSON.stringify(entry)) conflicts.add(pr.number);
     pulls.set(pr.number, entry);
   }
 
   const reasons = [];
   if (!fresh) reasons.push('snapshot-not-fresh');
-  const unlistedPullRequestsPossible =
+  const truncated =
     !Number.isSafeInteger(input.pullRequestLimit) || input.pullRequests.length >= input.pullRequestLimit;
-  if (unlistedPullRequestsPossible) reasons.push('pull-request-list-may-be-truncated');
+  if (truncated) reasons.push('pull-request-list-may-be-truncated');
+  if (repeated) reasons.push('pull-request-records-repeated');
+  const unlistedPullRequestsPossible = truncated || repeated;
   if (!cardsComplete) reasons.push('card-list-incomplete');
   if (conflicts.size) reasons.push('conflicting-pull-request-records');
   if (input.evidenceInventoryComplete !== true) reasons.push('evidence-inventory-incomplete');
@@ -345,7 +350,7 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
  * attempt?, priority, ageMinutes, eligible, root?}], or null when it was not read; only `eligible: true` is work.
  * freeAgents: the workers actually free, or null. lastLane/consecutive: this tier's recent picks. rootUnstaffed:
  * the P0 root lacks a worker. inventoryComplete: both queues were read in full, so counts and ages may show
- * pressure. unlistedPossible: the PR list may be truncated (the report's unlistedPullRequestsPossible).
+ * pressure. unlistedPossible: the PR list may have left one out (the report's unlistedPullRequestsPossible).
  *
  * Order: P0 beats anything that is not P0. A known review priority beats a lower or unknown implementation
  * priority. A known higher implementation priority beats the review, except that a review of unknown priority is
