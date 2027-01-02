@@ -5,7 +5,12 @@ import { IDENTITY_AFFINE_TRANSFORM, type AffineTransform } from '../affine-trans
 import type { Layer } from '../layer-types.ts';
 import type { TextToolArgs } from '../../tools/text.ts';
 import type { RectXY } from '../general-types.ts';
-import { getTextLayerByPoint, textLayerEditRefusal, textLayerEditTarget } from '../text-layer-edit.ts';
+import {
+  getTextLayerByPoint,
+  isTextOriginPinned,
+  textLayerEditRefusal,
+  textLayerEditTarget,
+} from '../text-layer-edit.ts';
 
 const frame: DocumentFrame = { x: 0, y: 0, width: 800, height: 600 };
 
@@ -325,5 +330,16 @@ describe('textLayerEditRefusal', () => {
     expect(refusal.code).toBe(code);
     expect(refusal.message).toMatch(message);
     expect(refusal.message).toContain('Shift-click');
+  });
+});
+
+describe('isTextOriginPinned (PEWORK-2212)', () => {
+  it('pins the origin only for a transform measured from it', () => {
+    expect(isTextOriginPinned(undefined)).toBe(false);
+    expect(isTextOriginPinned(makeTextLayer('plain'))).toBe(false);
+    expect(isTextOriginPinned(makeAffineLayer('moved', { ...IDENTITY_AFFINE_TRANSFORM, e: 30, f: -5 }))).toBe(false);
+    expect(isTextOriginPinned(makeAffineLayer('scaled', { ...IDENTITY_AFFINE_TRANSFORM, a: 2, d: 2 }))).toBe(true);
+    expect(isTextOriginPinned(makeAffineLayer('flipped', { ...IDENTITY_AFFINE_TRANSFORM, a: -1 }))).toBe(true);
+    expect(isTextOriginPinned(makeAffineLayer('skewed', { ...IDENTITY_AFFINE_TRANSFORM, c: 0.5 }))).toBe(true);
   });
 });

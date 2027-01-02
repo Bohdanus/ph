@@ -743,7 +743,10 @@ export const CropToolArea = ({ className }: cropToolAreaProps) => {
       if (next === held) {
         // A failed composition recopies the source only while it still holds these layers.
         const recopy = composed || (samePreview && held.shownFor?.layers === layers);
-        if (!recopy || !presentPreview()) hideUnlessCurrent();
+        if (!recopy || !presentPreview()) {
+          hideUnlessCurrent();
+          return;
+        }
         if (!composed) return;
       } else {
         // A failed composition keeps the previous preview's pixels, hidden unless they still fit what is accepted.

@@ -166,6 +166,21 @@ describe('HealingBrushToolArea', () => {
     resetDocumentGestures();
   });
 
+  describe('opacity', () => {
+    it.each([
+      [0, false],
+      [0.01, true],
+      [1, true],
+    ])('at %f allows a stroke: %s (PEWORK-2229)', (opacity, enabled) => {
+      state.toolArgs = { ...state.toolArgs, opacity } as typeof state.toolArgs;
+      const { toolArea } = renderArea();
+
+      expect(vi.mocked(usePaintStroke).mock.calls.at(-1)![0].enabled).toBe(enabled);
+      // The source can still be picked and the cursor says so.
+      expect(toolArea).toHaveClass('cursor-crosshair');
+    });
+  });
+
   describe('cursor state', () => {
     it('shows cursor-crosshair when enabled', () => {
       const { toolArea } = renderArea();

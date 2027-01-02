@@ -1,5 +1,10 @@
 import { documentToCanvasPos, type DocumentFrame } from './document-frame.ts';
-import { getLayerAffineTransform, isPointInLayer, type AffineTransform } from './affine-transform.ts';
+import {
+  getLayerAffineTransform,
+  isIdentityAffineTransform,
+  isPointInLayer,
+  type AffineTransform,
+} from './affine-transform.ts';
 import { getSortedLayersArray } from './layer-utils.ts';
 import type { Layer, LayerId, LayerOperation, LayersRecord, ToolLayerSource } from './layer-types.ts';
 import type { Point, Pos } from './general-types.ts';
@@ -58,6 +63,11 @@ export function isValidTextLayerGeometry(
  */
 function hasFilterOperation(operations: readonly LayerOperation[]): boolean {
   return operations.some((op) => op.kind !== 'affine-transform' && op.enabled !== false);
+}
+
+/** Whether the layer is rotated, scaled or skewed about its origin, so that moving the origin would move its pixels. */
+export function isTextOriginPinned(layer: Layer | undefined): boolean {
+  return Boolean(layer) && !isIdentityAffineTransform({ ...getLayerAffineTransform(layer!), e: 0, f: 0 });
 }
 
 /**

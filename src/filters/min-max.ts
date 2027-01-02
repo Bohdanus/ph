@@ -86,20 +86,19 @@ export function minMaxFilter(
   const pick = kind === 'minimum' ? Math.min : Math.max;
   const sentinel = kind === 'minimum' ? 256 : -1;
   const plane = new Int16Array(pixels);
-  const rows = new Int16Array(pixels);
-  const result = new Int16Array(pixels);
 
   for (let c = 0; c < 4; c++) {
     for (let p = 0; p < pixels; p++) {
       plane[p] = c === 3 || data[p * 4 + 3] > 0 ? data[p * 4 + c] : sentinel;
     }
-    slidingPass(plane, rows, height, width, width, 1, radius, pick);
-    slidingPass(rows, result, width, height, 1, width, radius, pick);
+    // Each pass snapshots a complete line before writing it; rows and columns are disjoint within a pass.
+    slidingPass(plane, plane, height, width, width, 1, radius, pick);
+    slidingPass(plane, plane, width, height, 1, width, radius, pick);
     // Blend this channel straight into `out` from the ORIGINAL data (alpha included), so no
     // full-frame filtered plane is kept and `out` is never read back.
     for (let p = 0; p < pixels; p++) {
       const o = p * 4 + c;
-      const filtered = result[p] === sentinel ? data[o] : result[p];
+      const filtered = plane[p] === sentinel ? data[o] : plane[p];
       const m = mask === undefined ? 255 : mask[p];
       out[o] = Math.floor((data[o] * (255 - m) + filtered * m + 127) / 255);
     }

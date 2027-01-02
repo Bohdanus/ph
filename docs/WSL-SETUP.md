@@ -97,12 +97,11 @@ Binding to `0.0.0.0` listens on all WSL interfaces; depending on WSL networking
 and firewall settings, the server may be reachable from other devices on your
 local network. Use it only on a trusted network, and stop the server when done.
 
-Run the headless checks with:
+Run focused headless checks for what you changed; the full suites run in hosted CI:
 
 ```bash
-npm run test
-npm run test:e2e:unit
-npm run test:e2e
+npm test -- <test files>
+npm run test:e2e -- <specs>
 ```
 
 The E2E wrapper starts its own development server. Linux visual-regression

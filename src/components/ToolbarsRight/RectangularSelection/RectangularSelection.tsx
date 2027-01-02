@@ -17,6 +17,7 @@ import {
   isValidMarqueeSize,
 } from '../../../tools/rectangularSelection.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
+import { copyFromToolbar, pasteFromToolbar } from '../selectionClipboardCommands.ts';
 import MarqueeNumberInput from '../MarqueeNumberInput.tsx';
 
 const FIELD_CLASS = 'flex min-w-28 flex-col text-[10px] font-medium text-gray-700 dark:text-gray-300';
@@ -52,9 +53,8 @@ const RectangularSelection: React.FC<{}> = () => {
   };
 
   const handleCopy = () => {
-    if (activeSelection && activeRect && !copyActiveSelection(activeSelection)) {
-      console.error('Failed to copy rectangular selection');
-    }
+    if (!activeSelection || !activeRect) return;
+    copyFromToolbar(() => copyActiveSelection(activeSelection), 'Failed to copy rectangular selection');
   };
 
   const hint =
@@ -131,7 +131,11 @@ const RectangularSelection: React.FC<{}> = () => {
         <button className={PRIMARY_BUTTON} disabled={!activeRect} onClick={handleCopy}>
           Copy
         </button>
-        <button className={PRIMARY_BUTTON} disabled={!hasSelectionClipboard} onClick={pasteSelectionClipboard}>
+        <button
+          className={PRIMARY_BUTTON}
+          disabled={!hasSelectionClipboard}
+          onClick={() => void pasteFromToolbar(pasteSelectionClipboard)}
+        >
           Paste
         </button>
         <button className={SECONDARY_BUTTON} disabled={!activeRect} onClick={clearSelections}>

@@ -2,7 +2,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { getFilterDefinition, registeredFilterTypes, type FilterParams } from '../filter-registry';
 import { planFilterPeak, planFilterStackPeak } from '../filter-memory-plan';
-import { studioUnitSize, type StudioFilterSpec } from '../studio-bands';
 import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../webgl2-filter-runner';
 
 /*
@@ -10,7 +9,7 @@ import { getWebGL2FilterRunner, resetWebGL2FilterRunnerForTests } from '../webgl
  *  1. the checked SUMS (sumOf, gpuChurnBytes, the final cpuBytes add) are never driven past 2^53 by a raster whose
  *     single terms are safe; only 2^30 x 2^30, which trips the first checkedMul;
  *  2. a version-1 stack with no enabled entry (the processor returns the canvas) is never planned;
- *  3. the sliced studio scratch figure (pad and mask) is only checked for `% 5`;
+ *  3. the sliced studio scratch figure is not checked against an independent formula;
  *  4. isSide's isSafeInteger (2^53 is invalid-request, not overflow) and a v2 request without `params`;
  *  5. the recording GL ignores every allocating GL call it does not model, so a NEW allocation site (texStorage2D,
  *     a renderbuffer, a buffer) added to the runner would not move the high-water mark and not fail the pin.
@@ -57,45 +56,27 @@ describe('a version-1 stack with nothing enabled', () => {
   });
 });
 
-describe('the sliced studio scratch is the pad and mask of the job, 5 bytes a pixel', () => {
-  const kinds = {
-    'noise.median': 'median',
-    'blur.surface': 'surface-blur',
-    'noise.dust-and-scratches': 'dust-and-scratches',
-  } as const;
-  // padWidthMax = min(unitWidth, width) + 2 apron, padHeightMax likewise, apron = radius (studio-bands.ts 279-298).
+describe('the sliced studio scratch is the kernel’s typed arrays, whatever the raster', () => {
+  // Median and Dust: four 256-bin Uint32 histograms and 2r+1 row offsets. Surface Blur: a 256-entry
+  // Float64 table and three offset tables of (2r+1)^2 entries, 16 bytes an entry in all.
   it.each([
-    ['noise.median', { radius: 3 }, 100, 100],
-    ['noise.median', { radius: 3 }, 10, 10],
-    ['noise.median', { radius: 100 }, 5, 4000],
-    ['blur.surface', { radius: 5, threshold: 30 }, 4000, 3000],
-    ['noise.dust-and-scratches', { radius: 16, threshold: 0 }, 7, 2000],
-  ] as const)('%s %j at %i x %i', (type, params, width, height) => {
-    const p = params as FilterParams;
-    const spec = (
-      type === 'noise.median'
-        ? { kind: kinds[type], radius: p.radius }
-        : { kind: kinds[type], radius: p.radius, threshold: p.threshold }
-    ) as StudioFilterSpec;
-    const unit = studioUnitSize(spec, width, height);
-    const expected =
-      (Math.min(unit.unitWidth, width) + 2 * p.radius) * (Math.min(unit.unitHeight, height) + 2 * p.radius) * 5;
-    const plan = planFilterPeak({ type, params, width, height, hasSelection: false, stackLength: 1 });
-    if (!plan.ok) throw new Error(plan.detail);
-    expect(plan.items.find((item) => item.label.includes('scratch'))!.bytes).toBe(expected);
-  });
-
-  it('a 10 x 10 Median r = 3 clamps the unit to the raster: (10 + 6)^2 x 5 = 1280 bytes', () => {
+    ['noise.median', { radius: 3 }, 100, 100, 4124],
+    ['noise.median', { radius: 3 }, 10, 10, 4124],
+    ['noise.median', { radius: 100 }, 5, 4000, 4900],
+    ['blur.surface', { radius: 5, threshold: 30 }, 4000, 3000, 3984],
+    ['blur.surface', { radius: 64, threshold: 30 }, 4000, 3000, 268_304],
+    ['noise.dust-and-scratches', { radius: 16, threshold: 0 }, 7, 2000, 4228],
+  ] as const)('%s %j at %i x %i', (type, params, width, height, expected) => {
     const plan = planFilterPeak({
-      type: 'noise.median',
-      params: { radius: 3 },
-      width: 10,
-      height: 10,
+      type,
+      params: params as FilterParams,
+      width,
+      height,
       hasSelection: false,
       stackLength: 1,
     });
     if (!plan.ok) throw new Error(plan.detail);
-    expect(plan.items.find((item) => item.label.includes('scratch'))!.bytes).toBe(1280);
+    expect(plan.items.find((item) => item.label.includes('scratch'))!.bytes).toBe(expected);
   });
 });
 

@@ -311,3 +311,51 @@ describe('Poisson right-hand side copies', () => {
     }
   });
 });
+
+// One scratch plane serves the matrix product and the preconditioned residual (PEWORK-2316).
+describe('Poisson solver planes', () => {
+  const border: Array<[number, number, number, number, number]> = [
+    [0, 0, 100, 120, 30],
+    [4, 0, 60, 90, 200],
+  ];
+  const times = (count: number, length: number) => new Array<number>(count).fill(length);
+
+  it.each([
+    // Three right-hand sides, then x, p and the scratch plane for each channel.
+    [
+      'a connected region',
+      [
+        [1, 0],
+        [2, 0],
+        [3, 0],
+      ] as Point[],
+      times(3 + 3 * 3, 3),
+    ],
+    // Each island also gathers its own three right-hand sides.
+    [
+      'two anchored islands',
+      [
+        [1, 0],
+        [3, 0],
+      ] as Point[],
+      [...times(3, 2), ...times(2 * (3 + 3 * 3), 1)],
+    ],
+  ])('allocates no more float64 planes than it names for %s', (_, points, lengths) => {
+    const made: number[] = [];
+    vi.stubGlobal(
+      'Float64Array',
+      class extends Float64Array {
+        constructor(length: number) {
+          super(length);
+          made.push(length);
+        }
+      }
+    );
+    try {
+      expect(solve(5, 1, points, border)!.converged).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(made).toEqual(lengths);
+  });
+});

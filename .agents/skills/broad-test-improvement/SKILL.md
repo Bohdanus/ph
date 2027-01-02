@@ -33,7 +33,7 @@ These files are **never** modified by this skill, under any circumstances:
 - **Atomic fixes**: One file per subagent, verified independently before batch commit
 - **Escape hatches**: Stop on any regression (lint/typecheck/test failure on previously passing code) — **after you have established it is not a wrong expectation.** Follow `MODELS.md` for finite budgets and quota-aware routing; use a verified free route when eligible, and never silently fall back to paid inference. Do not weaken a valid assertion because a selector or setup is difficult. Before handing off an unresolved question, read the source under test, check `e2e/OPEN_PROBLEMS.md`, recover the intended contract from relevant chat history and handoffs, and rerun the failing assertion with the actual value printed. If evidence or available capacity is still insufficient, write an evidence-based handoff that names the remaining check or decision.
 - **No source changes**: Report any necessary accessibility hook as a separate proposal for coordinator review
-- **Deterministic verification**: Run affected file's tests + full suite after each batch
+- **Deterministic verification**: Run the affected files' tests after each batch; the full suite runs in hosted PR CI
 - **Preserve good tests**: Never rewrite or "simplify" tests that already work and are well-structured
 
 ---
@@ -129,8 +129,8 @@ The coordinator runs these commands from the verified task worktree. Free/read-o
 not run npm commands or builds; they only summarize bounded output supplied by the coordinator.
 
 ```bash
-# Capture baseline for regression detection (`npm test` already supplies --run)
-npm test -- --reporter=json > /tmp/test-baseline.json 2>&1
+# Capture baseline for the files in scope (`npm test` already supplies --run); the full run belongs to hosted CI
+npm test -- <test files in scope> --reporter=json > /tmp/test-baseline.json 2>&1
 npm run lint:check > /tmp/lint-baseline.txt 2>&1
 npm run tsc > /tmp/tsc-baseline.txt 2>&1
 npm run build > /tmp/build-baseline.txt 2>&1
@@ -234,8 +234,8 @@ definitions before prioritizing fixes.
 ### 1A. Test Runner Output Normalizer
 
 ```
-The coordinator runs `npm test -- --reporter=json` in the task worktree and supplies the complete
-report. Return a normalized summary JSON (not the reporter's raw schema). Mark these observed tool
+The coordinator runs `npm test -- <test files in scope> --reporter=json` in the task worktree and
+supplies the complete report. Return a normalized summary JSON (not the reporter's raw schema). Mark these observed tool
 results with `status: "observed"`; they are not root-cause diagnoses and do not belong in severity
 findings until the coordinator traces the cause:
 {
@@ -628,8 +628,8 @@ Constraints:
 ### 6.1 Automated Verification
 
 ```bash
-# After ALL fixes applied
-npm test -- --reporter=json > /tmp/test-final.json
+# After ALL fixes applied, the same files as the baseline; the full run belongs to hosted CI
+npm test -- <test files in scope> --reporter=json > /tmp/test-final.json
 npm run lint:check > /tmp/lint-final.txt
 npm run tsc > /tmp/tsc-final.txt
 npm run build > /tmp/build-final.txt
@@ -718,7 +718,7 @@ If ANY regression detected:
 
 **After the coordinator applies an accepted proposal:**
 
-5. **Coordinator verification** — The coordinator runs the file's tests, lint, and relevant full suite after applying an accepted proposal
+5. **Coordinator verification** — The coordinator runs the file's tests, the related test files and lint after applying an accepted proposal
 6. **Return structured result** — `{file, action, proposedChanges, verification: "not-run", gtdScore}`
 
 ### 🚨 Red Flags — If You See These, STOP and Report
@@ -749,8 +749,8 @@ npm test -- <file>
 # 4. Confirm no lint regressions
 npm run lint:check
 
-# 5. Confirm no full-suite regressions
-npm test
+# 5. Confirm no regressions in related tests (the full suite runs in hosted CI)
+npm test -- <related test files>
 ```
 
 **If step 1 fails** → the file already has failing tests. Report as "pre-existing failure" and skip.
@@ -803,8 +803,8 @@ using it; pattern matches and old GTD scores do not establish a defect or justif
 ## Commands Reference
 
 ```bash
-# Full src/unit test run (`npm test` already supplies `--run`)
-npm test
+# Named files only; the full src/unit run belongs to hosted CI (`npm test` already supplies `--run`)
+npm test -- <test files>
 
 # Single file test
 npm test -- src/path/to/file.test.tsx
@@ -819,7 +819,7 @@ npm run tsc
 rg -n --glob '*.test.ts' --glob '*.test.tsx' "pattern" src
 
 # Baseline capture
-npm test -- --reporter=json > /tmp/test-baseline.json
+npm test -- <test files in scope> --reporter=json > /tmp/test-baseline.json
 # Run helper unit tests separately when they are in scope; they are not in the default Vitest baseline.
 npm run test:e2e:unit
 # Broad browser E2E validation uses the mirror workflow, not a local full-suite run.
@@ -855,9 +855,9 @@ Execute the broad-test-improvement skill:
 3. Reconcile disagreements and verify each candidate against source/config before triage
 4. Aggregate confirmed findings; preserve false positives and `not-in-baseline` status
 5. Launch Phase 3 subagents for confirmed critical findings (max 5 parallel)
-6. Verify Phase 3 results and run the relevant full suite
+6. Verify Phase 3 results with the related test files
 7. Launch Phase 4 subagents for confirmed high findings (max 5 parallel)
-8. Verify Phase 4 results and run the relevant full suite
+8. Verify Phase 4 results with the related test files, and take the PR route if the sweep needs the full suite to qualify it
 9. Launch Phase 5 subagents for verified coverage gaps (max 5 parallel)
 10. Verify all in-scope runners + lint + typecheck, then generate the final report
 ```

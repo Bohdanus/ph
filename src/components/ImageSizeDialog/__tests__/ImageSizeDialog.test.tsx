@@ -302,3 +302,34 @@ describe('ImageSizeDialog, entries that are dropped', () => {
     expect(onApply.mock.lastCall![2]).toBe(150);
   });
 });
+
+describe('ImageSizeDialog fractional pixel entries (PEWORK-2322)', () => {
+  it.each(['100.5', '0.6', '0', '-3'])('keeps %s px and refuses every other unit', (entry) => {
+    const { onApply } = setup(null, { width: 800, height: 600 }, 300);
+    fireEvent.click(screen.getByLabelText('Constrain aspect ratio'));
+    type(width(), entry);
+    for (const next of ['percent', 'inches', 'cm']) {
+      units(next);
+      expect(screen.getByLabelText('Units')).toHaveValue('pixels');
+    }
+    expect(width()).toHaveValue(Number(entry));
+    expect(height()).toHaveValue(600);
+    submit();
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
+  it('switches units again once the pixels are whole, and rounds a fractional percentage once', () => {
+    const { onApply } = setup(null, { width: 800, height: 600 }, 300);
+    fireEvent.click(screen.getByLabelText('Constrain aspect ratio'));
+    type(width(), '100.5');
+    type(width(), '101');
+    units('percent');
+    units('inches');
+    units('pixels');
+    expect(width()).toHaveValue(101);
+    units('percent');
+    type(width(), '12.5625');
+    submit();
+    expect(onApply.mock.calls[0]?.[0]).toEqual({ width: 101, height: 600 });
+  });
+});

@@ -103,14 +103,18 @@ export async function readLayerFilterRasterInBands(
   const { canvas, context, width, height } = drawLayerForFilter(layer);
   let raster: FilterRaster;
   try {
-    const data = new Uint8ClampedArray(width * height * 4);
     const most = Math.max(1, Math.floor(bandPixels / Math.max(1, width)));
     const bands = Math.ceil(height / most);
+    // One band is the whole raster, and a readback's array is already the caller's own: no second plane to copy into.
+    const single = bands === 1 && width > 0;
+    let data: Uint8ClampedArray | null = single ? null : new Uint8ClampedArray(width * height * 4);
     for (let band = 0; band < bands; band++) {
       const y = Math.floor((band * height) / bands);
       const bandHeight = Math.floor(((band + 1) * height) / bands) - y;
       signal?.throwIfAborted();
-      data.set(readRows(context, width, y, bandHeight), y * width * 4);
+      const read = readRows(context, width, y, bandHeight);
+      if (single) data = read;
+      else data!.set(read, y * width * 4);
       signal?.throwIfAborted();
       if (band + 1 < bands) {
         try {
@@ -123,7 +127,7 @@ export async function readLayerFilterRasterInBands(
       }
     }
     signal?.throwIfAborted();
-    raster = { width, height, data };
+    raster = { width, height, data: data! };
   } finally {
     retireScratch(canvas);
   }

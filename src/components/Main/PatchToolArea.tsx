@@ -92,13 +92,17 @@ export const PatchToolArea = ({ className }: PatchToolAreaProps) => {
 
   /**
    * The patch this pointer position asks for, or null when every pixel would be its own donor. A patch onto itself is
-   * not a no-op: it composites translucent pixels over their own copy (PEWORK-2237). The processor rounds to whole
-   * raster pixels, so a donor under half a pixel from the selection is the selection; exactly half is left to it.
+   * not a no-op: it composites translucent pixels over their own copy (PEWORK-2237). The processor rounds each donor
+   * plus its integer offset, so only a donor safely inside half a pixel, or exactly half below (Math.round takes that
+   * back up), lands on the selection at every pixel.
    */
   const patchAt = (point: Point, state: DragState) => {
     if (point.x === state.start.x && point.y === state.start.y) return null;
     const patch = buildArgs(state.args, donorAt(point, state), state.selectionPos, state.origin);
-    const samePixel = (donor: number, destination: number) => Math.abs(donor - Math.round(destination)) < 0.5 - 1e-6;
+    const samePixel = (donor: number, destination: number) => {
+      const target = Math.round(destination);
+      return Math.abs(donor - target) < 0.5 - 1e-6 || donor === target - 0.5;
+    };
     return samePixel(patch.donorPoint.x, patch.sourceRect.x) && samePixel(patch.donorPoint.y, patch.sourceRect.y)
       ? null
       : patch;

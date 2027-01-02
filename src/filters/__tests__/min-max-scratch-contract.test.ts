@@ -83,10 +83,13 @@ describe('minMaxFilter matches the literal oracle byte for byte', () => {
         ];
         for (const r of radii) {
           for (const mask of masks) {
+            const maskBefore = mask?.slice();
             const got = minMaxFilter(image, r, kind, mask);
+            expect(got.data).not.toBe(image.data);
             expect(Array.from(got.data), `r=${r} mask=${mask === undefined ? 'none' : mask[0]}`).toEqual(
               oracle(image, r, kind, mask)
             );
+            expect(mask).toEqual(maskBefore);
           }
         }
         expect(image.data).toEqual(before);
@@ -212,14 +215,14 @@ describe('minMaxFilter scratch contract (PEWORK-377)', () => {
           const big = log.filter((a) => a.length >= 4 * n);
           expect(big).toEqual([{ type: 'Uint8ClampedArray', length: 4 * n }]);
 
-          // Exact Int16 payload: three N planes (plane, rows, result) plus ext/prefix/suffix for the
+          // Exact Int16 payload: one N plane plus ext/prefix/suffix for the
           // two passes of each of the four channels.
           const rowPad = width + 2 * radius;
           const colPad = height + 2 * radius;
-          const expected = [n, n, n];
+          const expected = [n];
           for (let c = 0; c < 4; c++) expected.push(rowPad, rowPad, rowPad, colPad, colPad, colPad);
           expect([...int16].sort((a, b) => a - b)).toEqual(expected.sort((a, b) => a - b));
-          expect(int16.reduce((s, v) => s + v, 0)).toBe(3 * n + 12 * rowPad + 12 * colPad);
+          expect(int16.reduce((s, v) => s + v, 0)).toBe(n + 12 * rowPad + 12 * colPad);
         });
       }
     }

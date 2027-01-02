@@ -346,6 +346,27 @@ describe('Crop retained-pixel preview charge (PEWORK-2347)', () => {
     expect(ledger.snapshot().liveBytes).toBe(0);
   });
 
+  it('does not move the overlay to a frame whose pixels could not be presented', () => {
+    const view = mountAndPaint();
+    const shown = view.preview()!;
+    const placed = shown.style.left;
+    // Only the shown canvas loses its context; the composed source keeps drawing.
+    Object.defineProperty(shown, 'getContext', { configurable: true, value: () => null });
+    // The same retained size around another origin, so the shown canvas is reused.
+    store.history = [
+      {
+        actionName: SET_DOCUMENT_FRAME_ACTION,
+        args: { previousFrame: { x: 160, y: 200, width: 800, height: 600 }, nextFrame: CURRENT_FRAME },
+      },
+    ];
+
+    view.rerender(<CropToolArea className="crop" overlayCtxRef={{ current: null }} />);
+
+    expect(backing(view.preview()!)).toEqual([880, 700]);
+    expect(view.preview()!.style.left).toBe(placed);
+    expect(view.preview()!.style.visibility).toBe('hidden');
+  });
+
   it('hides the preview cut around an older frame while the page is held, then redraws it', async () => {
     const view = mountAndPaint();
     const release = openPhysicalScope().holdHeavy('independent work')!;

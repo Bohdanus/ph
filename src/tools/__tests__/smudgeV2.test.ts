@@ -13,6 +13,7 @@ import {
   smudgeRetentionForStrength,
   smudgeTool,
   smudgeWriteWindow,
+  SmudgeSurfaceError,
 } from '../smudgeV2.ts';
 
 /** An `OffscreenCanvas` stand-in that honours `drawImage` offsets and get/put rectangles. */
@@ -674,15 +675,13 @@ describe('private Smudge canvas lifetime', () => {
     }
   );
 
-  it('retires work without a usable context and keeps the separate fallback copy', () => {
+  it('retires work without a usable context and refuses without making a fallback copy', () => {
     const source = texture(64, 40);
     const created = tracked((canvas, index) => {
       if (index === 0) canvas.getContext = () => null as never;
     });
-    const [result] = invoke(source);
-    expect(created.map(({ resets }) => resets)).toEqual([['width', 'height'], []]);
-    expect(created[1]!.canvas).toBe(result);
-    expect((result as unknown as PixelCanvas).pixels).toEqual(source.pixels);
+    expect(() => invoke(source)).toThrow(SmudgeSurfaceError);
+    expect(created.map(({ resets }) => resets)).toEqual([['width', 'height']]);
   });
 
   it('retires composite sampling scratch while retaining the read pixels and borrowed composite', () => {

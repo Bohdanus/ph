@@ -13,6 +13,7 @@ import {
 } from '../../../tools/quickSelection.ts';
 import { PRIMARY_BUTTON, SECONDARY_BUTTON } from '../buttonStyles.ts';
 import { SelectionPixelBudgetNotice } from '../SelectionPixelBudgetNotice.tsx';
+import { copyFromToolbar, pasteFromToolbar } from '../selectionClipboardCommands.ts';
 
 const LABEL_CLASS = 'text-[10px] font-medium text-gray-700 dark:text-gray-300';
 const VALUE_CLASS = TOOLBAR_NUMERIC_READOUT_BOLD_CLASS;
@@ -93,9 +94,7 @@ const QuickSelection: React.FC<{}> = () => {
   const handleCopy = () => {
     if (!activeSelection) return;
 
-    if (!copyActiveSelection(activeSelection)) {
-      console.error('Failed to copy quick selection');
-    }
+    copyFromToolbar(() => copyActiveSelection(activeSelection), 'Failed to copy quick selection');
   };
 
   const hint =
@@ -158,7 +157,11 @@ const QuickSelection: React.FC<{}> = () => {
         <button className={PRIMARY_BUTTON} disabled={!activeSelection} onClick={handleCopy}>
           Copy
         </button>
-        <button className={PRIMARY_BUTTON} disabled={!hasSelectionClipboard} onClick={pasteSelectionClipboard}>
+        <button
+          className={PRIMARY_BUTTON}
+          disabled={!hasSelectionClipboard}
+          onClick={() => void pasteFromToolbar(pasteSelectionClipboard)}
+        >
           Paste
         </button>
         <button className={SECONDARY_BUTTON} disabled={!activeSelection} onClick={clearSelections}>
