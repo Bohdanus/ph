@@ -353,6 +353,39 @@ describe('a row whose layer is there', () => {
     expect(tool.set).toHaveBeenLastCalledWith(expect.objectContaining({ editingLayerId: 'b', text: 'newer words' }));
   });
 
+  it('hydrates a retained text row against the accepted frame after Canvas Size', () => {
+    tool.args = { toolName: 'text' };
+    open(shapeAndText());
+    const node = rowContent('b');
+    act(() => {
+      expect(editor.layers.applyCanvasSize({ width: 68, height: 74 }, 'right')).toBe(true);
+      expect(live().documentFrame).toEqual({ x: 12, y: -7, width: 68, height: 74 });
+      fireEvent.click(node);
+    });
+    expect(tool.set).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        editingLayerId: 'b',
+        rect: { x1: -12, y1: 7, x2: 68, y2: 67 },
+      })
+    );
+  });
+
+  it('enters text from a retained thumbnail using the accepted frame after Canvas Size', () => {
+    open(shapeAndText());
+    const node = thumbnail('b');
+    act(() => {
+      expect(editor.layers.applyCanvasSize({ width: 68, height: 74 }, 'right')).toBe(true);
+      expect(live().documentFrame).toEqual({ x: 12, y: -7, width: 68, height: 74 });
+      fireEvent.doubleClick(node);
+    });
+    expect(tool.set).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        editingLayerId: 'b',
+        rect: { x1: -12, y1: 7, x2: 68, y2: 67 },
+      })
+    );
+  });
+
   it('commits an open draft once and is chosen', () => {
     tool.args = draftOnA();
     open();
