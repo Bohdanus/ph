@@ -156,6 +156,9 @@ type Drag = {
   historyIndex: number;
 };
 
+/** Gives back the document-gesture claim this drag took, and no other: it is the one release that a settled drag and a refused press share. */
+const releaseClaim = (drag: Drag) => releaseDocumentGesture('layer-transform', drag.pointerId, drag.receipt);
+
 /** What a drag and a key nudge share: the target, the reasons to refuse it, and the one commit. */
 function useSelectionMove() {
   const [store] = useStore();
@@ -242,7 +245,7 @@ export function useMoveSelectionGesture() {
       if (!keepPreview && gesturePreview.mayDrop(drag.receipt)) cancelLayerPreview(drag.layer.id);
     } finally {
       clearSelectionDragPreview(drag);
-      releaseDocumentGesture('layer-transform', drag.pointerId, drag.receipt);
+      releaseClaim(drag);
       try {
         drag.target.releasePointerCapture?.(drag.pointerId);
       } catch {
@@ -361,7 +364,12 @@ export function useMoveSelectionGesture() {
       try {
         event.currentTarget.setPointerCapture?.(event.pointerId);
       } catch {
-        // Without capture the drag still works while the pointer stays over the surface.
+        // A press whose capture is refused never hears its release once the pointer leaves the surface, and would keep the document's
+        // gesture until something else ended it, its stale record taking the next press meanwhile: it does not start. It has shown
+        // nothing yet, so it gives back only what it took (its record and its claim), and leaves any preview or ants that were already
+        // there as they are; the press is still this gesture's, and is consumed.
+        if (dragRef.current === drag) dragRef.current = null;
+        releaseClaim(drag);
       }
       return true;
     },

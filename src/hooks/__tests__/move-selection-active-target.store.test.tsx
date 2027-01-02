@@ -364,10 +364,11 @@ describe('selection Move when focus changed after its handlers were rendered', (
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
-  it('still moves B when a fresh press cannot capture the pointer', async () => {
+  it('moves neither layer when a fresh press cannot capture the pointer, and gives the claim back (PEWORK-2357)', async () => {
     const ids = await mount();
     act(() => focus(ids.b)());
     await idle();
+    const before = { a: pixels(ids.a), b: pixels(ids.b) };
     capture.mockImplementation(() => {
       throw new DOMException('no such pointer', 'NotFoundError');
     });
@@ -376,9 +377,9 @@ describe('selection Move when focus changed after its handlers were rendered', (
     await moveAndRelease();
     await idle();
 
+    // A press that cannot hold the pointer would never hear its release: it does not start, so no layer moves.
     expect(capture).toHaveBeenCalledTimes(1);
-    expect(pixels(ids.b)).toEqual({ source: CLEAR, destination: BLUE });
-    expect(pixels(ids.a)).toEqual({ source: RED, destination: RED });
+    expect({ a: pixels(ids.a), b: pixels(ids.b) }).toEqual(before);
     expect(isDocumentGestureOpen()).toBe(false);
   });
 
