@@ -1,6 +1,7 @@
 import UTIF from 'utif';
 import { Inflate } from 'pako';
 import { MAX_TIFF_BYTES, MAX_TIFF_PIXELS } from '../util/raster-limits.ts';
+import { retireScratch } from './retire-scratch.ts';
 
 type IfdTags = Record<string, unknown>;
 type TiffTagValues = ArrayLike<unknown>;
@@ -1238,13 +1239,18 @@ function copyTiffRgbaToCanvas(
 
 function tiffRgbaToCanvas(data: Uint8Array, width: number, height: number, orientation: number): HTMLCanvasElement {
   const canvas = document.createElement('canvas');
-  canvas.width = swapsAxes(orientation) ? height : width;
-  canvas.height = swapsAxes(orientation) ? width : height;
-  const context = canvas.getContext('2d');
-  if (!context) {
-    throw new Error('Unable to create a canvas for TIFF decoding');
+  try {
+    canvas.width = swapsAxes(orientation) ? height : width;
+    canvas.height = swapsAxes(orientation) ? width : height;
+    const context = canvas.getContext('2d');
+    if (!context) {
+      throw new Error('Unable to create a canvas for TIFF decoding');
+    }
+    copyTiffRgbaToCanvas(context, data, width, height, orientation);
+  } catch (error) {
+    retireScratch(canvas);
+    throw error;
   }
-  copyTiffRgbaToCanvas(context, data, width, height, orientation);
   return canvas;
 }
 
@@ -1267,10 +1273,16 @@ function tiffCanvasToImage(canvas: HTMLCanvasElement, checkWanted?: () => void):
 
     try {
       canvas.toBlob((blob) => {
+        // The finished Blob does not need the canvas. It goes back before the image loads: a full-size raster each.
+        const givenBack = retireScratch(canvas);
         try {
           checkWanted?.();
           if (!blob) {
             reject(new Error('Failed to encode TIFF image as PNG'));
+            return;
+          }
+          if (!givenBack) {
+            reject(new Error('Unable to release the canvas used for TIFF decoding'));
             return;
           }
           const imageUrl = URL.createObjectURL(blob);
@@ -1291,6 +1303,7 @@ function tiffCanvasToImage(canvas: HTMLCanvasElement, checkWanted?: () => void):
         }
       }, 'image/png');
     } catch (error) {
+      retireScratch(canvas);
       revokeObjectUrl();
       reject(error instanceof Error ? error : new Error('Failed to encode TIFF image as PNG'));
     }

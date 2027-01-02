@@ -1,4 +1,4 @@
-/** Controlled real-loader qualification for PEWORK-2216. The expected failures remain open defects. */
+/** Controlled real-loader qualification for PEWORK-2216: the TIFF decoding canvas goes back before the image loads. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import UTIF from 'utif';
 import { openPhysicalScope, pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
@@ -128,7 +128,7 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     }
   );
 
-  it.fails.each([1, 6])('retires the exact oriented %s canvas before starting image decoding', async (orientation) => {
+  it.each([1, 6])('retires the exact oriented %s canvas before starting image decoding', async (orientation) => {
     const pending = loadTiffFile(fixture(orientation));
     await flush();
     expect(callback).toBeTypeOf('function');
@@ -138,7 +138,7 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     expect([made[0].width, made[0].height]).toEqual([0, 0]);
   });
 
-  it.fails.each(['size', 'context', 'write', 'encode'] as const)(
+  it.each(['size', 'context', 'write', 'encode'] as const)(
     'retires the private canvas without hiding the %s error',
     async (step) => {
       fault = step;
@@ -153,7 +153,7 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     }
   );
 
-  it.fails('keeps the canvas alive until a canceled pending toBlob settles, then retires it', async () => {
+  it('keeps the canvas alive until a canceled pending toBlob settles, then retires it', async () => {
     let wanted = true;
     const canceled = new Error('canceled');
     const pending = loadTiffFile(fixture(), () => {
@@ -199,7 +199,7 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     }
   );
 
-  it.fails('retires the TIFF scratch after an actual Open lane unmounts during toBlob', async () => {
+  it('retires the TIFF scratch after an actual Open lane unmounts during toBlob', async () => {
     const lane = createOpenDecodeLane(
       async (file, isWanted) => {
         const image = await loadTiffFile(file, () => {
@@ -222,7 +222,7 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     expect([made[0].width, made[0].height]).toEqual([0, 0]);
   });
 
-  it.fails('keeps exact debt after a failed TIFF scratch reset when the real Open lane ends', async () => {
+  it('keeps exact debt after a failed TIFF scratch reset when the real Open lane ends', async () => {
     resetFault = 'both';
     const lane = createOpenDecodeLane(
       async (file, isWanted) => {
@@ -257,7 +257,7 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     expect([made[0].width, made[0].height]).toEqual([0, 0]);
   });
 
-  it.fails('retires the canvas after a null Blob while preserving the encode failure', async () => {
+  it('retires the canvas after a null Blob while preserving the encode failure', async () => {
     const pending = loadTiffFile(fixture());
     await flush();
     expect(callback).toBeTypeOf('function');
@@ -267,7 +267,7 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     expect([made[0].width, made[0].height]).toEqual([0, 0]);
   });
 
-  it.fails('retires the canvas before a failing image load and revokes its URL once', async () => {
+  it('retires the canvas before a failing image load and revokes its URL once', async () => {
     imageError = true;
     const pending = loadTiffFile(fixture());
     await flush();
@@ -278,7 +278,7 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     expect(URL.revokeObjectURL).toHaveBeenCalledOnce();
   });
 
-  it.fails.each(['width', 'height', 'both', 'throw'] as const)(
+  it.each(['width', 'height', 'both', 'throw'] as const)(
     'registers %s reset debt and starts no image until the same canvas is retired',
     async (which) => {
       resetFault = which;
@@ -302,4 +302,44 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
       expect([made[0].width, made[0].height]).toEqual([0, 0]);
     }
   );
+
+  it.each([
+    ['write', 'both'],
+    ['encode', 'throw'],
+    ['context', 'height'],
+    ['size', 'width'],
+  ] as const)('keeps the %s error and owes the canvas when its %s reset also fails', async (step, which) => {
+    fault = step;
+    resetFault = which;
+    const error = await loadTiffFile(fixture()).then(
+      () => null,
+      (caught: unknown) => caught
+    );
+    if (step === 'context') expect(error).toEqual(new Error('Unable to create a canvas for TIFF decoding'));
+    else expect(error).toBe(primary);
+    expect(sourceSizes).toEqual([]);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    expect(nextHeavyIsAdmitted()).toBe(false);
+    resetFault = 'none';
+    expect(nextHeavyIsAdmitted()).toBe(true);
+    expect([made[0].width, made[0].height]).toEqual([0, 0]);
+  });
+
+  it('keeps the cancel reason and owes the canvas when a canceled encode cannot reset it', async () => {
+    let wanted = true;
+    const canceled = new Error('canceled');
+    const pending = loadTiffFile(fixture(), () => {
+      if (!wanted) throw canceled;
+    });
+    await flush();
+    wanted = false;
+    resetFault = 'both';
+    callback!(new Blob(['PNG'], { type: 'image/png' }));
+    await expect(pending).rejects.toBe(canceled);
+    expect(sourceSizes).toEqual([]);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    resetFault = 'none';
+    expect(nextHeavyIsAdmitted()).toBe(true);
+    expect([made[0].width, made[0].height]).toEqual([0, 0]);
+  });
 });
