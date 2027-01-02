@@ -10,8 +10,10 @@
  * The refused reset (throwing or ignored), the failed read and the failed fill are set by hand: no real browser is shown
  * here to refuse a zero. A canvas with no 2D context does happen, but not together with such a refusal as far as known.
  *
- * `layer-renderer.shape-scratch*.test.ts` pin that the best-effort `drawLayerSource` draws the same picture when a reset
- * is refused, stand-in canvas included. A fix for these rows has to keep that, or change those files on purpose.
+ * A row that holds is an ordinary test (`fixedDefect`). `drawLayerSource` now gives back the surface it draws a sharp shape
+ * through with an exact receipt: one that will not empty stays owed to the page, and nothing is allocated beside it (no
+ * stand-in canvas, no rematerialised raster), so it draws the raster the layer already holds, or nothing.
+ * `layer-renderer.shape-scratch*.test.ts` pin the rest: a reset that is refused never changes the picture.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -270,6 +272,21 @@ function openDefect<T>(
   });
 }
 
+/** A row that holds now: the same schedule as an open one, as an ordinary test. */
+function fixedDefect<T>(
+  name: string,
+  run: () => T,
+  reached: (seen: T) => void,
+  read: (seen: T) => unknown,
+  wanted: unknown
+) {
+  it(name, () => {
+    const seen = run();
+    reached(seen);
+    expect(read(seen)).toEqual(wanted);
+  });
+}
+
 describe('PEWORK-2230 (a): the first surface has no context and will not empty', () => {
   describe.each(HOWS)('its setters %s on emptying', (how) => {
     describe.each([
@@ -287,13 +304,13 @@ describe('PEWORK-2230 (a): the first surface has no context and will not empty',
         expect(fired).toContain('reset#0');
         expect(seen.retained.map(({ index }) => index)).toEqual([0]);
       };
-      openDefect('allocates no stand-in canvas', run, reached, () => dom.length, 1);
+      fixedDefect('allocates no stand-in canvas', run, reached, () => dom.length, 1);
       openDefect('copies nothing of the target', run, reached, () => copies, []);
       openDefect('writes nothing to the target', run, reached, (seen) => seen.untouched, true);
-      openDefect('leaves the page owing that surface', run, reached, (seen) => seen.unrecorded, []);
+      fixedDefect('leaves the page owing that surface', run, reached, (seen) => seen.unrecorded, []);
     });
 
-    openDefect(
+    fixedDefect(
       'makes no comparison',
       () => {
         fault.how = how;
@@ -409,7 +426,7 @@ describe('PEWORK-2230 (c): a refused reset does not stop the next stage', () => 
       const run = refusing([0], () => [layer()]);
       openDefect('copies nothing of the target', run, retains([0]), () => copies, []);
       openDefect('writes nothing to the target', run, retains([0]), (seen) => seen.untouched, true);
-      openDefect('leaves the page owing that surface', run, retains([0]), (seen) => seen.unrecorded, []);
+      fixedDefect('leaves the page owing that surface', run, retains([0]), (seen) => seen.unrecorded, []);
       // A second layer of the same kind would take surface #1.
       openDefect(
         'makes no surface for the next layer',
@@ -437,7 +454,7 @@ describe('PEWORK-2230 (c): a refused reset does not stop the next stage', () => 
         expect(fired).toContain('fill#0');
         retains([0])(seen.painted);
       };
-      openDefect('does not go on to rematerialise the layer', run, reached, layerSurfaces, 1);
+      fixedDefect('does not go on to rematerialise the layer', run, reached, layerSurfaces, 1);
 
       openDefect(
         'does not go on to draw the cached raster',

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drawLayerSource } from '../layer-renderer.ts';
 import type { Layer } from '../layer-types.ts';
 import { PixelContext } from '../../__tests__/fixtures/pixelCanvas.ts';
+import { pageView, resetOpenPhysicalScopeForTests } from '../open-physical-scope.ts';
 import {
   TrackedCanvas,
   installTrackedCanvas,
@@ -71,6 +72,7 @@ class Surface extends TrackedCanvas {
 }
 
 beforeEach(() => {
+  resetOpenPhysicalScopeForTests();
   refusals = [];
   withoutContext = [];
   // The pixel double draws a filled rectangle but has no `strokeRect`, which a rectangle shape also calls.
@@ -78,6 +80,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  refusals = [];
+  pageView().retryUnsettledMemory();
+  resetOpenPhysicalScopeForTests();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   delete (PixelContext.prototype as unknown as Record<string, unknown>).strokeRect;
@@ -300,17 +305,18 @@ describe('a stand-in canvas for a surface that has no 2d context', () => {
   /** The first surface answers no context, so the DOM canvas is #1. */
   const PLAN = [
     ['it takes its size and releases', []],
-    ['the first surface refuses its width on release', [{ surface: 0, dimension: 'width', phase: 'release' }]],
-    ['the first surface refuses its height on release', [{ surface: 0, dimension: 'height', phase: 'release' }]],
     ['the stand-in refuses its width on release', [{ surface: 1, dimension: 'width', phase: 'release' }]],
     ['the stand-in refuses its height on release', [{ surface: 1, dimension: 'height', phase: 'release' }]],
+  ] as const;
+  /** A first surface that will not empty is still held: no stand-in is made beside it. */
+  const FIRST_OWED = [
+    ['its width', [{ surface: 0, dimension: 'width', phase: 'release' }]],
+    ['its height', [{ surface: 0, dimension: 'height', phase: 'release' }]],
     [
-      'both refuse everything they can',
+      'both sides',
       [
         { surface: 0, dimension: 'width', phase: 'release' },
         { surface: 0, dimension: 'height', phase: 'release' },
-        { surface: 1, dimension: 'width', phase: 'release' },
-        { surface: 1, dimension: 'height', phase: 'release' },
       ],
     ],
   ] as const;
@@ -329,6 +335,31 @@ describe('a stand-in canvas for a surface that has no 2d context', () => {
     expect(leftStanding(made)).toEqual(expectedStanding(made.length, [...list]));
     expect(usesAfterRelease(made)).toEqual([]);
   });
+
+  it.each(FIRST_OWED)(
+    'makes no stand-in while the first surface refuses %s on release, draws the cached raster, and owes the surface',
+    (_label, list) => {
+      const made = install();
+      withoutContext = [0];
+      refusals = [...list];
+
+      const result = draw(shapeLayer({ tmpCanvas: BLUE }));
+
+      expect(result).toMatchObject({ drawn: true, isBlue: true });
+      expect(made).toHaveLength(1);
+      expect(given(made)).toEqual(['1w/1h']);
+      expect(leftStanding(made)).toEqual(expectedStanding(1, [...list]));
+      expect(pageView().hasUnsettledMemory()).toBe(true);
+      expect(pageView().holdHeavy('a producer beside the surface')).toBeNull();
+
+      // Healed, the one retry settles it, and the page takes heavy work again.
+      refusals = [];
+      expect(pageView().retryUnsettledMemory()).toBe(false);
+      expect([made[0]!.width, made[0]!.height]).toEqual([0, 0]);
+      expect(pageView().hasUnsettledMemory()).toBe(false);
+      pageView().holdHeavy('a producer after the retry')?.();
+    }
+  );
 
   it.each([
     ['its width is refused', 'width'],
@@ -363,7 +394,6 @@ describe('a stand-in canvas for a surface that has no 2d context', () => {
     refusals = [
       { surface: 1, dimension, phase: 'size' },
       { surface: 1, dimension: 'width', phase: 'release' },
-      { surface: 0, dimension: 'height', phase: 'release' },
     ];
 
     const result = draw(shapeLayer({ tmpCanvas: BLUE }));
