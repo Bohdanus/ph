@@ -5,7 +5,7 @@
  */
 import { createElement, type ReactNode } from 'react';
 import { act, renderHook } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { WorkspaceProvider } from '../WorkspaceContext.tsx';
 import { StoreProvider, useStore } from '../StoreContext.tsx';
@@ -87,8 +87,13 @@ function openPaint(toolName: 'brush' | 'pencil') {
   return { result, sources, source };
 }
 
+beforeEach(() => {
+  vi.stubGlobal('ImageBitmap', FakeImageBitmap);
+});
+
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('Add Photo census after an accepted retained paint edit', () => {
