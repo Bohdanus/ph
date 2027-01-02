@@ -12,8 +12,8 @@ import type { DocumentSample } from '../tools/documentSample.ts';
 import { documentFrameSize, type DocumentFrame } from './document-frame.ts';
 import { forgetPaintedDocument, paintedDocument, restorePaintedDocument } from './painted-document.ts';
 import { recordLayerRenderTelemetry, type LayerRenderOutcome } from './render-telemetry.ts';
-import { retireCanvas } from './retire-canvas.ts';
 import { retireScratch } from './retire-scratch.ts';
+import { pageView } from './open-physical-scope.ts';
 import { resizeBackingPeakBytes, type BackingSize } from './backing-resize.ts';
 import { sourceIdentity } from './paint-view.ts';
 import {
@@ -124,18 +124,29 @@ function validShapeGeometry(
   return { args, sourcePos };
 }
 
-function createShapeSurface(size: Size): {
+/**
+ * A temporary surface to draw a shape into, or null. `onOwed` is told when a surface it made would not empty: that one
+ * stays owed to the page as an exact receipt, and no second surface is allocated beside it.
+ */
+function createShapeSurface(
+  size: Size,
+  onOwed?: () => void
+): {
   surface: SnapshotSurface;
   context: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D;
 } | null {
   let surface: SnapshotSurface | null = null;
   let transferred = false;
   try {
-    surface = createSnapshotSurface(size);
+    surface = createSnapshotSurface(size, onOwed);
     let context = surface.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
     if (!context || typeof context.drawImage !== 'function') {
-      releaseRenderScratch(surface);
+      const emptied = retireRenderSurface(surface);
       surface = null;
+      if (!emptied) {
+        onOwed?.();
+        return null;
+      }
       const fallback = document.createElement('canvas');
       // Owned before it is sized: a refused height must not strand the width it has already taken.
       surface = fallback;
@@ -149,7 +160,7 @@ function createShapeSurface(size: Size): {
   } catch {
     return null;
   } finally {
-    if (!transferred) releaseRenderScratch(surface);
+    if (!transferred && !retireRenderSurface(surface)) onOwed?.();
   }
 }
 
@@ -354,6 +365,12 @@ export function drawLayerSource(
   const shapeSourceArgs =
     source?.kind === 'tool' && 'figure' in source.args ? (source.args as unknown as ShapeToolArgs) : null;
   const shapeGeometry = isRetainedVectorSource ? validShapeGeometry(shapeSourceArgs, shapeSourcePos, position) : null;
+  // Set when the surface the sharp shape is drawn through would not empty. It stays owed to the page, so this draw
+  // allocates nothing more beside it: it draws what the layer already holds, or nothing.
+  let owed = false;
+  const markOwed = () => {
+    owed = true;
+  };
   const bitmapIsSourceOnly = Boolean(
     layer.bitmap &&
     !preferCachedSource &&
@@ -387,7 +404,7 @@ export function drawLayerSource(
       width: Math.max(1, Math.ceil(position.width * scale)),
       height: Math.max(1, Math.ceil(position.height * scale)),
     };
-    const shapeSurface = createShapeSurface(surfaceSize);
+    const shapeSurface = createShapeSurface(surfaceSize, markOwed);
     if (shapeSurface) {
       let rendered = false;
       try {
@@ -422,7 +439,7 @@ export function drawLayerSource(
       } catch {
         // Failure in this optional sharp-render path must not hide a valid cached raster.
       } finally {
-        releaseRenderScratch(shapeSurface.surface);
+        if (!retireRenderSurface(shapeSurface.surface)) owed = true;
       }
       if (rendered) return true;
     }
@@ -447,9 +464,12 @@ export function drawLayerSource(
         : null;
   const bitmap =
     cachedRaster ??
-    (source?.kind === 'tool' && source.args.toolName === 'shape' && 'figure' in source.args && !shapeGeometry
-      ? null
-      : getLayerBitmap(layer, position, backingScale));
+    (owed
+      ? // Nothing is made beside a surface that is still owed: only a raster the layer already holds is drawn.
+        null
+      : source?.kind === 'tool' && source.args.toolName === 'shape' && 'figure' in source.args && !shapeGeometry
+        ? null
+        : getLayerBitmap(layer, position, backingScale));
   if (!hasUsableRaster(bitmap)) return false;
 
   // The shape tool draws a new canvas for each call, which is given back once drawn. A text surface stays: the text
@@ -487,7 +507,7 @@ export function drawLayerSource(
       ctx.restore();
     }
   } finally {
-    if (madeForThisDraw) retireCanvas(bitmap);
+    if (madeForThisDraw) retireRenderSurface(bitmap as { width: number; height: number });
   }
   return true;
 }
@@ -514,10 +534,13 @@ export function drawLayer(
  * covering `documentFrame`, through the same `drawLayer` the presentation uses, so a stroke picks
  * up what the screen shows. The live preview and legacy history replay both call this, each with
  * the document as it was at stroke start; the durable path uses its own compositor over the
- * captured replay state (see `src/tools/documentSample.ts`). `null` without a 2D context.
+ * captured replay state (see `src/tools/documentSample.ts`). `null` without a 2D context, and `null` while the page owes
+ * memory that one retry does not settle: the sample is a surface of its own and is never made beside that debt.
  */
 export function composeDocumentSample(layers: readonly Layer[], documentFrame: DocumentFrame): DocumentSample | null {
   const size = documentFrameSize(documentFrame);
+  // The sample is a surface of its own: none is made beside memory the page owes.
+  if (pageOwesMemory()) return null;
   const canvas = new OffscreenCanvas(Math.max(1, size.width), Math.max(1, size.height));
   let sampled = false;
   try {
@@ -525,6 +548,8 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
     if (!context) return null;
     context.imageSmoothingEnabled = false;
     for (const layer of layers) {
+      // A sample that left memory owed takes nothing more: no layer after it, and the surface goes back below.
+      if (debtStands()) return null;
       if (!layer.visible) continue;
       try {
         // A layer the presentation would skip (no bitmap, a filter this browser cannot apply)
@@ -535,6 +560,7 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
         throw error;
       }
     }
+    if (debtStands()) return null;
     sampled = true;
     return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
   } finally {
@@ -546,7 +572,29 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
 
 type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;
 
-function createSnapshotSurface(backingSize: Size): SnapshotSurface {
+/**
+ * Whether the page still owes memory after it has been asked once to settle it, as every allocating producer asks first. A
+ * paint or a sample allocates a surface of its own, so neither is begun beside memory the page owes: it is refused, and the
+ * last accepted display is left as it was.
+ */
+function pageOwesMemory(): boolean {
+  return pageView().retryUnsettledMemory();
+}
+
+/**
+ * Whether the page owes memory now, without asking it again. A layer draw can succeed and still leave a surface it drew
+ * through owed; the next layer, and the private copy of the target, would each allocate beside it.
+ */
+function debtStands(): boolean {
+  return pageView().hasUnsettledMemory();
+}
+
+/**
+ * A private surface of the given size. A DOM canvas that took part of its size and then refused the rest is given back
+ * through the exact receipt before the failure goes on; one that will not empty stays owed to the page, and `onOwed` is
+ * told, because the caller never receives the surface it could have given back itself.
+ */
+function createSnapshotSurface(backingSize: Size, onOwed?: () => void): SnapshotSurface {
   if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(backingSize.width, backingSize.height);
   const snapshot = document.createElement('canvas');
   try {
@@ -554,7 +602,7 @@ function createSnapshotSurface(backingSize: Size): SnapshotSurface {
     snapshot.height = backingSize.height;
     return snapshot;
   } catch (error) {
-    releaseRenderScratch(snapshot);
+    if (!retireRenderSurface(snapshot)) onOwed?.();
     throw error;
   }
 }
@@ -577,10 +625,11 @@ function releaseRenderScratch(surface: SnapshotSurface | null): void {
 /**
  * Gives back one of the two surfaces a presentation draw owns (its staging canvas and its snapshot), verifying both axes.
  * A surface that will not empty still holds its pixels, so it stays owed to the page as an exact receipt (the page
- * refuses heavy work beside it until a retry confirms it) and the answer is false. True means it is empty. The shape
- * helpers above keep the unverified release their own tests describe.
+ * refuses heavy work beside it until a retry confirms it) and the answer is false. True means it is empty. The two
+ * surfaces that check a cached shape bitmap keep the unverified release of their own tests when they are done; only a
+ * failure to make one goes through here.
  */
-function retireRenderSurface(surface: SnapshotSurface | null): boolean {
+function retireRenderSurface(surface: { width: number; height: number } | null): boolean {
   if (!surface) return true;
   try {
     return retireScratch(surface);
@@ -928,6 +977,11 @@ function prepareLayersPaintAttempt(
     if (telemetry) telemetry.outcome = 'target-stale';
     return null;
   }
+  // Nothing is reserved, staged or drawn beside memory the page owes: the last accepted display stays, an export is refused.
+  if (pageOwesMemory()) {
+    if (telemetry) telemetry.outcome = 'admission-refused';
+    return null;
+  }
   if (preparation.admit) {
     const next = backingOf(size, backingScale);
     const needed: PaintAdmission = {
@@ -945,6 +999,11 @@ function prepareLayersPaintAttempt(
       if (telemetry) telemetry.outcome = 'target-stale';
       return null;
     }
+  }
+  // The owner's admission is its own code and may have left memory owed: the staging surface is not made beside it.
+  if (debtStands()) {
+    if (telemetry) telemetry.outcome = 'admission-refused';
+    return null;
   }
   const stagingCanvas = document.createElement('canvas');
   let snapshot: SnapshotSurface | null = null;
@@ -970,8 +1029,17 @@ function prepareLayersPaintAttempt(
     }
 
     let skippedLayers = 0;
+    // A draw that succeeded can still have left its surface owed: the paint stops where it is, before the next layer or the
+    // private copy of the target allocates beside it. Nothing has touched the target, and a file is refused, not written short.
+    const stoppedByDebt = (): boolean => {
+      if (!debtStands()) return false;
+      if (telemetry) telemetry.outcome = 'composition-failed';
+      reportQuietly('Stopped a paint: the page owes memory');
+      return true;
+    };
     try {
       for (const layer of layers) {
+        if (stoppedByDebt()) return null;
         if (!layer.visible) continue;
         if (telemetry) telemetry.visibleLayerCount += 1;
         // A filter unsupported by this browser, or arguments that cannot be rendered, only skips
@@ -1037,6 +1105,7 @@ function prepareLayersPaintAttempt(
           reportQuietly('skipped layer whose filter this browser cannot apply', layer.id, error);
         }
       }
+      if (stoppedByDebt()) return null;
     } catch (error) {
       if (telemetry) telemetry.outcome = 'composition-failed';
       if (

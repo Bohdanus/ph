@@ -3,9 +3,10 @@
  * empty still holds its pixels, so it stays owed to the page as an exact receipt, verified on both axes: an Open does not
  * decode beside it, and no second surface is allocated beside a snapshot surface that is still held.
  *
- * Still open, stated by `it.fails`: the NEXT draw of a renderer that nobody admitted still allocates beside it. That needs
- * the renderer to tell an authorized presentation of the same owner from an independent draw, which is a separate step;
- * make that case ordinary once it holds.
+ * The NEXT draw of a renderer that nobody admitted is refused before it makes anything while the page owes memory that one
+ * retry does not settle (it asks the page once, as every allocating producer does first): no staging canvas, no copy of the
+ * target, the last accepted display left as it was. A presentation of the same owner that is already admitted and holds
+ * reserved backings is not told apart from an independent draw here: none is made beside a debt.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { drawLayersToCanvas } from '../layer-renderer.ts';
@@ -105,14 +106,19 @@ describe('temporary canvases of a draw', () => {
     }
   );
 
-  it.fails.each(['throw', 'are ignored'] as const)(
+  it.each(['throw', 'are ignored'] as const)(
     'PEWORK-1952: the next draw allocates nothing beside a canvas whose setters %s on emptying',
     (how) => {
       fault.on = how;
       expect(draw()).toBe(true);
       const first = made.length;
-      draw();
+      expect(draw()).toBe(false);
       expect(made.length).toBe(first);
+      // Once the canvas empties, one retry settles it and the next draw is made again.
+      fault.on = null;
+      expect(openPhysicalScope().retryUnsettledMemory()).toBe(false);
+      expect(draw()).toBe(true);
+      expect(made.length).toBeGreaterThan(first);
     }
   );
 });
