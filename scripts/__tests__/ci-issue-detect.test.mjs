@@ -5,6 +5,7 @@ import {
   readFileSync,
   readdirSync,
   realpathSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -1785,6 +1786,41 @@ describe('runBisectForPush', () => {
     expect(cloneNodeModules).toBe(realpathSync(sourceNodeModules));
     expect(existsSync(cloneRoot)).toBe(false);
     expect(readFileSync(dependencySentinel, 'utf8')).toBe('source dependencies must survive clone cleanup');
+  });
+
+  it('says nothing about dependencies while the lockfile is the same everywhere', () => {
+    mkdirSync(join(repo.dir, 'node_modules'));
+
+    expect(bisect()).not.toHaveProperty('dependencyCaveat');
+  });
+
+  it('warns when the installed packages were resolved from another lockfile than the range', () => {
+    mkdirSync(join(repo.dir, 'node_modules'));
+    // Untracked in the checkout, absent at both endpoints: the installed packages answer to a lockfile no commit had.
+    writeFileSync(join(repo.dir, 'package-lock.json'), '{ "lockfileVersion": 3 }\n');
+
+    const result = bisect();
+
+    expect(result.firstBadCommit).toBe(repo.shas[2]);
+    expect(result.dependencyCaveat).toMatch(/package-lock\.json/);
+  });
+
+  it('warns when a commit inside the range changed the lockfile, even if it was changed back', () => {
+    mkdirSync(join(repo.dir, 'node_modules'));
+    const lockfile = join(repo.dir, 'package-lock.json');
+    const record = (message) => {
+      git(repo.dir, ['add', '-A', 'package-lock.json']);
+      git(repo.dir, ['commit', '-q', '-m', message]);
+      return git(repo.dir, ['rev-parse', 'HEAD']).stdout.trim();
+    };
+    writeFileSync(lockfile, '{}\n');
+    const added = record('add a dependency');
+    rmSync(lockfile);
+    const removed = record('take it out again');
+    const info = push();
+    const range = { ...info, afterSha: removed, commitsInPush: [...info.commitsInPush, added, removed] };
+
+    expect(bisect(range).dependencyCaveat).toMatch(/package-lock\.json/);
   });
 
   it('cleans the temporary checkout if linking source dependencies fails', () => {

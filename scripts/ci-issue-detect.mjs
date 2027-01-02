@@ -67,6 +67,8 @@ const MAX_PUSH_BOUNDARY_RECEIPT_BYTES = 16 * 1024;
 const MAX_COMMIT_GRAPH_BYTES = 512 * 1024;
 const MAX_REPRODUCTION_OUTPUT_BYTES = 1024 * 1024;
 const MAX_REPORT_BYTES = 1024 * 1024;
+const LOCKFILE = 'package-lock.json';
+
 /**
  * One explicit reproduction session - range checks, setup, both endpoints, `git bisect` and cleanup - ends within its
  * budget: 40 minutes unless `--budget-minutes` says otherwise, never more than 60. The default leaves a 60-minute job
@@ -1099,7 +1101,21 @@ export function runBisectForPush(
   const cleanup = cleanUpSession(scratch, { run, now, deadline, graceMs, reproductionMayBeRunning });
   const session = { budgetMs, elapsedMs: Math.round(now() - startedAt), cleanup };
   if (failure) throw Object.assign(failure, { session });
-  return { ...outcome, session };
+  const { dependencyCaveat } = scratch;
+  return { ...outcome, ...(dependencyCaveat ? { dependencyCaveat } : {}), session };
+}
+
+/**
+ * Every trial uses the packages installed in the source checkout, not the ones its own lockfile names. When the lockfile
+ * is not the same throughout, a dependency change can look like a code regression, or hide one.
+ */
+function borrowedDependencyCaveat(range, sourceRoot, bisectRoot, step) {
+  const read = (args, cwd) => step('dependency record', MAX_GIT_STEP_MS)('git', args, { cwd }).stdout?.trim() ?? '';
+  const installed = existsSync(join(sourceRoot, LOCKFILE)) ? read(['hash-object', LOCKFILE], sourceRoot) : '';
+  const atGood = read(['rev-parse', '--verify', '--quiet', `${range.good}:${LOCKFILE}`], bisectRoot);
+  const changedInRange = read(['log', '-1', '--format=%H', `${range.good}..${range.bad}`, '--', LOCKFILE], bisectRoot);
+  if (installed === atGood && changedInRange === '') return undefined;
+  return `Every commit was tested with the packages installed in the source checkout, and ${LOCKFILE} is not the same in that checkout and throughout the range. A dependency change can look like a code regression, or hide one.`;
 }
 
 /** The work of one session; every process goes through `step`, so none outlasts the work deadline. */
@@ -1150,6 +1166,7 @@ function reproduceAndBisect(pushInfo, testScript, expectedFailure, { cwd, report
     const linkPath = join(bisectRoot, 'node_modules');
     if (process.platform === 'win32') symlinkSync(sourceNodeModules, linkPath, 'junction');
     else symlinkSync(sourceNodeModules, linkPath);
+    scratch.dependencyCaveat = borrowedDependencyCaveat(range, sourceRoot, bisectRoot, step);
   }
 
   const badEndpoint = runEndpointReproduction(range.bad, 'bad', wrapper, bisectRoot, step);
@@ -1337,6 +1354,7 @@ export function generateReport(analysis, outputPath) {
     }
     if (bisect.reason || bisect.error) md.push(`- **Reason**: ${markdownText(bisect.reason ?? bisect.error)}`);
     if (bisect.timeoutPhase) md.push(`- **Timed out in**: ${markdownText(bisect.timeoutPhase)}`);
+    if (bisect.dependencyCaveat) md.push(`- **Caveat**: ${markdownText(bisect.dependencyCaveat)}`);
     if (bisect.session) {
       const { elapsedMs, budgetMs, cleanup } = bisect.session;
       md.push(`- **Session time**: ${markdownText(elapsedMs)} ms of ${markdownText(budgetMs)} ms`);
