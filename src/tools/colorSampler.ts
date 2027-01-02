@@ -255,20 +255,24 @@ export const samplerCapReached = (count: number): SamplerCapResult =>
 export const COLOR_SAMPLER_CAP_REFUSAL = 'color-sampler-cap-reached';
 
 /**
- * How close the pointer must be to a sampler for a press to grab it rather than place a new one.
+ * How close the pointer must be to a sampler for a press to grab it rather than place a new one, in SCREEN (CSS) pixels.
  *
  * **This is an app decision and not Adobe's**, for the same reason the Ruler's protractor radius is
  * not Adobe's: Adobe states the gesture — "To move a color sampler, drag the sampler to the new
- * location" — and publishes no tolerance. The number is a fixed count of DOCUMENT pixels, not a
- * screen size, for the Ruler's reason: the marker belongs to the image, so an 8-pixel grab radius
- * is the same gesture at 100% and at 25%.
+ * location" — and publishes no tolerance. The marker is drawn at a screen size, so the area that
+ * takes hold of it is one too: a caller divides this by the screen pixels one document pixel
+ * occupies and hands the result to {@link samplerAt}.
  */
 export const COLOR_SAMPLER_HIT_RADIUS = 8;
 
-/** The sampler nearest `point` within the hit radius, or `null`. */
-export const samplerAt = (samplers: readonly ColorSampler[], point: Point): ColorSampler | null => {
+/** The sampler nearest `point` within `radius` document pixels, or `null`. */
+export const samplerAt = (
+  samplers: readonly ColorSampler[],
+  point: Point,
+  radius: number = COLOR_SAMPLER_HIT_RADIUS
+): ColorSampler | null => {
   let nearest: ColorSampler | null = null;
-  let nearestDistance = COLOR_SAMPLER_HIT_RADIUS;
+  let nearestDistance = radius;
   for (const sampler of samplers) {
     const distance = Math.hypot(point.x - sampler.point.x, point.y - sampler.point.y);
     if (distance <= nearestDistance) {

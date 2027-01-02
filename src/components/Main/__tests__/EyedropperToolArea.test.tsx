@@ -1,4 +1,5 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DEFAULT_VIEW_STATE, type ViewState } from '../../../contexts/view-state.ts';
 import { fireEvent, render } from '@testing-library/react';
 import {
   EYEDROPPER_ALL_LAYERS_UNSUPPORTED,
@@ -30,6 +31,7 @@ const storeState = vi.hoisted(
     documentId: string;
     documentFrame: { x: number; y: number; width: number; height: number } | null;
     renderSelector: { source: 'legacy' | 'pending' | 'durable' };
+    viewState?: ViewState;
   } => ({
     documentId: 'doc-A',
     documentFrame: { x: 0, y: 0, width: 4, height: 4 },
@@ -87,6 +89,9 @@ vi.mock('../../../contexts/StoreContext.tsx', () => ({
       getCurrentState: () => ({ ...storeState, documentRevision: 0 }),
       get documentFrame() {
         return storeState.documentFrame;
+      },
+      get viewState() {
+        return storeState.viewState;
       },
       get renderSelector() {
         return storeState.renderSelector;
@@ -768,6 +773,21 @@ describe('EyedropperToolArea Shift-click, which places a color sampler', () => {
     syncColorSamplerFrame({ documentId: 'doc-A', x: 2, y: 1, width: 4, height: 3 });
 
     expect(storedSamplers()).toHaveLength(1);
+  });
+
+  it('deletes with Shift-Alt only within 8 screen pixels of a marker (PEWORK-2213)', () => {
+    // The fixture fits at 1:1, so at sixteen times zoom one document pixel is sixteen screen pixels.
+    storeState.viewState = { ...DEFAULT_VIEW_STATE, zoom: 16 };
+    const view = render(<EyedropperToolArea className="test-eyedropper-area" />);
+    const toolArea = view.container.firstElementChild as HTMLDivElement;
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true });
+
+    tap(toolArea, { button: 0, clientX: 2, clientY: 0, shiftKey: true, altKey: true });
+    expect(storedSamplers().map((sampler) => sampler.point)).toContainEqual({ x: 1, y: 0 });
+
+    tap(toolArea, { button: 0, clientX: 1, clientY: 0, shiftKey: true, altKey: true });
+    expect(storedSamplers().map((sampler) => sampler.point)).not.toContainEqual({ x: 1, y: 0 });
+    storeState.viewState = undefined;
   });
 
   it('syncs the document before it looks for a marker to delete, so Shift-Alt-click on a replaced document places a fresh #1', () => {
