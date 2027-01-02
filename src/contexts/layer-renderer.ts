@@ -538,8 +538,9 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
     sampled = true;
     return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
   } finally {
-    // Without a sample no caller receives the surface, so nothing else can release it.
-    if (!sampled) retireCanvas(canvas);
+    // Without a sample no caller receives the surface, so nothing else can release it. A side that will not reset stays owed
+    // to the page through its receipt, and the failure being reported (a thrown draw, or no context) stands either way.
+    if (!sampled) retireRenderSurface(canvas);
   }
 }
 
