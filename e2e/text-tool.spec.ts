@@ -3192,6 +3192,36 @@ test.describe('Text tool', () => {
     await expect(surface, 'a new text placement must start with a neutral angle').toHaveAttribute('data-rotation', '0');
   });
 
+  test('a line committed turned a quarter keeps its whole length', async ({ page }, testInfo) => {
+    await setTextToolColor(page, TEXT_COLOR);
+    const box = await canvasBox(page);
+    await page.mouse.click(box.x + CLICK_POINT.x, box.y + CLICK_POINT.y);
+    await replaceDraftText(page, 'MMMMMMMMMM');
+    const overlay = await settledDraftOverlayBox(page);
+    await rotateDraftByNinetyDegrees(page, overlay);
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'Apply did not commit the turned line').toHaveCount(0);
+
+    const inkBounds = async (name: string) => {
+      const captureBox = await canvasBox(page);
+      const capture = await captureCanvasScreenshot(page, captureBox, testInfo, name);
+      const image = await loadImageData(capture);
+      const ink = await scanPixelsForBounds(image, isRedInk);
+      expect(ink.found, `no red pixels on the canvas in ${name}`).toBe(true);
+      return imageBoundsToCss({ width: image.width, height: image.height }, captureBox, ink);
+    };
+    const committed = await inkBounds('turned-line');
+    // Turned a quarter, the line is about as tall as it was wide.
+    expect(committed.bottom - committed.top, JSON.stringify(committed)).toBeGreaterThan(overlay.width * 0.7);
+
+    // Reopening the layer and applying it unchanged moves nothing.
+    await page.mouse.click(overlay.x + overlay.width / 2, overlay.y + overlay.height / 2);
+    await expect(draftOverlay(page), 'clicking the turned line did not reopen it').toHaveText('MMMMMMMMMM');
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'Apply did not close the reopened line').toHaveCount(0);
+    expect(await inkBounds('turned-line-again')).toEqual(committed);
+  });
+
   test('Apply preserves the committed text angle and resets the next placement to zero degrees', async ({ page }) => {
     const box = await canvasBox(page);
     const layerRows = page.getByTitle('Drag to reorder');

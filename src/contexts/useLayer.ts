@@ -92,7 +92,7 @@ import {
   sameLayerExceptPresentation,
   sameLayerMaterializationInputs,
 } from './layer-presentation.ts';
-import { calculateNewRect, reduceRect, sortRect, sortRoundRect, sortedRectToPos } from '../util/rect.ts';
+import { calculateNewRect, reduceRect, sortRect, sortRoundRect, sortedRectToPos, textRasterBox } from '../util/rect.ts';
 import type { Optional } from '../util/type-utils.ts';
 import { isTextToolArgs } from '../util/typeGuards.ts';
 import { isTextOriginPinned, isValidTextLayerGeometry } from './text-layer-edit.ts';
@@ -150,6 +150,7 @@ import {
 import {
   canvasRectToDocumentFrame,
   canvasToDocumentPos,
+  documentToCanvasPos,
   documentFrameEquals,
   documentFrameFromSize,
   documentFrameSize,
@@ -1114,7 +1115,9 @@ export const useLayers = () => {
         throw new Error('Missing rect in args');
       }
       const rect = sortRect(args.rect);
-      const localPos = sortedRectToPos(rect);
+      // A turned text layer's raster covers the box as it is drawn; its source keeps the box unturned.
+      const box = args.toolName === 'text' ? textRasterBox(rect, (args as TextToolArgs).angle ?? 0) : rect;
+      const localPos = sortedRectToPos(box);
       const newPos = canvasToDocumentPos(localPos, documentFrame);
       const worldRect = {
         x1: rect.x1 + documentFrame.x,
@@ -1927,7 +1930,9 @@ export const useLayers = () => {
       if (activeLayer?.source?.kind === 'tool' && activeLayer.source.args.toolName === 'text') {
         const pinned = isTextOriginPinned(requestedLayerId ? activeLayer : undefined);
         const measuredRect = calculateNewRect(args, canvasRef, totalSize, pinned) ?? args.rect;
-        const pos = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
+        const keptOrigin = pinned ? documentToCanvasPos(activeLayer.pos, documentFrame) : null;
+        const rasterBox = textRasterBox(measuredRect, args.angle ?? 0, keptOrigin);
+        const pos = canvasToDocumentPos(sortedRectToPos(rasterBox), documentFrame);
         // A new drag on a different origin creates a new text layer. Selection hydration
         // preserves the active layer's origin, which is the explicit in-place-edit signal.
         if (requestedLayerId || (pos.x === activeLayer.pos.x && pos.y === activeLayer.pos.y)) {
@@ -2220,7 +2225,9 @@ export const useLayers = () => {
     if (activeLayer?.source?.kind === 'tool' && activeLayer.source.args.toolName === 'text') {
       const pinned = isTextOriginPinned(requestedLayerId ? activeLayer : undefined);
       const measuredRect = calculateNewRect(args, canvasRef, totalSize, pinned) ?? args.rect;
-      const pos = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
+      const keptOrigin = pinned ? documentToCanvasPos(activeLayer!.pos, documentFrame) : null;
+      const rasterBox = textRasterBox(measuredRect, args.angle ?? 0, keptOrigin);
+      const pos = canvasToDocumentPos(sortedRectToPos(rasterBox), documentFrame);
       if (requestedLayerId || (pos.x === activeLayer.pos.x && pos.y === activeLayer.pos.y)) {
         const replacementArgs = { ...args };
         delete replacementArgs.editingLayerId;
@@ -3031,7 +3038,9 @@ export const useLayers = () => {
       const candidateRect = sortRect(repaintRect);
       const pinned = isTextOriginPinned(editingLayer);
       measuredRect = calculateNewRect({ ...args, rect: candidateRect }, canvasRef, totalSize, pinned) ?? candidateRect;
-      position = canvasToDocumentPos(sortedRectToPos(sortRect(measuredRect)), documentFrame);
+      const keptOrigin = pinned ? documentToCanvasPos(editingLayer!.pos, documentFrame) : null;
+      const rasterBox = textRasterBox(measuredRect, args.angle ?? 0, keptOrigin);
+      position = canvasToDocumentPos(sortedRectToPos(rasterBox), documentFrame);
       localRect = sortRect(canvasRectToLocal(measuredRect, position, documentFrame));
 
       const width = Math.ceil(position.width);

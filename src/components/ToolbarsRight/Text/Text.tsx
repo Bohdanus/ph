@@ -1,12 +1,12 @@
 import React, { type ChangeEvent, type KeyboardEvent, useLayoutEffect, useRef, useState } from 'react';
 import { TOOLBAR_NUMERIC_READOUT_CLASS } from '../numeric-readout.ts';
-import { calculateNewRect, canvasRectToLocal as toLocal, sortRect, sortedRectToPos } from '../../../util/rect.ts';
+import { calculateNewRect, canvasRectToLocal as toLocal, sortedRectToPos, textRasterBox } from '../../../util/rect.ts';
 import { useStore } from '../../../contexts/StoreContext.tsx';
 import { useLayers } from '../../../contexts/useLayer.ts';
 import { useCurrentTool } from '../../../contexts/useCurrentTool.tsx';
 import { refuseWhilePageOperationHeld } from '../../../contexts/foreground-authority.ts';
 import { saveTextToolPreferences } from '../../../util/settings.ts';
-import { canvasToDocumentPos, documentFrameFromSize } from '../../../contexts/document-frame.ts';
+import { canvasToDocumentPos, documentFrameFromSize, documentToCanvasPos } from '../../../contexts/document-frame.ts';
 import {
   isTextLayerSource,
   isTextOriginPinned,
@@ -360,16 +360,15 @@ const Text: React.FC<{}> = () => {
       return;
     }
 
+    const pinned = isTextOriginPinned(activeTextLayer ?? undefined);
     const measuredRect = canCommitEmptyEdit
       ? originalRect
-      : (calculateNewRect(commitArgs, canvasRef, totalSize, isTextOriginPinned(activeTextLayer ?? undefined)) ??
-        commitArgs.rect);
+      : (calculateNewRect(commitArgs, canvasRef, totalSize, pinned) ?? commitArgs.rect);
     if (!isValidTextRect(measuredRect)) return;
-    const localPos = sortedRectToPos(sortRect(measuredRect));
-    const pos =
-      canCommitEmptyEdit && activeTextLayer
-        ? activeTextLayer.pos
-        : canvasToDocumentPos(localPos, currentDocumentFrame ?? documentFrameFromSize(totalSize));
+    const frame = currentDocumentFrame ?? documentFrameFromSize(totalSize);
+    const keptOrigin = pinned ? documentToCanvasPos(activeTextLayer!.pos, frame) : null;
+    const localPos = sortedRectToPos(textRasterBox(measuredRect, commitArgs.angle ?? 0, keptOrigin));
+    const pos = canCommitEmptyEdit && activeTextLayer ? activeTextLayer.pos : canvasToDocumentPos(localPos, frame);
     const { editingLayerId: _editingLayerId, ...persistedArgs } = commitArgs;
     void _editingLayerId;
     const committedArgs = { ...persistedArgs, placeholderUntouched: false, rect: measuredRect };

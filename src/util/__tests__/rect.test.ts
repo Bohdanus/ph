@@ -12,6 +12,7 @@ import {
   calculateNewRect,
   angleFromCenter,
   rectCenter,
+  textRasterBox,
   rotatePointAround,
 } from '../rect.ts';
 import type { RectXY, RectXYSorted, Pos, Size } from '../../contexts/general-types.ts';
@@ -1182,6 +1183,48 @@ describe('calculateNewRect', () => {
     // `resolveTextKind` default of 'paragraph' would have left both edges at 100 and 200.
     expect(result.x1).toBe(0);
     expect(result.x2).toBe(300 + 2 * TEXT_PADDING);
+  });
+
+  describe('the raster box of a text layer', () => {
+    const line = { x1: 100, y1: 200, x2: 400, y2: 240 };
+
+    it('is the box itself while it is upright', () => {
+      for (const angle of [0, 360, -360]) {
+        expect(textRasterBox({ x1: 400.5, y1: 240, x2: 100.25, y2: 200 }, angle)).toEqual({
+          x1: 100.25,
+          y1: 200,
+          x2: 400.5,
+          y2: 240,
+        });
+      }
+    });
+
+    it('stands up with a quarter turn, on the same centre and in whole pixels', () => {
+      for (const angle of [90, -90, 270]) {
+        expect(textRasterBox(line, angle)).toEqual({ x1: 230, y1: 70, x2: 270, y2: 370 });
+      }
+    });
+
+    it('holds every corner of a box turned between the quarters', () => {
+      const box = textRasterBox(line, 30);
+
+      for (const corner of [
+        { x: 100, y: 200 },
+        { x: 400, y: 200 },
+        { x: 400, y: 240 },
+        { x: 100, y: 240 },
+      ]) {
+        const turned = rotatePointAround(corner, rectCenter(line), 30);
+        expect(turned.x).toBeGreaterThanOrEqual(box.x1);
+        expect(turned.x).toBeLessThanOrEqual(box.x2);
+        expect(turned.y).toBeGreaterThanOrEqual(box.y1);
+        expect(turned.y).toBeLessThanOrEqual(box.y2);
+      }
+    });
+
+    it('keeps the corner a transform is measured from', () => {
+      expect(textRasterBox(line, 90, { x: 100, y: 200 })).toEqual({ x1: 100, y1: 200, x2: 270, y2: 370 });
+    });
   });
 
   describe('a turned paragraph box (PEWORK-2212)', () => {

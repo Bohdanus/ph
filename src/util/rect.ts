@@ -166,6 +166,32 @@ export function keepTurnedBoxStill(before: RectXY, after: RectXY, angle: number)
   return { x1: after.x1 + dx, y1: after.y1 + dy, x2: after.x2 + dx, y2: after.y2 + dy };
 }
 
+/**
+ * The canvas-space box a text layer's raster has to cover: the box the text is laid out in, or, turned about its centre,
+ * the whole pixels around it as it is drawn. A linear transform is measured from the layer's origin, so `origin` keeps
+ * that corner and only the far edges move.
+ */
+export function textRasterBox(box: RectXY, angle: number, origin: Point | null = null): RectXY {
+  const sorted = sortRect(box);
+  if (angle % 360 === 0) return sorted;
+  const center = rectCenter(sorted);
+  const corners = [
+    { x: sorted.x1, y: sorted.y1 },
+    { x: sorted.x2, y: sorted.y1 },
+    { x: sorted.x2, y: sorted.y2 },
+    { x: sorted.x1, y: sorted.y2 },
+  ].map((corner) => rotatePointAround(corner, center, angle));
+  const xs = corners.map((corner) => corner.x);
+  const ys = corners.map((corner) => corner.y);
+  // Float error must not add a pixel to a quarter turn.
+  const slack = 1e-6;
+  const x1 = origin ? origin.x : Math.floor(Math.min(...xs) + slack);
+  const y1 = origin ? origin.y : Math.floor(Math.min(...ys) + slack);
+  const x2 = Math.max(Math.ceil(Math.max(...xs) - slack), x1 + 1);
+  const y2 = Math.max(Math.ceil(Math.max(...ys) - slack), y1 + 1);
+  return { x1, y1, x2, y2 };
+}
+
 export function angleFromCenter(center: Point, point: Point): number {
   return (Math.atan2(point.y - center.y, point.x - center.x) * 180) / Math.PI;
 }
