@@ -144,6 +144,20 @@ const settle = () =>
     });
   });
 
+/**
+ * A composition yields to the event loop after each layer (`materialization.ts`) and holds the page's one heavy slot until
+ * it is done, so a single `settle()` does not always outlast it. An Undo pressed while the slot is taken is refused its own
+ * composition, paints the fallback at once and leaves nothing pending to hold.
+ */
+const composed = () =>
+  act(async () => {
+    await vi.waitFor(() => expect(pageView().heavyHeld()).toBe(false));
+  });
+
+/** A composition reaches `createImageBitmap` only after those yields, so it parks when it does, not after one task. */
+const parked = (requests: () => readonly unknown[] = () => factory.parked) =>
+  vi.waitFor(() => expect(requests().length).toBeGreaterThan(0));
+
 function mount() {
   const hook = renderHook(
     () => {
@@ -166,6 +180,8 @@ function mount() {
         expect(await api().layers.updateLayerByTool({ id: state().activeLayerId!, toolArgs })).toBe(true);
       });
       await settle();
+      // While the test itself holds a composition, the slot stays taken until the test resumes it.
+      if (factory.parked.length === 0) await composed();
     },
   };
 }
@@ -222,6 +238,7 @@ async function promoteWhileHeld(photo: Photo, promoted = true) {
  * flushes layers and promotes B's replayed canvas; with `promoted` that bitmap lands before the navigation resumes.
  */
 async function holdUndo(photo: Photo, promoted: boolean, value: number) {
+  await composed();
   const accepted = photo.state();
   const rollbackCaches = cachesOf(photo.layer());
   expect(rollbackCaches.length).toBeGreaterThan(0);
@@ -232,6 +249,7 @@ async function holdUndo(photo: Photo, promoted: boolean, value: number) {
     navigation = photo.api().history.undo();
   });
   await settle();
+  await parked();
   expect(photo.pending()).toBe(true);
   expect(photo.state().historyIndex).toBe(accepted.historyIndex - 1);
 
@@ -332,6 +350,7 @@ describe('a promotion published while an Undo is held', () => {
     await photo.stroke(30);
     expect(closesOf(rollbackCaches)).toEqual(rollbackCaches.map(() => 1));
     await resume();
+    await composed(); // the stroke's composition was queued behind the held Undo and starts only now
     expect(photo.pending()).toBe(false);
     expect(bytesOf(photo.layer().tmpCanvas ?? photo.layer().bitmap)).toEqual(paint(30));
     photo.unmount();
@@ -421,6 +440,7 @@ async function undoneWhileAppending(photo: Photo, refusedFirst: boolean) {
         for (const { go } of append) go();
       });
       await settle();
+      await composed();
     },
   };
 }
@@ -489,10 +509,12 @@ describe('PEWORK-297 review additions: a second navigation while one is composin
   /** Undo from the accepted state, held in the compositor; returns the parked requests and the navigation. */
   async function parkUndo(photo: Photo) {
     let navigation!: Promise<void>;
+    const composes = !pageView().heavyHeld(); // behind a held composition, this Undo asks for no bitmap
     await act(async () => {
       navigation = photo.api().history.undo();
     });
     await settle();
+    if (composes) await parked();
     return { navigation, requests: factory.parked.splice(0) };
   }
   const releaseAll = (requests: { go: () => void }[], navigation: Promise<void>) =>
@@ -660,8 +682,7 @@ describe('PEWORK-297 review additions: a second navigation while one is composin
     await act(async () => {
       navigation = photo.api().history.undo();
     });
-    await settle();
-    expect(requests.length).toBeGreaterThan(0);
+    await parked(() => requests);
     await act(async () => {
       for (const request of requests.splice(0)) request.fail(new Error('createImageBitmap rejected'));
       await navigation;
@@ -686,7 +707,7 @@ describe('PEWORK-297 review additions: a second navigation while one is composin
     await act(async () => {
       b = photo.api().history.undo();
     });
-    await settle();
+    await parked(() => requests);
     const bRequests = requests.splice(0);
     let a!: Promise<void>;
     await act(async () => {
@@ -694,7 +715,6 @@ describe('PEWORK-297 review additions: a second navigation while one is composin
     });
     await settle();
     expect(requests).toEqual([]); // the newer Undo asked for no bitmap: B holds the page
-    expect(bRequests.length).toBeGreaterThan(0);
     factory.holding = false;
     await act(async () => {
       await a;
