@@ -160,6 +160,11 @@ const REVIEWED = {
       'Pure adapter tests over injected transport callbacks and deterministic in-memory messages; the test performs no filesystem, network or subprocess operations.',
     patterns: ``,
   },
+  'ci-draft-defer.test.mjs': {
+    scope:
+      'Runs the validate-dispatch step of ci.yml under bash. Its only file is the step output file, inside a unique OS temporary directory removed after each test; the step runs no git or network command for the events given.',
+    patterns: `subprocess:spawnSync=2 filesystem-write:rmSync=1 filesystem-write:mkdtempSync=1 filesystem-write:writeFileSync=1`,
+  },
   'ci-local-composite-failure.test.mjs': {
     scope:
       'Disposable repository trees under unique OS temporary directories, removed after each test; every file, directory and symbolic link is created inside such a tree (the links point at a second disposable tree, to prove an escape is refused); the inspector only reads them and never executes anything. The real workflow test only reads this repository ci.yml.',
