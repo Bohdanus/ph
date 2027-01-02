@@ -194,4 +194,20 @@ describe('CropToolArea composition guide sample (PEWORK-2331)', () => {
 
     expect(area.stroke()).toBe(guideOver(DARK));
   });
+
+  it.fails('never shows the last photo once the next one is painted after the sample frame', () => {
+    const area = mount();
+    runFrames();
+
+    h.documentId = 'photo-b';
+    area.repaint();
+    runFrames();
+    pixels = DARK;
+    markPaintedDocument(h.canvas.current!, 'photo-b');
+    area.repaint();
+    runFrames();
+
+    // Nothing here asks the sampler to run again, so neutral is as good as the new photo's colour.
+    expect([NEUTRAL, guideOver(DARK)]).toContain(area.stroke());
+  });
 });
