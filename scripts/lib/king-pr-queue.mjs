@@ -10,7 +10,9 @@
 //   coverage: {repository, number, headSha, baseSha, acquiredAt, outcome: 'complete'|'no-handoff',
 //     receipt: {id, readRange: {repository, number, headSha, baseSha, complete: true}}}
 // naming this exact head and base and this acquisition. 'no-handoff' says none was observed and goes with a row
-// without one; 'complete' goes with a row that has one. Any other PR is unknown and none of its facts count.
+// without one; 'complete' goes with a row that has one. A handoff that is neither absent, null nor an object, or a
+// field this module and the classifier do not know, is no observation either. Any other PR is unknown and none of
+// its facts count. An input whose PR list may be truncated can hide a PR of any priority.
 //
 // A covered row may also carry these caller-checked facts about its PR:
 //   priority: 'P0'..'P3'
@@ -24,6 +26,8 @@
 // or ready. GitHub's check rollup can veto a green receipt but cannot stand in for one, because it does not
 // say which checks are required. A review, finding or CI failure counts only for the exact head, scope and
 // base it names, and publish-ready also needs that base to be the tip of both mains.
+// A finding about this head that lacks its base, scope or receipt makes the row unknown. One recorded against an
+// earlier base keeps the head from becoming ready until the caller confirms it on this base or stops sending it.
 // ready-handoff (a reviewed draft whose handoff says finished: true) and publish-ready name a next step for
 // whoever is authorised to take it. Neither grants permission to mark ready, merge or publish, and both need a
 // handoff scope. publish-ready also needs the tree the green run checked (ci.mergeTree).
@@ -56,6 +60,10 @@ const UNVERIFIED = new Set([UNREAD, 'conflicting-pr-records']);
 /** Reasons of an unknown row that no answer can turn into work at the same head while the reason stands. */
 const NEVER_ACTIONABLE = new Set(['main-tips-differ']);
 const SHA = /^[0-9a-f]{40}$/;
+/** What an evidence row may hold: the facts read here and those of the classifier, which shares the input. */
+const EVIDENCE_KEYS = new Set(
+  'number coverage priority handoff review finding ci blocked delivery observedHeadSha kind ancestry lead'.split(' ')
+);
 const SCOPE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const ITEM_KEYS = ['number', 'code', 'attempt', 'lane', 'priority', 'headSha', 'baseSha', 'scope', 'tree'];
 const ALTERNATIVES = 4;
@@ -109,15 +117,30 @@ function covers(row, pr, acquiredAt) {
     at.headSha === pr.headSha &&
     at.baseSha === pr.baseSha;
   const coverage = row?.coverage;
+  if (!names(coverage) || !Object.keys(row).every((key) => EVIDENCE_KEYS.has(key))) return false;
+  const none = row.handoff === undefined || row.handoff === null;
   return (
-    names(coverage) &&
+    (none || typeof row.handoff === 'object') &&
     STAMP.test(coverage.acquiredAt ?? '') &&
     Date.parse(coverage.acquiredAt) === acquiredAt &&
-    coverage.outcome === (row.handoff ? 'complete' : 'no-handoff') &&
+    coverage.outcome === (none ? 'no-handoff' : 'complete') &&
     isText(coverage.receipt?.id) &&
     names(coverage.receipt.readRange) &&
     coverage.receipt.readRange.complete === true
   );
+}
+
+/** What a finding says about this head and scope, or null when it is about another head or scope. */
+function findingState(finding, pr, scope) {
+  if (finding === undefined || finding === null) return null;
+  const incomplete = 'finding-incomplete';
+  if (!SHA.test(finding.headSha ?? '')) return incomplete;
+  if (finding.headSha !== pr.headSha) return null;
+  const named = finding.scope ?? null;
+  if (named === null ? scope !== null : typeof named !== 'string' || !SCOPE_ID.test(named)) return incomplete;
+  if (named !== scope) return null;
+  if (!isText(finding.receipt) || !SHA.test(finding.baseSha ?? '')) return incomplete;
+  return finding.baseSha === pr.baseSha ? 'confirmed-finding' : 'finding-for-another-base';
 }
 
 /** Lane and reason of one exact head. The first matching rule wins. */
@@ -153,20 +176,18 @@ function laneFor({ pr, facts, markerCards, cardsComplete, checks, mergeable, tip
   const reviewsThisHead = review?.headSha === head && (review.scope ?? null) === scope && isText(review.receipt);
   // An independent review of this exact head, scope and base.
   const reviewHolds = reviewsThisHead && independent && review.baseSha === pr.baseSha;
-  const found =
-    finding?.headSha === head &&
-    (finding.scope ?? null) === scope &&
-    finding.baseSha === pr.baseSha &&
-    isText(finding.receipt);
+  const defect = findingState(finding, pr, scope);
+  if (defect === 'finding-incomplete') return ['unknown', defect];
   const redOnThisBase =
     ci?.headSha === head && ci.baseSha === pr.baseSha && ci.state === 'attributable-red' && isText(ci.receipt);
-  const repair = found
-    ? 'confirmed-finding'
-    : reviewHolds && review.verdict === 'changes'
-      ? 'review-changes'
-      : redOnThisBase
-        ? 'attributable-ci-failure'
-        : null;
+  const repair =
+    defect === 'confirmed-finding'
+      ? defect
+      : reviewHolds && review.verdict === 'changes'
+        ? 'review-changes'
+        : redOnThisBase
+          ? 'attributable-ci-failure'
+          : null;
   if (repair) {
     return pr.headRepository === REPOSITORY ? ['needs-repair', repair] : ['blocked-draft', 'repair-head-in-fork'];
   }
@@ -174,6 +195,8 @@ function laneFor({ pr, facts, markerCards, cardsComplete, checks, mergeable, tip
     const revised = review && (review.headSha !== head || (reviewer !== null && !independent));
     return ['needs-review', revised ? 'delta-review' : 'review'];
   }
+  // A new review and run do not answer a defect recorded on this same head.
+  if (defect) return ['unknown', defect];
   if (pr.draft) {
     if (handoff.finished !== true) return ['blocked-draft', 'draft-ready-check'];
     return scope === null ? ['blocked-draft', 'handoff-scope-missing'] : ['ready-handoff', 'reviewed-finished-draft'];
@@ -237,8 +260,9 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
 
   const reasons = [];
   if (!fresh) reasons.push('snapshot-not-fresh');
-  if (!Number.isSafeInteger(input.pullRequestLimit) || input.pullRequests.length >= input.pullRequestLimit)
-    reasons.push('pull-request-list-may-be-truncated');
+  const unlistedPullRequestsPossible =
+    !Number.isSafeInteger(input.pullRequestLimit) || input.pullRequests.length >= input.pullRequestLimit;
+  if (unlistedPullRequestsPossible) reasons.push('pull-request-list-may-be-truncated');
   if (!cardsComplete) reasons.push('card-list-incomplete');
   if (conflicts.size) reasons.push('conflicting-pull-request-records');
   if (input.evidenceInventoryComplete !== true) reasons.push('evidence-inventory-incomplete');
@@ -293,6 +317,7 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
     repository: REPOSITORY,
     acquiredAt: Number.isNaN(acquiredAt) ? null : new Date(acquiredAt).toISOString(),
     inventoryComplete,
+    unlistedPullRequestsPossible,
     reasons,
     counts: inventoryComplete
       ? {
@@ -321,7 +346,7 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
  * attempt?, priority, ageMinutes, eligible, root?}], or null when it was not read; only `eligible: true` is work.
  * freeAgents: the workers actually free, or null. lastLane/consecutive: this tier's recent picks. rootUnstaffed:
  * the P0 root lacks a worker. inventoryComplete: both queues were read in full, so counts and ages may show
- * pressure.
+ * pressure. unlistedPossible: the PR list may be truncated (the report's unlistedPullRequestsPossible).
  *
  * Order: P0 beats anything that is not P0. A known review priority beats a lower or unknown implementation
  * priority. A known higher implementation priority beats the review, except that a review of unknown priority is
@@ -334,7 +359,8 @@ export function projectReviewQueue(input, { now = Date.now() } = {}) {
  *
  * A P0 implementation is let through whatever the review queue hides. Otherwise the answer is unknown when
  * there is no actionable review and the queue is incomplete or stale, or when an unknown row, taken as work,
- * would turn the advice into review. A row whose evidence was not covered is taken as possible P0 work.
+ * would turn the advice into review. A row whose evidence was not covered, and any PR the list may have left out,
+ * is taken as possible P0 work.
  */
 export function chooseNextWork({
   reviews,
@@ -344,6 +370,7 @@ export function chooseNextWork({
   consecutive = 0,
   rootUnstaffed = false,
   inventoryComplete = false,
+  unlistedPossible = false,
 }) {
   const pick = (next, reason, item) => ({
     next,
@@ -415,6 +442,7 @@ export function chooseNextWork({
       ...(UNVERIFIED.has(row.reason) && { priority: 'P0' }),
       ageMinutes: row.ageMinutes ?? Number.MAX_SAFE_INTEGER,
     }));
+  if (unlistedPossible) hidden.push({ lane: 'unknown', priority: 'P0', ageMinutes: Number.MAX_SAFE_INTEGER });
   const possible = decide([...actionable, ...hidden].sort(byUrgency));
   return !DELIVERY_NEXT.has(advice.next) && DELIVERY_NEXT.has(possible.next)
     ? pick('unknown', 'review-queue-unknown')

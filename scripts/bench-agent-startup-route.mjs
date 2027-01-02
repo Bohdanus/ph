@@ -176,9 +176,11 @@ if (args.has('--queue-lib')) {
   const tip = 'a'.repeat(40);
   const now = Date.parse('2027-01-02T12:00:00Z');
   const numbers = Array.from({ length: 160 }, (_, i) => i + 1);
+  const identity = (n) => ({ repository: 'Bohdanus/ph', number: n, headSha: sha(n), baseSha: tip });
   const report = projectReviewQueue(
     {
       acquiredAt: '2027-01-02T12:00:00Z',
+      evidenceInventoryComplete: true,
       originTip: tip,
       mirrorTip: tip,
       pullRequestLimit: 200,
@@ -200,6 +202,12 @@ if (args.has('--queue-lib')) {
       })),
       evidence: numbers.map((n) => ({
         number: n,
+        coverage: {
+          ...identity(n),
+          acquiredAt: '2027-01-02T12:00:00Z',
+          outcome: 'complete',
+          receipt: { id: 'bench-' + n, readRange: { ...identity(n), complete: true } },
+        },
         handoff: { headSha: sha(n), at: '2027-01-02T11:00:00Z', writer: 'released', deltaAuthors: ['author-1'] },
       })),
     },

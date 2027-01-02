@@ -219,7 +219,55 @@ describe('PR review queue lanes', () => {
       'finding that names no base',
       { handoff: handoff(), finding: { headSha: head, receipt: 'r' } },
       {},
-      'needs-review:review',
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding that names no base',
+      { ...ready, finding: { headSha: head, scope: 's1', receipt: 'r' } },
+      {},
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding without a receipt',
+      { ...ready, finding: { headSha: head, baseSha: tip, scope: 's1' } },
+      {},
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding without the handoff scope',
+      { ...ready, finding: { headSha: head, baseSha: tip, receipt: 'r' } },
+      {},
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding that names no head',
+      { ...ready, finding: { baseSha: tip, scope: 's1', receipt: 'r' } },
+      {},
+      'unknown:finding-incomplete',
+    ],
+    [
+      'reviewed and green with a finding from an earlier base',
+      { ...ready, finding: { headSha: head, baseSha: sha(2), scope: 's1', receipt: 'r' } },
+      {},
+      'unknown:finding-for-another-base',
+    ],
+    [
+      'finished draft with a finding from an earlier base',
+      { ...finished, finding: { headSha: head, baseSha: sha(2), scope: 's1', receipt: 'r' } },
+      { isDraft: true },
+      'unknown:finding-for-another-base',
+    ],
+    [
+      'reviewed and green with a finding about an earlier head',
+      { ...ready, finding: { headSha: sha(2), baseSha: tip, scope: 's1', receipt: 'r' } },
+      {},
+      'publish-ready:reviewed-and-green',
+    ],
+    [
+      'reviewed and green with a finding about another scope',
+      { ...ready, finding: { headSha: head, scope: 's2' } },
+      {},
+      'publish-ready:reviewed-and-green',
     ],
     [
       'finding about this head and base',
@@ -788,6 +836,51 @@ describe('evidence completeness', () => {
     assert.equal(report.counts, null);
     const advice = advise(report);
     assert.deepEqual([advice.next, advice.item.number, advice.item.lane], ['review', 1, 'needs-repair']);
+  });
+
+  it('takes a truncated PR list as possibly hiding P0 work, but not one that is merely uncounted', () => {
+    const evidence = [{ number: 1, priority: 'P3', handoff: handoff() }];
+    for (const pullRequestLimit of [1, undefined]) {
+      const report = project(input({ evidence, pullRequestLimit }));
+      assert.equal(report.unlistedPullRequestsPossible, true);
+      const unlisted = { unlistedPossible: report.unlistedPullRequestsPossible };
+      assert.deepEqual(advise(report, unlisted), unknownAdvice);
+      assert.deepEqual(advise(report, { ...unlisted, implementations: [] }).next, 'review');
+      const urgent = [{ ...implementations[0], priority: 'P0' }];
+      assert.equal(advise(report, { ...unlisted, implementations: urgent }).next, 'implementation');
+      let stdout = '';
+      const value = input({ evidence, pullRequestLimit, demand: { implementations, unlistedPossible: false } });
+      run(['--queue', '-'], {
+        readInput: () => JSON.stringify(value),
+        now: () => NOW,
+        stdout: { write: (chunk) => (stdout += chunk) },
+        stderr: { write: () => {} },
+      });
+      assert.match(stdout, /^next: unknown \(review-queue-unknown\)$/m);
+    }
+    const uncounted = project(input({ evidence, cards: undefined }));
+    assert.equal(uncounted.unlistedPullRequestsPossible, false);
+    assert.equal(uncounted.inventoryComplete, false);
+  });
+
+  it.each([
+    ['false', { handoff: false }],
+    ['zero', { handoff: 0 }],
+    ['empty text', { handoff: '' }],
+    ['under a misspelled key', { handof: handoff() }],
+  ])('does not take a handoff sent as %s for an observed absence', (_label, facts) => {
+    for (const outcome of ['no-handoff', 'complete']) {
+      const evidence = [covered(pull(), facts, { outcome })];
+      const report = project(bare({ evidenceInventoryComplete: true, evidence }));
+      assert.equal(report.rows[0].reason, 'evidence-not-covered');
+      assert.deepEqual(advise(report), unknownAdvice);
+    }
+  });
+
+  it('takes a null handoff and the classifier fields of a shared input', () => {
+    const facts = { handoff: null, observedHeadSha: head, kind: 'implementation' };
+    const evidence = [covered(pull(), facts, { outcome: 'no-handoff' })];
+    assert.equal(project(bare({ evidenceInventoryComplete: true, evidence })).inventoryComplete, true);
   });
 
   it('takes a PR with conflicting records as possible P0 work', () => {

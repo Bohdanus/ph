@@ -112,6 +112,7 @@ export function run(argv = process.argv.slice(2), io = { stdout: process.stdout,
           ...input.demand,
           reviews: report.rows,
           inventoryComplete: report.inventoryComplete,
+          unlistedPossible: report.unlistedPullRequestsPossible,
         });
       }
       const text =
