@@ -16,13 +16,9 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
   const [jpegQuality, setJpegQuality] = useState(DEFAULT_JPEG_QUALITY);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
-  // Answers a second press or a dismissal that arrives before `saving` has been drawn, and Escape, which no disabled
-  // control can stop.
+  // Answers a second press or an edit that arrives before `saving` has been drawn. Dismissal stays open throughout,
+  // so that an encode that never returns cannot trap the user here.
   const submittingRef = useRef(false);
-
-  const requestClose = () => {
-    if (!submittingRef.current) onClose();
-  };
 
   const handleSave = async () => {
     if (submittingRef.current) return;
@@ -49,7 +45,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
   // Focus ownership — mount focus, the three containment arms, the Tab wrap and the
   // restore on unmount — lives in one shared hook; see its module comment for why the
   // dialog has to own its keyboard at all.
-  const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: requestClose });
+  const { panelRef, handleKeyDown } = useDialogFocusContainment({ onEscape: onClose });
 
   return (
     <div
@@ -63,7 +59,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
     >
       <div
         className="fixed inset-0 bg-black bg-opacity-25 transition-opacity"
-        onClick={requestClose}
+        onClick={saving ? undefined : onClose}
         data-testid="save-dialog-backdrop"
       />
       <div className="relative mx-auto my-6 w-full max-w-lg px-4">
@@ -74,7 +70,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
             </h2>
             <button
               className="ml-auto border-0 bg-transparent p-1 text-3xl font-semibold leading-none text-black opacity-50 outline-none hover:opacity-100 focus:outline-none dark:text-white"
-              onClick={requestClose}
+              onClick={onClose}
               disabled={saving}
               data-testid="save-dialog-close-button"
             >
@@ -177,7 +173,7 @@ const SaveDialog = ({ proposedName, onClose, onSave }: SaveDialogProps) => {
             <button
               className={DIALOG_SECONDARY_BUTTON}
               type="button"
-              onClick={requestClose}
+              onClick={onClose}
               disabled={saving}
               data-testid="save-dialog-cancel-button"
             >

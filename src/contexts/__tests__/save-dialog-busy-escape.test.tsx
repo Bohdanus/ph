@@ -1,5 +1,6 @@
-// PEWORK-2254: Escape while a save is encoding must not close the dialog under it. The real providers and entry point are
-// mounted; the encoder and the download are stood in.
+// PEWORK-2254: Escape while a save is encoding dismisses the dialog, and the encode it leaves behind keeps its claim, marks
+// nothing saved and closes no newer dialog. The real providers and entry point are mounted; the encoder and the download
+// are stood in.
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { useLayoutEffect } from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -90,31 +91,40 @@ beforeEach(async () => {
 
 afterEach(cleanup);
 
-it('holds the dialog and the typed name through Escape while the encoder runs, then saves once', async () => {
+const pressSave = () => fireEvent.keyDown(document.body, { key: 's', code: 'KeyS', ctrlKey: true });
+const submit = () => fireEvent.click(screen.getByTestId('save-dialog-submit-button'));
+
+it.each(['the filename field', 'the page'])('dismisses on Escape from %s while the encoder runs', async (from) => {
   let encode!: (bytes: ArrayBuffer) => void;
   vi.mocked(savePsd).mockReturnValue(
     new Promise<ArrayBuffer>((resolve) => {
       encode = resolve;
     })
   );
-  fireEvent.keyDown(document.body, { key: 's', code: 'KeyS', ctrlKey: true });
+  pressSave();
   fireEvent.change(await screen.findByLabelText('Format'), { target: { value: 'psd' } });
   fireEvent.change(filename(), { target: { value: 'kept' } });
-  fireEvent.click(screen.getByTestId('save-dialog-submit-button'));
+  submit();
   await waitFor(() => expect(vi.mocked(savePsd)).toHaveBeenCalledTimes(1));
 
-  fireEvent.keyDown(filename(), { key: 'Escape' });
-  fireEvent.keyDown(document.body, { key: 'Escape' });
+  fireEvent.keyDown(from === 'the page' ? document.body : filename(), { key: 'Escape' });
   await flush();
-
-  expect(dialog()).not.toBeNull();
-  expect(filename().value).toBe('kept');
+  expect(dialog()).toBeNull();
   expect(saved()).toEqual({ fileName: '', unsaved: true });
+
+  // The encode left behind still holds the editor, so a second dialog cannot start another one.
+  pressSave();
+  fireEvent.change(await screen.findByLabelText('Format'), { target: { value: 'psd' } });
+  fireEvent.change(filename(), { target: { value: 'second' } });
+  vi.spyOn(console, 'error').mockImplementation(() => {});
+  submit();
+  await flush();
+  expect(screen.getByTestId('save-dialog-error').textContent).toContain('Save refused');
+  expect(vi.mocked(savePsd)).toHaveBeenCalledTimes(1);
 
   await act(async () => encode(new ArrayBuffer(8)));
   await flush();
-
-  expect(vi.mocked(downloadBlob)).toHaveBeenCalledTimes(1);
-  expect(saved()).toEqual({ fileName: 'kept', unsaved: false });
-  expect(dialog()).toBeNull();
+  expect(filename().value).toBe('second');
+  expect(saved()).toEqual({ fileName: '', unsaved: true });
+  vi.restoreAllMocks();
 });
