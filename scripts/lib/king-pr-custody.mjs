@@ -339,7 +339,7 @@ function repeats(entry, { input, agent, attempt, seen, scope, recovery }) {
   );
 }
 
-function handoff({ input, agent, now, key, number, scope, parent, entry }) {
+function handoff({ input, agent, now, key, number, scope, parent, entry, pr }) {
   const seen = observation(input.observed);
   const parentAttempt = count(input.parentAttempt, 'parent attempt');
   if (!parent) return refused('parent-card-missing');
@@ -360,12 +360,17 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
   if (previous && !released(entry) && !recovery) return refused('custody-unknown');
   const moved = previous && (previous.head !== seen.head || previous.tree !== seen.tree);
   // A parent in Review says who wrote, not who may write. It can be told that its handoff landed; anything else
-  // takes the parent back, or a stated recovery where no writer has given a record back since.
-  if (parent.state === 'Review') {
+  // takes the parent back, or a stated recovery of the author's own unreleased work.
+  const fromReview = parent.state === 'Review';
+  if (fromReview) {
     const back = previous && released(entry);
     if (back && repeats(entry, { input, agent, attempt: parentAttempt, seen, scope, recovery }))
       return done(entry.code);
-    if (back || !recovery) return refused('claim-first');
+    if (back || !recovery || (previous && previous.actor !== agent)) return refused('claim-first');
+    // The record gives the PR's branch back, so no scope may have a writer or a head that nobody has recorded.
+    if (pr.parentActive || pr.entries.some((one) => ACTIVE.has(one.state))) return refused('writer-active');
+    const { candidate } = pr;
+    if (candidate && (candidate.head !== seen.head || candidate.tree !== seen.tree)) return refused('claim-first');
   }
   // Only a writer changes the head: the author by holding the parent again, anyone else by claiming.
   if (moved && parent.state !== 'In progress') return refused('claim-first');
@@ -404,18 +409,21 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
   const about = text(input.about, 'about').replace(/\s+/g, ' ').trim();
   const keyLine = 'PR-Intake-Key: ' + key;
   // The state planned from, rechecked under the lock: a plan made while holding the parent does not outlive that.
-  const live = parent.state === 'In progress' ? ' and p.claimed_until > now()' : '';
-  const parentHeld = `exists (select 1 from work_items p where p.code = ${literal(parent.code)} and p.owner_agent_id = ${literal(agent)}::uuid and p.attempt = ${parentAttempt} and p.state = ${literal(parent.state)}${live})`;
+  // A recovery from Review holds no lease, so the PR's cards and other parents must also still be as read.
+  const held = `p.code = ${literal(parent.code)} and p.owner_agent_id = ${literal(agent)}::uuid and p.attempt = ${parentAttempt} and p.state = ${literal(parent.state)}`;
+  const parentHeld = [
+    `exists (select 1 from work_items p where ${held}${fromReview ? '' : ' and p.claimed_until > now()'})`,
+    ...(fromReview ? [printsSql(pr.prefix, pr.entries)] : []),
+    ...(fromReview && pr.codes.length ? [noActiveParentSql(pr.codes)] : []),
+  ].join('\n  and ');
   const head = `PR-Intake-Head: ${key}@${seen.head}`;
 
   let write;
   if (entry) {
     write = [
-      // A custody card whose lease ran out is still stored as claimed until somebody releases it.
-      'select release_expired_leases();',
       `update work_items set ${append([head, line])},`,
       `  evidence = case when ${hasLineSql(NOT_FOR_PICKUP, "coalesce(evidence, '')")} then evidence else concat_ws(E'\\n', evidence, ${literal(NOT_FOR_PICKUP)}) end`,
-      `where code = ${literal(entry.code)} and state = 'Proposed' and attempt = ${entry.attempt} and ${isLast(CUSTODY, entry.custody.line)} and ${parentHeld};`,
+      `where code = ${literal(entry.code)} and state = 'Proposed' and attempt = ${entry.attempt} and ${isLast(CUSTODY, entry.custody.line)} and ${parentHeld}`,
     ];
   } else {
     const priority = input.priority ?? 'P2';
@@ -434,16 +442,25 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
     write = [
       'insert into work_items (title, body, evidence, state, created_by, lane)',
       `select ${literal(title)}, ${literal(body)}, ${literal(NOT_FOR_PICKUP)}, 'Proposed', ${literal(agent)}::uuid, 'Orchestration / delivery'`,
-      `where ${parentHeld} and not exists (select 1 from work_items w where ${hasLineSql(keyLine, 'w.body')});`,
+      `where ${parentHeld} and not exists (select 1 from work_items w where ${hasLineSql(keyLine, 'w.body')})`,
     ];
   }
+  // The author stops writing only in the statement that writes the record. Replayed, after the parent was taken back
+  // too, it writes nothing and so moves nothing. A parent planned from Review is not moved at all.
+  const stored = fromReview
+    ? [...write, ';']
+    : [
+        'with written as (',
+        ...write,
+        'returning code)',
+        `select (transition_work_item_fenced(p.code, ${literal(agent)}::uuid, 'Review', p.attempt)).state`,
+        `from work_items p, written where ${held};`,
+      ];
   return planned(entry?.code, { custody: line, parentState: 'Review' }, [
     LOCK,
-    ...write,
-    // The author stops writing only once the record is there.
-    `select (transition_work_item_fenced(code, ${literal(agent)}::uuid, 'Review', attempt)).state from work_items`,
-    `where code = ${literal(parent.code)} and owner_agent_id = ${literal(agent)}::uuid and attempt = ${parentAttempt} and state = 'In progress'`,
-    `  and exists (select 1 from work_items c where ${hasLineSql(keyLine, 'c.body')} and ${isLast(CUSTODY, line, 'c.body')});`,
+    // A custody card whose lease ran out is still stored as claimed until somebody releases it.
+    ...(entry ? ['select release_expired_leases();'] : []),
+    ...stored,
     readback(`code = ${literal(parent.code)} or ${hasLineSql(keyLine, 'body')}`),
   ]);
 }

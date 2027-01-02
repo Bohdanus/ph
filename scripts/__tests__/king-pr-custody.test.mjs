@@ -676,6 +676,83 @@ describe('a handoff from a parent in Review', () => {
     await rows(first.sql);
     expect(await childCode()).toEqual([]);
   });
+
+  const custodyLines = async (code) => (await item(code)).body.split('PR-Intake-Custody: ').length - 1;
+
+  it.each([
+    ['the first record', false, 'In progress'],
+    ['a later record', true, 'In progress'],
+    ['a recovery planned from Review', false, 'Review'],
+  ])('leaves a parent taken back alone when %s is replayed', async (_, later, from) => {
+    if (later) {
+      await handOff();
+      await toParent('In progress');
+    }
+    if (from === 'Review') await toParent('Review');
+    const fields = { proof: 'vitest brush: 5 passed', ...(from === 'Review' && { recovery: 'legacy Review' }) };
+    const first = await plan('handoff', AUTHOR, handoffFields(fields));
+    await apply(first);
+    await toParent('In progress');
+    const [child] = await childCode();
+    const before = await item(child);
+    const replayed = await rows(first.sql);
+    expect(replayed.find((row) => row.code === PARENT).state).toBe('In progress');
+    expect(await item(child)).toEqual(before);
+    await find();
+    expect((await plan('claim', ONE)).reasons).toEqual(['writer-active']);
+  });
+
+  it.each([
+    ['ran out', (child) => expireLease(child)],
+    [
+      'was put back',
+      (child) => db.query("select * from transition_work_item_fenced($1, $2, 'Proposed', 2)", [child, TWO]),
+    ],
+  ])('does not recover over a reviewer record when a later claim %s', async (_, end) => {
+    const child = await reviewerHolds();
+    await find(TWO, 'PEMSG-2: preview lost on resize');
+    await apply(await plan('claim', TWO));
+    await end(child);
+    const refusal = await plan('handoff', AUTHOR, handoffFields({ recovery: 'two silent' }));
+    expect(refusal.reasons).toEqual(['claim-first']);
+    expect(await custodyLines(child)).toBe(2);
+  });
+
+  it('records no new scope from Review while the PR has a writer or an unrecorded head', async () => {
+    const first = remoteHead();
+    const child = await handOff();
+    await find();
+    const next = () => plan('handoff', AUTHOR, handoffFields({ scopeId: 'next', recovery: 'second scope' }));
+    const stale = await next();
+    expect(stale.status).toBe('planned');
+    await apply(await plan('claim', ONE));
+    expect((await next()).reasons).toEqual(['writer-active']);
+    // Planned before the reviewer claimed, so only the statement itself can see it.
+    await rows(stale.sql);
+    expect(await childCode()).toEqual([child]);
+
+    sync('one');
+    commit('one', 'brush.txt', 'pushed, never released');
+    push('one');
+    await expireLease(child);
+    expect(observe({}, first).headSha).not.toBe(first);
+    expect((await next()).reasons).toEqual(['claim-first']);
+    await rows(stale.sql);
+    expect(await childCode()).toEqual([child]);
+  });
+
+  it('records no new scope from Review while the parent of another scope is held', async () => {
+    await authorHolds(OTHER);
+    await apply(await plan('handoff', AUTHOR, handoffFields(), { parent: OTHER }));
+    const next = () => plan('handoff', AUTHOR, handoffFields({ scopeId: 'next', recovery: 'second scope' }));
+    await toParent('Review');
+    const stale = await next();
+    expect(stale.status).toBe('planned');
+    await db.query("select * from transition_work_item_fenced($1, $2, 'In progress', 1)", [OTHER, AUTHOR]);
+    expect((await next()).reasons).toEqual(['writer-active']);
+    await rows(stale.sql);
+    expect((await childCode()).length).toBe(1);
+  });
 });
 
 describe('scopes of one PR share its branch', () => {
