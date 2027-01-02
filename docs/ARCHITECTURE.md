@@ -454,9 +454,12 @@ canvas whose first putting back ended `left` (it belongs to a successor) is not 
 command, one that was marked while `kept` stays marked when it later ends `left` or the copy is
 given up (its pixels are unknown), and another canvas is never touched.
 `isPaintedForOtherDocument` already treats an unavailable canvas as no document's pixels, which
-covers the readers that ask it (the wand, quick selection, the lasso, display sampling,
-thumbnails); the readers that take an unmarked canvas as benign (copy, cut, layer via copy,
-merge, save) ask `presentationUnavailable`, the one question, when History is activated (P6.6).
+covers the readers that ask it (the wand, quick selection, the lasso, display sampling, and the
+clipboard's Copy and Layer via Copy, whose one admission of the canvas it is). The thumbnail copy
+asks for a positive mark of the live photo, which an unavailable canvas never has. A reader that
+takes an unmarked canvas as benign and asks only for the mark of another photo (merge's
+foreign-paint check in `useLayer.ts`, the Crop tool's guide-colour sample) asks
+`presentationUnavailable`, the one question, when History is activated (P6.6).
 Activation also owes the way out: the accepted path of the host and the display repaint must end
 an unavailability through `acceptPaintedPresentation` (a legacy mark or repaint cannot), with an
 owner's judge that also accepts a paint of a later lifetime or activation of the same element,

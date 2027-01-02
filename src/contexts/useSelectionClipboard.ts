@@ -1,7 +1,7 @@
 import { pageView, type HeavyRelease } from './open-physical-scope.ts';
 import { useLayoutEffect, useRef } from 'react';
 import type { Pos, Selection, SelectionClipboard, Size } from './general-types.ts';
-import { paintedDocument } from './painted-document.ts';
+import { isPaintedForOtherDocument } from './painted-document.ts';
 import { useStore } from './StoreContext.tsx';
 import { refuseWhileDocumentGestureOpen } from '../hooks/document-gesture.ts';
 import { useLayers } from './useLayer.ts';
@@ -321,8 +321,9 @@ export const useSelectionClipboard = () => {
       !isDocumentRequestCurrent({ documentId: renderedDocumentId, documentRevision: renderedDocumentRevision })
     )
       return false;
-    const paint = paintedDocument(canvas);
-    return paint === null || paint.documentId === renderedDocumentId;
+    // Another photo's paint, and a canvas that says it cannot be read as the accepted presentation (a History command that could not
+    // put its old pixels back), are refused alike; an unmarked canvas keeps the behaviour it always had.
+    return !isPaintedForOtherDocument(canvas, renderedDocumentId);
   }
 
   function copySelectionSnapshot(
