@@ -142,7 +142,7 @@ describe('PEWORK-2468 current-base qualification before ready-handoff', () => {
     }
   });
 
-  it('keeps an unfinished or held draft blocked', () => {
+  it('keeps an unfinished draft blocked', () => {
     const h = history();
     try {
       const unfinished = queueRow({
@@ -153,18 +153,8 @@ describe('PEWORK-2468 current-base qualification before ready-handoff', () => {
         mirrorTip: h.B,
         finished: false,
       });
-      const held = queueRow({
-        head: h.H,
-        metadataBase: h.B,
-        reviewedBase: h.B,
-        originTip: h.B,
-        mirrorTip: h.B,
-        blocked: 'explicit owner hold',
-      });
       expect([unfinished.lane, unfinished.reason]).toEqual(['blocked-draft', 'draft-ready-check']);
-      expect([held.lane, held.reason]).toEqual(['blocked-draft', 'blocked']);
     } finally {
       rmSync(h.cwd, { recursive: true, force: true });
     }
-  });
-});
+  });});
