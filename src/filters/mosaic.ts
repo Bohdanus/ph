@@ -58,6 +58,12 @@ export function mosaic(image: MosaicImage, cellSize: number, mask?: Uint8Array |
   if (width === 0 || height === 0) return { width, height, data: new Uint8ClampedArray(0) };
 
   const out = new Uint8ClampedArray(data.length);
+  // Unmasked, every pixel of a cell gets the same four bytes, so whole rows are filled as packed words. Both views
+  // are over the same byte order, so no endianness is assumed.
+  const packed = mask === undefined && Object.getPrototypeOf(data) === Uint8ClampedArray.prototype;
+  const words = packed ? new Uint32Array(out.buffer) : null;
+  const cell = new Uint8ClampedArray(4);
+  const cellWord = new Uint32Array(cell.buffer);
   for (let cy = 0; cy < height; cy += cellSize) {
     const yEnd = Math.min(height, cy + cellSize);
     for (let cx = 0; cx < width; cx += cellSize) {
@@ -79,6 +85,22 @@ export function mosaic(image: MosaicImage, cellSize: number, mask?: Uint8Array |
       }
       const alpha = Math.floor((sa + Math.floor(n / 2)) / n);
       const half = Math.floor(sa / 2);
+      if (words) {
+        if (sa !== 0) {
+          cell[0] = Math.floor((sr + half) / sa);
+          cell[1] = Math.floor((sg + half) / sa);
+          cell[2] = Math.floor((sb + half) / sa);
+          cell[3] = alpha;
+        }
+        for (let y = cy; y < yEnd; y++) {
+          const start = y * width + cx;
+          const end = y * width + xEnd;
+          // A fully transparent cell keeps each pixel's own hidden colour.
+          if (sa === 0) out.set(data.subarray(start * 4, end * 4), start * 4);
+          else words.fill(cellWord[0], start, end);
+        }
+        continue;
+      }
       const average = [Math.floor((sr + half) / sa), Math.floor((sg + half) / sa), Math.floor((sb + half) / sa), alpha];
       for (let y = cy; y < yEnd; y++) {
         for (let x = cx; x < xEnd; x++) {
