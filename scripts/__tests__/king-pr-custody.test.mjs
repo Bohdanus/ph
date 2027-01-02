@@ -383,7 +383,7 @@ describe('refusals', () => {
     expect((await plan('handoff', AUTHOR, handoffFields({ parentAttempt: 2 }))).reasons).toEqual(['not-the-author']);
     const ready = await plan('handoff', AUTHOR, handoffFields());
     await expireLease(PARENT);
-    await expect(db.exec(ready.sql)).rejects.toThrow(/fenced/);
+    await db.exec(ready.sql);
     expect(await childCode()).toEqual([]);
   });
 
@@ -563,6 +563,120 @@ async function handOffSecondScope(extra = {}) {
 const onB = (op, agent, fields = {}, options = {}) =>
   plan(op, agent, { scopeId: 'b', ...fields }, { parent: OTHER, ...options });
 const passOn = async (planner, agent) => apply(await planner('review', agent, { verdict: 'pass', receipt: 'ok' }));
+
+// A parent in Review keeps its owner and attempt as history. That is not a claim on the PR.
+describe('a handoff from a parent in Review', () => {
+  const toParent = (state) =>
+    db.query('select * from transition_work_item_fenced($1, $2, $3, 1)', [PARENT, AUTHOR, state]);
+  /** A reviewer repairs nothing and gives the same head back, held. */
+  async function reviewerHolds() {
+    const child = await handOff();
+    await find();
+    await apply(await plan('claim', ONE));
+    await apply(await plan('release', ONE, releaseFields(remoteHead(), { readiness: 'held' })));
+    return child;
+  }
+
+  it('cannot revise the record a reviewer released at the same head', async () => {
+    const child = await reviewerHolds();
+    const before = await item(child);
+    const replacement = { acceptance: 'anything goes', proof: 'none', limitations: 'none' };
+    for (const fields of [{}, replacement, { ...replacement, recovery: 'I wrote it first' }]) {
+      expect((await plan('handoff', AUTHOR, handoffFields(fields))).reasons).toEqual(['claim-first']);
+    }
+    expect(await item(child)).toEqual(before);
+  });
+
+  it('only acknowledges the exact request already accepted, and appends nothing for it', async () => {
+    const coAuthors = [THREE];
+    const child = await handOff({ coAuthors });
+    const before = await item(child);
+    const retry = await plan('handoff', AUTHOR, handoffFields({ coAuthors }));
+    expect(retry).toEqual({ status: 'done', reasons: [], code: child });
+    for (const fields of [
+      { acceptance: 'preview is cleared' },
+      { proof: 'vitest brush: 4 passed' },
+      { limitations: 'none' },
+      { readiness: 'held' },
+      { paths: ['src/brush.ts', 'src/other.ts'] },
+      { paths: ['src/other.ts'] },
+      { coAuthors: [TWO] },
+      { recovery: 'asking again' },
+      { observed: observe({ baseSha: 'b'.repeat(40) }) },
+    ]) {
+      expect((await plan('handoff', AUTHOR, handoffFields(fields))).reasons, JSON.stringify(fields)).toEqual([
+        'claim-first',
+      ]);
+    }
+    expect(await item(child)).toEqual(before);
+  });
+
+  it('acknowledges a later handoff that added a path, by the paths it named', async () => {
+    const child = await handOff();
+    await toParent('In progress');
+    const later = { paths: ['src/other.ts'], proof: 'vitest other: 1 passed' };
+    await apply(await plan('handoff', AUTHOR, handoffFields(later)));
+    const before = await item(child);
+    expect((await plan('handoff', AUTHOR, handoffFields(later))).status).toBe('done');
+    expect((await plan('handoff', AUTHOR, handoffFields())).reasons).toEqual(['claim-first']);
+    expect(await item(child)).toEqual(before);
+  });
+
+  it('records a new handoff once the author holds the parent again', async () => {
+    const child = await reviewerHolds();
+    await toParent('In progress');
+    await apply(await plan('handoff', AUTHOR, handoffFields({ acceptance: 'preview stays on resize' })));
+    expect((await item(PARENT)).state).toBe('Review');
+    expect((await item(child)).body).toContain('"acceptance":"preview stays on resize"');
+    expect((await item(child)).body.split('PR-Intake-Custody: ').length - 1).toBe(3);
+  });
+
+  it('takes a first record for a legacy Review only with an explained recovery', async () => {
+    await toParent('Review');
+    expect((await plan('handoff', AUTHOR, handoffFields())).reasons).toEqual(['claim-first']);
+    expect(await childCode()).toEqual([]);
+    const recovery = { recovery: 'in Review since before custody cards' };
+    const first = await plan('handoff', AUTHOR, handoffFields(recovery));
+    await apply(first);
+    const [child] = await childCode();
+    const before = await item(child);
+    expect(before.body).toContain(first.expect.custody);
+    await rows(first.sql);
+    expect((await plan('handoff', AUTHOR, handoffFields(recovery))).status).toBe('done');
+    expect(await item(child)).toEqual(before);
+  });
+
+  // Planned while the author held the parent, so only the statement itself can see that it no longer does.
+  it.each([
+    ['moved the parent to Review', () => toParent('Review')],
+    ['let the lease run out', () => expireLease(PARENT)],
+  ])('writes nothing when the author %s after planning', async (_, lose) => {
+    const first = await plan('handoff', AUTHOR, handoffFields());
+    await lose();
+    await rows(first.sql);
+    expect(await childCode()).toEqual([]);
+
+    await db.query('truncate public.work_items');
+    await db.query("insert into work_items(code, title, body) values ($1, 'brush work', 'P0 | brush work')", [PARENT]);
+    await authorHolds();
+    const child = await handOff();
+    await toParent('In progress');
+    const revision = await plan('handoff', AUTHOR, handoffFields({ proof: 'vitest brush: 5 passed' }));
+    const before = await item(child);
+    await lose();
+    await rows(revision.sql);
+    expect(await item(child)).toEqual(before);
+  });
+
+  it('writes no recovery once the parent has left the Review it was planned from', async () => {
+    await toParent('Review');
+    const first = await plan('handoff', AUTHOR, handoffFields({ recovery: 'legacy Review' }));
+    expect(first.status).toBe('planned');
+    await toParent('In progress');
+    await rows(first.sql);
+    expect(await childCode()).toEqual([]);
+  });
+});
 
 describe('scopes of one PR share its branch', () => {
   it('is not ready while another scope has a finding, no review, a hold, a writer or unfinished work', async () => {

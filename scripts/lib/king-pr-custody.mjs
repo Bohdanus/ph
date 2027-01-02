@@ -125,6 +125,7 @@ function card(raw) {
       [...custodies, ...claims, ...reviews, ...ready].some((entry) => !entry.record) ||
       custodies.some((entry) => entry.record && !isRecord(entry.record)),
     custody: custodies.at(-1) ?? none,
+    priorRecord: custodies.at(-2)?.record,
     claims: claims.map((entry) => entry.record).filter(Boolean),
     reviews: reviews.map((entry) => entry.record).filter(Boolean),
     ready: ready.at(-1) ?? none,
@@ -310,6 +311,34 @@ const planned = (code, expect, statements, extra = {}) => ({
   ...extra,
 });
 
+/** The handoff that wrote the card's latest record, sent again: every fact it names is the one recorded. */
+function repeats(entry, { input, agent, attempt, seen, scope, recovery }) {
+  const { record } = entry.custody;
+  const paths = unique(entry.priorRecord?.paths ?? [], pathList(input.paths, 'paths'));
+  const facts = {
+    actor: agent,
+    actorAttempt: attempt,
+    head: seen.head,
+    base: seen.base,
+    tree: seen.tree,
+    branch: seen.branch,
+    scope,
+    readiness: input.readiness,
+    acceptance: input.acceptance,
+    proof: input.proof,
+    limitations: input.limitations,
+  };
+  return (
+    // Only a release has a disposition.
+    record.disposition === undefined &&
+    Object.entries(facts).every(([field, value]) => record[field] === value) &&
+    (record.recovery ?? null) === recovery &&
+    paths.length === record.paths.length &&
+    paths.every((path) => record.paths.includes(path)) &&
+    uuids(input.coAuthors ?? [], 'co-authors').every((id) => record.deltaAuthors.includes(id))
+  );
+}
+
 function handoff({ input, agent, now, key, number, scope, parent, entry }) {
   const seen = observation(input.observed);
   const parentAttempt = count(input.parentAttempt, 'parent attempt');
@@ -330,19 +359,14 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
   const recovery = input.recovery === undefined ? null : text(input.recovery, 'recovery');
   if (previous && !released(entry) && !recovery) return refused('custody-unknown');
   const moved = previous && (previous.head !== seen.head || previous.tree !== seen.tree);
-  if (
-    previous &&
-    !moved &&
-    !recovery &&
-    parent.state === 'Review' &&
-    released(entry) &&
-    previous.actor === agent &&
-    previous.actorAttempt === parentAttempt &&
-    previous.base === seen.base &&
-    previous.branch === seen.branch &&
-    previous.readiness === input.readiness
-  )
-    return done(entry.code);
+  // A parent in Review says who wrote, not who may write. It can be told that its handoff landed; anything else
+  // takes the parent back, or a stated recovery where no writer has given a record back since.
+  if (parent.state === 'Review') {
+    const back = previous && released(entry);
+    if (back && repeats(entry, { input, agent, attempt: parentAttempt, seen, scope, recovery }))
+      return done(entry.code);
+    if (back || !recovery) return refused('claim-first');
+  }
   // Only a writer changes the head: the author by holding the parent again, anyone else by claiming.
   if (moved && parent.state !== 'In progress') return refused('claim-first');
   if (moved && !seen.fastForward) return refused('not-fast-forward');
@@ -379,7 +403,9 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
   const line = CUSTODY + JSON.stringify(record);
   const about = text(input.about, 'about').replace(/\s+/g, ' ').trim();
   const keyLine = 'PR-Intake-Key: ' + key;
-  const parentHeld = `exists (select 1 from work_items p where p.code = ${literal(parent.code)} and p.owner_agent_id = ${literal(agent)}::uuid and p.attempt = ${parentAttempt} and p.state in ('In progress', 'Review'))`;
+  // The state planned from, rechecked under the lock: a plan made while holding the parent does not outlive that.
+  const live = parent.state === 'In progress' ? ' and p.claimed_until > now()' : '';
+  const parentHeld = `exists (select 1 from work_items p where p.code = ${literal(parent.code)} and p.owner_agent_id = ${literal(agent)}::uuid and p.attempt = ${parentAttempt} and p.state = ${literal(parent.state)}${live})`;
   const head = `PR-Intake-Head: ${key}@${seen.head}`;
 
   let write;
@@ -414,7 +440,7 @@ function handoff({ input, agent, now, key, number, scope, parent, entry }) {
   return planned(entry?.code, { custody: line, parentState: 'Review' }, [
     LOCK,
     ...write,
-    // The author stops writing only once the record is there. An expired parent lease fails the whole request.
+    // The author stops writing only once the record is there.
     `select (transition_work_item_fenced(code, ${literal(agent)}::uuid, 'Review', attempt)).state from work_items`,
     `where code = ${literal(parent.code)} and owner_agent_id = ${literal(agent)}::uuid and attempt = ${parentAttempt} and state = 'In progress'`,
     `  and exists (select 1 from work_items c where ${hasLineSql(keyLine, 'c.body')} and ${isLast(CUSTODY, line, 'c.body')});`,
