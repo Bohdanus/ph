@@ -85,8 +85,8 @@ function setup(wrapHost?: (host: StoreWorkspaceHost) => StoreWorkspaceHost) {
 
 const live = (result: Harness) => result.current.store.getCurrentState();
 
-function twoPhotos() {
-  const env = setup();
+function twoPhotos(wrapHost?: (host: StoreWorkspaceHost) => StoreWorkspaceHost) {
+  const env = setup(wrapHost);
   act(() => {
     env.result.current.dispatch({ type: 'REPLACE_DOCUMENT', payload: replacePayload('photo-a', 'A') });
   });
@@ -1037,6 +1037,115 @@ describe('closing one photo (PEWORK-579)', () => {
 
     expect(binding.workspace.getSnapshot().sessions.map((s) => s.id)).toEqual([b]);
     expect(live(result).documentId).toBe('photo-b');
+  });
+});
+
+describe('Close authority before confirmation and release (PEWORK-1634)', () => {
+  // Desired controls until the shared workspace owner can refuse before effects.
+  it.fails.each(['switch', 'edit', 'second close', 'add'] as const)(
+    'refuses a competing %s while a dirty active close is awaiting a decision',
+    async (command) => {
+      const { result, binding, a, b } = twoPhotos();
+      act(() => result.current.dispatch({ type: 'SET_HAS_UNSAVED_CHANGES', payload: true }));
+      const before = live(result);
+      expect(before.hasUnsavedChanges).toBe(true);
+      const snapshot = binding.workspace.getSnapshot();
+      let resolveDecision!: (value: 'cancel') => void;
+      const decision = new Promise<'cancel'>((resolve) => {
+        resolveDecision = resolve;
+      });
+      const ask = vi.fn(() => decision);
+      const secondAsk = vi.fn(async () => 'cancel' as const);
+      const first = binding.closePhoto(b, ask);
+      let outcome: unknown;
+      try {
+        expect(ask).toHaveBeenCalledTimes(1);
+        await act(async () => {
+          if (command === 'switch') outcome = await binding.workspace.switchTo(a);
+          else if (command === 'edit') result.current.layers.removeLayer('target');
+          else if (command === 'second close') outcome = await binding.closePhoto(b, secondAsk);
+          else outcome = binding.addPhoto({ label: 'C', payload: replacePayload('photo-c', 'C') });
+        });
+      } finally {
+        resolveDecision('cancel');
+        await first;
+      }
+
+      expect({
+        secondDecisionCalls: secondAsk.mock.calls.length,
+        active: binding.workspace.getSnapshot().activeId,
+        sessions: binding.workspace.getSnapshot().sessions.map(({ id }) => id),
+        sameDocument: live(result) === before,
+        accepted: (outcome as { ok?: boolean } | undefined)?.ok === true,
+      }).toEqual({
+        secondDecisionCalls: 0,
+        active: b,
+        sessions: snapshot.sessions.map(({ id }) => id),
+        sameDocument: true,
+        accepted: false,
+      });
+    }
+  );
+
+  it.fails('refuses Close before asking when the live photo has provisional History', async () => {
+    let historyPending = () => false;
+    const { result, binding, b } = twoPhotos((host) => ({ ...host, hasPendingHistory: () => historyPending() }));
+    const store = result.current.store;
+    const liveBefore = live(result);
+    historyPending = () =>
+      store.hasPendingHistoryReplayPresentation(liveBefore.documentId, liveBefore.documentRevision);
+    const attempt = store.beginHistoryReplayPresentation(liveBefore.documentId, liveBefore.documentRevision);
+    expect(attempt).not.toBeNull();
+    expect(historyPending()).toBe(true);
+    const ask = vi.fn(async () => 'cancel' as const);
+    try {
+      const outcome = await binding.closePhoto(b, ask);
+      expect({ asked: ask.mock.calls.length, closed: outcome.ok, sameLive: live(result) === liveBefore }).toEqual({
+        asked: 0,
+        closed: false,
+        sameLive: true,
+      });
+    } finally {
+      if (attempt !== null) store.cancelHistoryReplayPresentation(attempt);
+    }
+  });
+
+  it.fails('keeps the workspace record when Store has no parked document to release', async () => {
+    const { result, binding, a } = twoPhotos();
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    // Simulate an existing registry/Store mismatch using Store's real release path.
+    act(() => result.current.dispatch({ type: 'RELEASE_PARKED_DOCUMENT', payload: { documentId: 'photo-a' } }));
+    expect(dispose).toHaveBeenCalledExactlyOnceWith('photo-a');
+    dispose.mockClear();
+    const before = binding.workspace.getSnapshot();
+    const liveBefore = live(result);
+    let outcome: Awaited<ReturnType<typeof binding.closePhoto>> | undefined;
+    await act(async () => {
+      outcome = await binding.closePhoto(a, async () => 'discard');
+    });
+
+    expect({
+      reportedClosed: outcome?.ok,
+      sameRegistry: binding.workspace.getSnapshot() === before,
+      sameLive: live(result) === liveBefore,
+      extraRetirement: dispose.mock.calls.length,
+    }).toEqual({ reportedClosed: false, sameRegistry: true, sameLive: true, extraRetirement: 0 });
+  });
+
+  it('releases a real parked photo once without changing the live neighbor', async () => {
+    const { result, binding, a, b } = twoPhotos();
+    const dispose = vi.spyOn(getAssetRegistry(), 'disposeDocument');
+    const before = live(result);
+    await act(async () => {
+      await expect(binding.closePhoto(a, async () => 'discard')).resolves.toEqual({
+        ok: true,
+        closedId: a,
+        activeId: b,
+      });
+    });
+    expect(dispose).toHaveBeenCalledExactlyOnceWith('photo-a');
+    expect(live(result)).toBe(before);
+    expect(binding.workspace.getSnapshot().sessions.map(({ id }) => id)).toEqual([b]);
   });
 });
 
