@@ -298,8 +298,8 @@ function finishPublication(
   liveScope,
   endpointTrees,
   endpointAncestors,
-  revocationAcks = {},
-  latestReceipts = latestReceiptReadbacks(prepared?.state)
+  latestReceipts = {},
+  revocationAcks = {}
 ) {
   if (!prepared.ok) return { state: prepared.state, receipt: null, reason: prepared.reason };
   let state = reconcileExistingReceipts(
@@ -640,7 +640,15 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       },
     ];
     for (const result of results) {
-      const ended = finishPublication(staged, candidate, result, state.currentScope, {}, {});
+      const ended = finishPublication(
+        staged,
+        candidate,
+        result,
+        state.currentScope,
+        {},
+        {},
+        latestReceiptReadbacks(staged.state)
+      );
       expect(ended.receipt).toBeNull();
       expect(latestReceipt(ended.state, 'PEWORK-2')?.status).toBe('revoked');
     }
@@ -669,7 +677,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       partial,
       state.currentScope,
       trees,
-      endpointAncestors(candidate.sha, originTip, mirrorTip)
+      endpointAncestors(candidate.sha, originTip, mirrorTip),
+      latestReceiptReadbacks(staged.state)
     );
 
     expect(ended.receipt).toBeNull();
@@ -693,7 +702,15 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       phase: 'final-readback',
       pushes: { origin: 1, mirror: 1 },
     };
-    const ended = finishPublication(staged, candidate, partial, state.currentScope, {}, {});
+    const ended = finishPublication(
+      staged,
+      candidate,
+      partial,
+      state.currentScope,
+      {},
+      {},
+      latestReceiptReadbacks(staged.state)
+    );
 
     expect(ended.receipt).toBeNull();
     expect(latestReceipt(ended.state, 'PEWORK-1')?.status).toBe('published');
@@ -723,7 +740,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       },
       state.currentScope,
       endpointTrees(candidate.sha, originTip, mirrorTip),
-      ancestry
+      ancestry,
+      latestReceiptReadbacks(staged.state)
     );
 
     expect(ended.receipt).toBeNull();
@@ -767,6 +785,27 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
     expect(dependentMayStart(result.state, 'PEWORK-1')).toBe(false);
   });
 
+  it('keeps a quarantined receipt blocked when endpoint proofs are present but the latest receipt readback is omitted', () => {
+    const state = initialState();
+    state.quarantinedTickets = ['PEWORK-1'];
+    const candidate = candidateFor(state);
+    const staged = preparePublication(state, candidate);
+    const originTip = 'b'.repeat(40);
+    const ended = finishPublication(
+      staged,
+      candidate,
+      published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
+      state.currentScope,
+      endpointTrees(candidate.sha, originTip, candidate.sha),
+      endpointAncestors(candidate.sha, originTip, candidate.sha)
+    );
+
+    expect(ended.receipt).not.toBeNull();
+    expect(latestReceipt(ended.state, 'PEWORK-1')?.status).toBe('published');
+    expect(ended.state.quarantinedTickets).toContain('PEWORK-1');
+    expect(dependentMayStart(ended.state, 'PEWORK-1')).toBe(false);
+  });
+
   it('plans a fresh receipt only for the same scope generation, exact current objects, and paired ancestor tips', () => {
     const state = initialState();
     const candidate = candidateFor(state);
@@ -779,7 +818,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       result,
       state.currentScope,
       endpointTrees(candidate.sha, originTip, candidate.sha),
-      endpointAncestors(candidate.sha, originTip, candidate.sha)
+      endpointAncestors(candidate.sha, originTip, candidate.sha),
+      latestReceiptReadbacks(staged.state)
     );
 
     expect(ended.receipt).toEqual({
@@ -812,7 +852,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
       state.currentScope,
       trees,
-      endpointAncestors(candidate.sha, originTip, candidate.sha)
+      endpointAncestors(candidate.sha, originTip, candidate.sha),
+      latestReceiptReadbacks(staged.state)
     );
 
     expect(ended.receipt).not.toBeNull();
@@ -835,7 +876,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
       state.currentScope,
       endpointTrees(candidate.sha, originTip, candidate.sha),
-      endpointAncestors(candidate.sha, originTip, candidate.sha, false, true)
+      endpointAncestors(candidate.sha, originTip, candidate.sha, false, true),
+      latestReceiptReadbacks(staged.state)
     );
     expect(ended.receipt).toBeNull();
     expect(ended.reason).toContain('ancestor of both');
@@ -851,17 +893,50 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
     const ancestors = endpointAncestors(candidate.sha, originTip, candidate.sha);
 
     expect(
-      finishPublication(staged, candidate, result, { ...state.currentScope, generation: 5 }, trees, ancestors).receipt
+      finishPublication(
+        staged,
+        candidate,
+        result,
+        { ...state.currentScope, generation: 5 },
+        trees,
+        ancestors,
+        latestReceiptReadbacks(staged.state)
+      ).receipt
     ).toBeNull();
     expect(
-      finishPublication(staged, candidate, result, { ...state.currentScope, latestReceiptId: 9 }, trees, ancestors)
-        .receipt
+      finishPublication(
+        staged,
+        candidate,
+        result,
+        { ...state.currentScope, latestReceiptId: 9 },
+        trees,
+        ancestors,
+        latestReceiptReadbacks(staged.state)
+      ).receipt
     ).toBeNull();
     expect(
-      finishPublication(staged, candidate, result, { ...state.currentScope, revoked: true }, trees, ancestors).receipt
+      finishPublication(
+        staged,
+        candidate,
+        result,
+        { ...state.currentScope, revoked: true },
+        trees,
+        ancestors,
+        latestReceiptReadbacks(staged.state)
+      ).receipt
     ).toBeNull();
     trees[originTip]['src/feature.ts'] = entry('f');
-    expect(finishPublication(staged, candidate, result, state.currentScope, trees, ancestors).receipt).toBeNull();
+    expect(
+      finishPublication(
+        staged,
+        candidate,
+        result,
+        state.currentScope,
+        trees,
+        ancestors,
+        latestReceiptReadbacks(staged.state)
+      ).receipt
+    ).toBeNull();
     expect(
       finishPublication(
         staged,
@@ -869,7 +944,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
         { ...result, priorMirrorSha: 'd'.repeat(40) },
         state.currentScope,
         endpointTrees(candidate.sha, originTip, candidate.sha),
-        ancestors
+        ancestors,
+        latestReceiptReadbacks(staged.state)
       ).receipt
     ).toBeNull();
   });
@@ -878,7 +954,10 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
     const state = initialState();
     const candidate = candidateFor(state);
     const staged = preparePublication(state, candidate);
-    expect(finishPublication(staged, candidate, null, state.currentScope, {}, {}).receipt).toBeNull();
+    expect(
+      finishPublication(staged, candidate, null, state.currentScope, {}, {}, latestReceiptReadbacks(staged.state))
+        .receipt
+    ).toBeNull();
   });
 
   it('resolves a lost King acknowledgement by exact append-only row readback without replaying Git', async () => {
@@ -894,7 +973,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
       state.currentScope,
       endpointTrees(candidate.sha, originTip, candidate.sha),
-      endpointAncestors(candidate.sha, originTip, candidate.sha)
+      endpointAncestors(candidate.sha, originTip, candidate.sha),
+      latestReceiptReadbacks(staged.state)
     ).receipt;
     expect(item).not.toBeNull();
 
@@ -934,7 +1014,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
       state.currentScope,
       endpointTrees(candidate.sha, originTip, candidate.sha),
-      endpointAncestors(candidate.sha, originTip, candidate.sha)
+      endpointAncestors(candidate.sha, originTip, candidate.sha),
+      latestReceiptReadbacks(staged.state)
     ).receipt;
     let latest = null;
     let writeCount = 0;
@@ -966,7 +1047,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
       state.currentScope,
       endpointTrees(candidate.sha, originTip, candidate.sha),
-      endpointAncestors(candidate.sha, originTip, candidate.sha)
+      endpointAncestors(candidate.sha, originTip, candidate.sha),
+      latestReceiptReadbacks(staged.state)
     ).receipt;
     let writeCount = 0;
     let scopeChecks = 0;
@@ -995,7 +1077,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
       state.currentScope,
       endpointTrees(candidate.sha, originTip, candidate.sha),
-      endpointAncestors(candidate.sha, originTip, candidate.sha)
+      endpointAncestors(candidate.sha, originTip, candidate.sha),
+      latestReceiptReadbacks(staged.state)
     ).receipt;
     let writeCount = 0;
     const competing = { ...item, id: 8, candidateSha: 'e'.repeat(40) };
@@ -1024,7 +1107,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
       state.currentScope,
       endpointTrees(candidate.sha, originTip, candidate.sha),
-      endpointAncestors(candidate.sha, originTip, candidate.sha)
+      endpointAncestors(candidate.sha, originTip, candidate.sha),
+      latestReceiptReadbacks(staged.state)
     ).receipt;
     let writeCount = 0;
     let pairedMainChecks = 0;
@@ -1054,7 +1138,8 @@ describe('PEWORK-2344 isolated publisher / dependency receipt contract', () => {
       published(candidate.sha, originTip, candidate.sha, candidate.beforeRefs.mirror),
       state.currentScope,
       endpointTrees(candidate.sha, originTip, candidate.sha),
-      endpointAncestors(candidate.sha, originTip, candidate.sha)
+      endpointAncestors(candidate.sha, originTip, candidate.sha),
+      latestReceiptReadbacks(staged.state)
     ).receipt;
     let writeCount = 0;
     const result = await recordReceiptIdempotently(item, {
