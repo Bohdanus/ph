@@ -371,7 +371,8 @@ describe('who can reach the delegation', () => {
 
   it('takes the page for a semantic command only through the editor authority, and lets nothing call itself optional yet', () => {
     // An operation waits for heavy work that said it was optional, so who may say so is a decision, and each caller is a reviewed
-    // one: today there is none, and the Store's background presentation joins in the increment that gives it a reason to.
+    // one. The photo thumbnail holds the page only while its copy and encode start, so nothing ever waits on it (PEWORK-2228);
+    // the Store's background presentation joins in the increment that gives it a reason to.
     const operations = productionModules()
       .filter((path) => !path.endsWith('open-physical-scope.ts'))
       .filter((path) => /\bholdOperation\(/.test(readFileSync(path, 'utf8')))
@@ -381,7 +382,7 @@ describe('who can reach the delegation', () => {
       .filter((path) => !path.endsWith('open-physical-scope.ts'))
       .filter((path) => /\boptional:\s*true\b/.test(readFileSync(path, 'utf8')))
       .sort();
-    expect(optional).toEqual([]);
+    expect(optional).toEqual([join('src', 'components', 'PhotoCarousel', 'photoThumbnail.ts')]);
   });
 
   it('lets a command write for itself only through a permit that the editor authority gives, and the Store alone takes it', () => {
