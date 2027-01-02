@@ -111,7 +111,7 @@ describe('Gradient polygon-mask CPU fallback with failed surface settlement', ()
 
     expect(output).toBe(IgnoredResetSelectionCanvas.instances[0]);
     expect(IgnoredResetSelectionCanvas.instances).toHaveLength(2);
-    expect(IgnoredResetSelectionCanvas.instances[1].getContext('2d')).toBeNull();
+    expect(IgnoredResetSelectionCanvas.instances[1].getContext()).toBeNull();
     expect(IgnoredResetSelectionCanvas.instances[1].width).toBeGreaterThan(0);
     expect(IgnoredResetSelectionCanvas.instances[1].height).toBeGreaterThan(0);
   });
