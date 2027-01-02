@@ -1,12 +1,24 @@
 # Testing, gates, and CI
 
+**Start here.** To run or change any check, e2e included, read [Where Checks Run](#where-checks-run). Then read the
+row that matches what you are doing, not the whole file.
+
+| You are                                       | Read                                                                                                |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Running a focused test                        | [Running commands](#running-commands)                                                               |
+| Writing a unit test                           | [Test traps](#test-traps)                                                                           |
+| Running or writing an e2e spec                | [Never open a browser window](#never-open-a-browser-window), then [e2e/README.md](../e2e/README.md) |
+| Reviewing                                     | only the gate or trap in question: [Gates](#gates), [Test traps](#test-traps)                       |
+| On Windows or WSL                             | [Windows / WSL test execution](#windows--wsl-test-execution)                                        |
+| Looking at a failed or memory-stopped e2e run | [E2E failures](#e2e-failures), [E2E memory boundary](#e2e-memory-boundary)                          |
+
 Local protection profiles are documented in [Human workflow](HUMAN-WORKFLOW.md).
 CI and main publication gates remain unchanged.
 
 Everything about running this repository's checks: the commands, the local and CI
 gates, the traps, and the browser-window ban. `AGENTS.md` carries the rules that
-apply to every task and a one-line pointer here; read this file when you are
-running or changing a check.
+apply to every task and a one-line pointer here; when you run or change a
+check, read the sections named above for it.
 
 ## Where Checks Run
 

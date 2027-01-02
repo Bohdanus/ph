@@ -1,5 +1,15 @@
 # End-to-End Tests
 
+**Start here.** Read the row that matches what you are doing, not the whole file.
+
+| You are                                      | Read                                                                                                                                          |
+| -------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Running one spec locally                     | [Run it headless](#run-it-headless), [Running the e2e suite](#running-the-e2e-suite)                                                          |
+| Unsure which checkout or server the run uses | [The guarantee](#the-guarantee-this-run-tests-this-checkout), [Ports and servers](#ports-and-servers)                                         |
+| Writing or changing a spec                   | [How specs are organised](#what-the-top-level-specs-are-organised-by), [Document-space coordinates](#name-every-coordinate-in-document-space) |
+| Changing a baseline or a helper              | [Visual regression tests](#visual-regression-tests), [Helper unit tests](#helper-unit-tests)                                                  |
+| Reading a hosted failure                     | [CI](#ci), [E2E failures](../docs/TESTING.md#e2e-failures)                                                                                    |
+
 Playwright end-to-end specs for this application, plus Vitest unit tests for the
 spec helpers themselves. The application under test is `src/` in this repository.
 
