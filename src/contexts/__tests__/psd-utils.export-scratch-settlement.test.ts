@@ -1,10 +1,7 @@
 /**
- * PEWORK-2277: `savePsd` stages a composite canvas and one canvas per layer, and resets them best effort after the
- * encoder returns. A side that will not reset keeps its pixels allocated, and nothing remembers them once the save ends.
- *
- * `it.fails` marks what the export does not do yet: it passes while the defect is there and fails once it is fixed,
- * when it becomes an ordinary test. The other tests are controls that must hold before and after the fix. The witnesses
- * read the page's public state only, so the fix may keep the debt however it likes.
+ * PEWORK-2277: `savePsd` stages a composite canvas and one canvas per layer and gives them back after the encoder
+ * returns. A side that will not reset stays owed to the page, which refuses heavy work until a retry confirms it
+ * (PEWORK-2356). The witnesses read the page's public state only.
  *
  * Replaced: the canvas elements' resets and, for one outcome, the encoder's answer. The encoder itself is the real one.
  */
@@ -209,8 +206,8 @@ describe('savePsd scratch canvases: controls', () => {
 });
 
 describe('savePsd scratch canvases: a reset that does not happen', () => {
-  it.fails.each(cases(['thrown', 'ignored']))(
-    '(open defect) %s reset, %s: the page still owes the pixels after the save ends and refuses other heavy work',
+  it.each(cases(['thrown', 'ignored']))(
+    '%s reset, %s: the page still owes the pixels after the save ends and refuses other heavy work',
     async (reset, outcome) => {
       await exportWith({ reset, sides: BOTH, outcome });
       expect(dimensions()).not.toEqual(ALL_ZERO());
@@ -220,8 +217,8 @@ describe('savePsd scratch canvases: a reset that does not happen', () => {
     }
   );
 
-  it.fails.each(cases(['thrown', 'ignored']))(
-    '(open defect) %s reset, %s: once it can, a retry empties exactly those canvases',
+  it.each(cases(['thrown', 'ignored']))(
+    '%s reset, %s: once it can, a retry empties exactly those canvases',
     async (reset, outcome) => {
       await exportWith({ reset, sides: BOTH, outcome });
 
@@ -233,12 +230,12 @@ describe('savePsd scratch canvases: a reset that does not happen', () => {
     }
   );
 
-  it.fails.each([
+  it.each([
     ['width', 'thrown'],
     ['width', 'ignored'],
     ['height', 'thrown'],
     ['height', 'ignored'],
-  ] as const)('(open defect) only the %s is %s: the part-sized canvases are still owed', async (side, reset) => {
+  ] as const)('only the %s is %s: the part-sized canvases are still owed', async (side, reset) => {
     await exportWith({ reset, sides: [side], outcome: 'success' });
     expect(dimensions()).not.toEqual(ALL_ZERO());
 

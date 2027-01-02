@@ -13,6 +13,7 @@ import { psdProfileWarning } from './psd-profile-warning.ts';
 import { visitPsdRecords } from './psd-preflight.ts';
 import { putRgbaPixels, type RgbaImageData } from './raster-utils.ts';
 import { inflatePsdChannel } from './psd-zip-channel.ts';
+import { retireScratch } from './retire-scratch.ts';
 
 const MAX_PSD_LAYERS = 2000;
 
@@ -71,7 +72,7 @@ function canvas2d(width: number, height: number, owned?: HTMLCanvasElement[]) {
   return { canvas, ctx };
 }
 
-/** Resets a canvas the import or the export created. It never throws, so their own result or error stands. */
+/** Resets a canvas the import created. It never throws, so the import's own result or error stands. */
 function retireCanvas(canvas: HTMLCanvasElement) {
   try {
     canvas.width = 0;
@@ -581,6 +582,7 @@ export async function savePsd(
       { trimImageData: false, noBackground: true }
     );
   } finally {
-    scratch.forEach(retireCanvas);
+    // A reset that does not take stays owed to the page; neither that nor a throwing reset replaces the result or error.
+    for (const canvas of scratch) retireScratch(canvas);
   }
 }
