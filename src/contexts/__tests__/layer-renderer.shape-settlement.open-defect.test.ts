@@ -12,7 +12,8 @@
  *
  * A row that holds is an ordinary test (`fixedDefect`). `drawLayerSource` now gives back the surface it draws a sharp shape
  * through with an exact receipt: one that will not empty stays owed to the page, and nothing is allocated beside it (no
- * stand-in canvas, no rematerialised raster), so it draws the raster the layer already holds, or nothing.
+ * stand-in canvas, no rematerialised raster), so it draws the raster the layer already holds, or nothing. A paint whose
+ * layer draw left a surface owed stops there, before the next layer or the copy of the target, and writes nothing.
  * `layer-renderer.shape-scratch*.test.ts` pin the rest: a reset that is refused never changes the picture.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -305,8 +306,8 @@ describe('PEWORK-2230 (a): the first surface has no context and will not empty',
         expect(seen.retained.map(({ index }) => index)).toEqual([0]);
       };
       fixedDefect('allocates no stand-in canvas', run, reached, () => dom.length, 1);
-      openDefect('copies nothing of the target', run, reached, () => copies, []);
-      openDefect('writes nothing to the target', run, reached, (seen) => seen.untouched, true);
+      fixedDefect('copies nothing of the target', run, reached, () => copies, []);
+      fixedDefect('writes nothing to the target', run, reached, (seen) => seen.untouched, true);
       fixedDefect('leaves the page owing that surface', run, reached, (seen) => seen.unrecorded, []);
     });
 
@@ -424,11 +425,11 @@ describe('PEWORK-2230 (c): a refused reset does not stop the next stage', () => 
       ['a rematerialised raster', rematerialised],
     ] as const)('after %s', (_label, layer) => {
       const run = refusing([0], () => [layer()]);
-      openDefect('copies nothing of the target', run, retains([0]), () => copies, []);
-      openDefect('writes nothing to the target', run, retains([0]), (seen) => seen.untouched, true);
+      fixedDefect('copies nothing of the target', run, retains([0]), () => copies, []);
+      fixedDefect('writes nothing to the target', run, retains([0]), (seen) => seen.untouched, true);
       fixedDefect('leaves the page owing that surface', run, retains([0]), (seen) => seen.unrecorded, []);
       // A second layer of the same kind would take surface #1.
-      openDefect(
+      fixedDefect(
         'makes no surface for the next layer',
         refusing([0], () => [layer(), layer()]),
         retains([0]),

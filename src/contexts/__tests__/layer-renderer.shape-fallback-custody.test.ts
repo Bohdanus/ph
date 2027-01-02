@@ -565,14 +565,50 @@ describe('a file written while the surface of a sharp render is owed', () => {
   );
 
   it.each(['ignored', 'thrown'] as const)(
-    'keeps what it can on the display when the surface %s on emptying',
+    'stops the paint and leaves the display as it was when the surface %s on emptying',
     (mode) => {
+      plan.failFills = 1;
+      plan.refuseFilled = mode;
+
+      const { done, target } = render('display');
+
+      expect(done).toBe(false);
+      expect(isFlat(target, RED)).toBe(false);
+      expect(owed()).toBe(true);
+    }
+  );
+
+  /** An earlier draw left its surface owed, and it stays owed through the paint that follows: not this paint's own debt. */
+  const owePreviously = () => {
+    refusing(0, ['width', 'height'], 'ignored');
+    expect(draw(shapeLayer())).toMatchObject({ drawn: true });
+    expect(owed()).toBe(true);
+  };
+
+  it.each(['ignored', 'thrown'] as const)(
+    'keeps what it can on the display when the page owed memory before and the surface %s on emptying',
+    (mode) => {
+      owePreviously();
       plan.failFills = 1;
       plan.refuseFilled = mode;
 
       expect(render('display').done).toBe(true);
 
       expect(owed()).toBe(true);
+    }
+  );
+
+  it.each(['ignored', 'thrown'] as const)(
+    'is refused in a file when the page owed memory before and the surface %s on emptying',
+    (mode) => {
+      owePreviously();
+      plan.failFills = 1;
+      plan.refuseFilled = mode;
+
+      const { done, target } = render('export');
+
+      expect(done).toBe(false);
+      expect(isFlat(target, RED)).toBe(false);
     }
   );
 
@@ -590,8 +626,9 @@ describe('a file written while the surface of a sharp render is owed', () => {
   });
 
   it.each(['ignored', 'thrown'] as const)(
-    'still writes a file whose other layers are not shapes when the surface %s on emptying',
+    'still writes a file whose other layers are not shapes when the page owed memory before and the surface %s on emptying',
     (mode) => {
+      owePreviously();
       plan.failFills = 1;
       plan.refuseFilled = mode;
       // The shape holds a raster it can draw; the blank layer has nothing, as it never did.

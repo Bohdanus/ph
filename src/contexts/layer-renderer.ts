@@ -555,7 +555,10 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
     const context = canvas.getContext('2d') as unknown as CanvasRenderingContext2D | null;
     if (!context) return null;
     context.imageSmoothingEnabled = false;
+    const owedBefore = pageView().hasUnsettledMemory();
     for (const layer of layers) {
+      // A sample that left memory owed takes nothing more: no layer after it, and the surface goes back below.
+      if (startedOwing(owedBefore)) return null;
       if (!layer.visible) continue;
       try {
         // A layer the presentation would skip (no bitmap, a filter this browser cannot apply)
@@ -566,6 +569,7 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
         throw error;
       }
     }
+    if (startedOwing(owedBefore)) return null;
     sampled = true;
     return { bitmap: canvas, x: documentFrame.x, y: documentFrame.y };
   } finally {
@@ -575,6 +579,15 @@ export function composeDocumentSample(layers: readonly Layer[], documentFrame: D
 }
 
 type SnapshotSurface = OffscreenCanvas | HTMLCanvasElement;
+
+/**
+/**
+ * Whether the page owes memory that was not owed when `owedBefore` was read. A layer draw can succeed and still leave a
+ * surface it drew through owed to the page; the next layer, and the private copy of the target, would each allocate beside it.
+ */
+function startedOwing(owedBefore: boolean): boolean {
+  return !owedBefore && pageView().hasUnsettledMemory();
+}
 
 /**
  * A private surface of the given size. A DOM canvas that took part of its size and then refused the rest is given back
@@ -1006,8 +1019,18 @@ function prepareLayersPaintAttempt(
     }
 
     let skippedLayers = 0;
+    const owedBefore = pageView().hasUnsettledMemory();
+    // A draw that succeeded can still have left its surface owed: the paint stops where it is, before the next layer or the
+    // private copy of the target allocates beside it. Nothing has touched the target, and a file is refused, not written short.
+    const stoppedByDebt = (): boolean => {
+      if (!startedOwing(owedBefore)) return false;
+      if (telemetry) telemetry.outcome = 'composition-failed';
+      reportQuietly('Stopped a paint: a layer draw left memory owed to the page');
+      return true;
+    };
     try {
       for (const layer of layers) {
+        if (stoppedByDebt()) return null;
         if (!layer.visible) continue;
         if (telemetry) telemetry.visibleLayerCount += 1;
         // A filter unsupported by this browser, or arguments that cannot be rendered, only skips
@@ -1073,6 +1096,7 @@ function prepareLayersPaintAttempt(
           reportQuietly('skipped layer whose filter this browser cannot apply', layer.id, error);
         }
       }
+      if (stoppedByDebt()) return null;
     } catch (error) {
       if (telemetry) telemetry.outcome = 'composition-failed';
       if (
