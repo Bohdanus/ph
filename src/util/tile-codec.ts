@@ -81,20 +81,30 @@ export const unshuffleTile = (src: Uint8Array, dst: Uint8Array): void => {
   }
 };
 
-const deltaPlanes = (p: Uint8Array): void => {
+const PLANE_OFFSETS = [1, 3, 5, 7, 0, 2, 4, 6] as const;
+
+/** Shuffle directly into delta-coded planes. Input and workspace are disjoint. */
+const shuffleDelta = (src: Uint8Array, dst: Uint8Array): void => {
   for (let plane = 0; plane < 8; plane++) {
     const base = plane * PLANE;
-    for (let i = PLANE - 1; i > 0; i--) p[base + i] = (p[base + i] - p[base + i - 1]) & 255;
+    let previous = 0;
+    for (let i = 0, offset = PLANE_OFFSETS[plane]; i < PLANE; i++, offset += 8) {
+      const value = src[offset];
+      dst[base + i] = (value - previous) & 255;
+      previous = value;
+    }
   }
 };
 
-const undeltaPlanes = (p: Uint8Array): void => {
+/** Restore planes in place while unshuffling them into the output. */
+const undeltaUnshuffle = (planes: Uint8Array, dst: Uint8Array): void => {
   for (let plane = 0; plane < 8; plane++) {
     const base = plane * PLANE;
     let acc = 0;
-    for (let i = 0; i < PLANE; i++) {
-      acc = (acc + p[base + i]) & 255;
-      p[base + i] = acc;
+    for (let i = 0, offset = PLANE_OFFSETS[plane]; i < PLANE; i++, offset += 8) {
+      acc = (acc + planes[base + i]) & 255;
+      planes[base + i] = acc;
+      dst[offset] = acc;
     }
   }
 };
@@ -262,8 +272,7 @@ export const encodeTileInto = (tile: Uint8Array, ws: TileCodecWorkspace): number
     out[0] = TILE_MODE_ZERO;
     return 1;
   }
-  shuffleTile(tile, ws.planes);
-  deltaPlanes(ws.planes);
+  shuffleDelta(tile, ws.planes);
   const view = out.subarray(1);
   const n = lz4CompressBlock(ws.planes, view);
   if (n < TILE_BYTES - 64) {
@@ -305,8 +314,7 @@ export const decodeTileInto = (
     default:
       throw new TileCodecError(`unknown tile mode ${encoded[0]}`);
   }
-  undeltaPlanes(ws.planes);
-  unshuffleTile(ws.planes, out);
+  undeltaUnshuffle(ws.planes, out);
 };
 
 export const decodeTile = (encoded: Uint8Array, ws?: TileCodecWorkspace): Uint8Array => {
