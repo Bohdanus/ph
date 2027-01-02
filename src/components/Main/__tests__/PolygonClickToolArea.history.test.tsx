@@ -8,6 +8,9 @@ import { useHistory } from '../../../contexts/useHistory.ts';
 import { KeyboardEventsProvider } from '../../../hooks/useKeyboardEvents.tsx';
 import { SELECTION_ACTION } from '../../../util/constants.ts';
 import { PolygonClickToolArea } from '../PolygonClickToolArea.tsx';
+import { readDocumentGesture, resetDocumentGestures } from '../../../hooks/document-gesture.ts';
+
+const selectedTool = vi.hoisted(() => ({ name: 'polygonal-lasso' }));
 
 // Isolate the coordinate conversion and selected tool. The store, selection writer,
 // keyboard routing, and history navigation remain real.
@@ -18,7 +21,7 @@ vi.mock('../../../hooks/usePointerPosition.ts', () => ({
 }));
 vi.mock('../../../contexts/useCurrentTool.tsx', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../../contexts/useCurrentTool.tsx')>()),
-  useCurrentTool: () => ({ toolArgs: { toolName: 'polygonal-lasso' } }),
+  useCurrentTool: () => ({ toolArgs: { toolName: selectedTool.name } }),
 }));
 
 function useHarness() {
@@ -28,6 +31,83 @@ function useHarness() {
 
 afterEach(() => {
   vi.useRealTimers();
+  selectedTool.name = 'polygonal-lasso';
+  resetDocumentGestures();
+});
+
+describe('initial pointer capture failure with real Store and History', () => {
+  it.each(['freehand', 'body', 'anchor'] as const)('leaves no %s gesture and accepts a fresh one', (kind) => {
+    selectedTool.name = kind === 'freehand' ? 'freehand-lasso' : 'polygonal-lasso';
+    const apiRef = createRef<ReturnType<typeof useHarness>>();
+    function Harness() {
+      const current = useHarness();
+      useImperativeHandle(apiRef, () => current, [current]);
+      return <PolygonClickToolArea overlayCtxRef={useRef<CanvasRenderingContext2D | null>(null)} />;
+    }
+    const { container } = render(
+      <StoreProvider>
+        <KeyboardEventsProvider>
+          <Harness />
+        </KeyboardEventsProvider>
+      </StoreProvider>
+    );
+    const area = container.firstElementChild as HTMLDivElement;
+    act(() => {
+      apiRef.current!.store.canvasRef.current = document.createElement('canvas');
+      apiRef.current!.store.toolOverlayRef.current = document.createElement('canvas');
+      apiRef.current!.layers.createBlankLayer(
+        { color: '#ffffff', opacity: 1, isBedrock: true, size: { width: 800, height: 600 } },
+        true
+      );
+    });
+    if (kind !== 'freehand') {
+      for (const [x, y] of [
+        [10, 10],
+        [100, 10],
+        [100, 100],
+      ]) {
+        fireEvent.pointerDown(area, { button: 0, pointerId: 1, clientX: x, clientY: y });
+      }
+      fireEvent.keyDown(document, { key: 'Enter' });
+      expect(apiRef.current!.store.selections).toHaveLength(1);
+    }
+    const before = apiRef.current!.store.getCurrentState();
+    const baseline = {
+      selections: structuredClone(before.selections),
+      history: structuredClone(before.history),
+      index: before.historyIndex,
+      draft: structuredClone(before.selectionDraft),
+    };
+    area.setPointerCapture = vi.fn(() => {
+      throw new DOMException('refused', 'NotFoundError');
+    });
+    const [x, y] = kind === 'body' ? [80, 40] : [10, 10];
+    fireEvent.pointerDown(area, { button: 0, pointerId: 7, clientX: x, clientY: y });
+    expect(area.setPointerCapture).toHaveBeenCalledWith(7);
+    expect(readDocumentGesture()).toBeNull();
+    expect(apiRef.current!.store.getCurrentState().selectionDraft).toEqual(baseline.draft);
+    fireEvent.pointerMove(area, { pointerId: 7, clientX: 60, clientY: 60 });
+    fireEvent.pointerLeave(area, { pointerId: 7, clientX: 60, clientY: 60 });
+    fireEvent.pointerUp(area, { pointerId: 7, clientX: 60, clientY: 60 });
+    const after = apiRef.current!.store.getCurrentState();
+    expect(readDocumentGesture()).toBeNull();
+    expect(after.selections).toEqual(baseline.selections);
+    expect(after.history).toEqual(baseline.history);
+    expect(after.historyIndex).toBe(baseline.index);
+    expect(after.selectionDraft).toEqual(baseline.draft);
+    area.setPointerCapture = vi.fn();
+    area.releasePointerCapture = vi.fn();
+    fireEvent.pointerDown(area, { button: 0, pointerId: 8, clientX: x, clientY: y });
+    expect(readDocumentGesture()).toEqual({
+      kind: kind === 'freehand' ? 'freehand-lasso' : 'polygon-selection',
+      pointerId: 8,
+    });
+    fireEvent.pointerMove(area, { pointerId: 8, clientX: 100, clientY: 10 });
+    fireEvent.pointerMove(area, { pointerId: 8, clientX: 100, clientY: 100 });
+    fireEvent.pointerUp(area, { pointerId: 8, clientX: 100, clientY: 100 });
+    expect(readDocumentGesture()).toBeNull();
+    expect(apiRef.current!.store.getCurrentState().history).toHaveLength(baseline.history.length + 1);
+  });
 });
 
 describe('polygon anchor removal through real selection history (PEWORK-602)', () => {
