@@ -3,6 +3,7 @@ import { closeSync, openSync, readSync } from 'node:fs';
 import { TextDecoder } from 'node:util';
 import { MAX_CARD_REPORT_INPUT_BYTES } from './lib/king-card-size.mjs';
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { custodyCardsSql, planCustody } from './lib/king-pr-custody.mjs';
 import { classifyOpenPullRequests } from './lib/king-pr-intake.mjs';
 import { handoffCardsSql, handoffSql, planPullRequestHandoff, PULL_REQUEST_FIELDS } from './lib/king-pr-handoff.mjs';
 
@@ -26,6 +27,12 @@ Exit 0 report produced with complete inventory and paired refs; 2 invalid or
 oversized input; 3 incomplete access or unpaired/missing refs (report printed).
 A needs-evidence disposition is not proof of no work. All inputs are caller
 assertions, not authenticated by this tool.
+Custody (PEWORK-2273) passes one PR's writer from author to reviewer and back:
+  --custody-cards-sql PR_NUMBER PEWORK-PARENT   read-only card query
+  --custody AGENT_UUID INPUT.json|-             handoff, claim, push, release,
+                                                review, ready or facts
+It runs nothing: exit 0 planned, done or clear (run any sql, compare expect),
+3 refused with reasons, 2 invalid input. See lib/king-pr-custody.mjs.
 Handoff (PEWORK-1534) plans tickets from the same report and prints the SQL;
 it runs nothing. --cards-sql prints the read-only card query, adding the parent
 codes your leads name. INPUT is {acquiredAt, originTip, mirrorTip,
@@ -57,6 +64,28 @@ export function run(argv = process.argv.slice(2), io = { stdout: process.stdout,
   if (argv.length === 1 && (argv[0] === '--help' || argv[0] === '-h')) {
     io.stdout.write(USAGE);
     return 0;
+  }
+  if (argv[0] === '--custody-cards-sql' && argv.length === 3) {
+    try {
+      io.stdout.write(custodyCardsSql(Number(argv[1]), argv[2]) + '\n');
+      return 0;
+    } catch {
+      io.stderr.write(USAGE);
+      return 2;
+    }
+  }
+  if (argv[0] === '--custody' && argv.length === 3) {
+    try {
+      const plan = planCustody(JSON.parse(io.readInput(argv[2])), argv[1], { now: io.now?.() });
+      io.stdout.write(JSON.stringify(plan, null, 2) + '\n');
+      return plan.status === 'refused' ? 3 : 0;
+    } catch (error) {
+      // Input errors name the field, never its value.
+      io.stderr.write(
+        'Invalid PR custody input. ' + (String(error?.message).startsWith('Invalid ') ? error.message : '') + '\n'
+      );
+      return 2;
+    }
   }
   if (argv[0] === '--cards-sql' && argv.length <= 2) {
     try {
