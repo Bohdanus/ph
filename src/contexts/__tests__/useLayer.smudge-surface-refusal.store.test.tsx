@@ -4,10 +4,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { StoreProvider, useStore } from '../StoreContext.tsx';
 import { useLayers } from '../useLayer.ts';
+import { useHistory } from '../useHistory.ts';
 import { documentFrameFromSize } from '../document-frame.ts';
 import type { Layer, LayersRecord } from '../layer-types.ts';
 import type { ToolArgs } from '../tool-types.ts';
 import { FaultCanvas, installFaultCanvas } from '../../__tests__/fixtures/canvasFaults.ts';
+import { readPixelSource } from '../../__tests__/fixtures/pixelCanvas.ts';
 import { TrackedCanvas } from '../../__tests__/fixtures/trackedCanvas.ts';
 import { SmudgeSurfaceError } from '../../tools/smudgeV2.ts';
 import { toolProcessors, type ProcessorToolParams } from '../../tools/toolProcessors.ts';
@@ -45,13 +47,15 @@ type Probe = {
   state: ReturnType<typeof useStore>[0];
   dispatch: ReturnType<typeof useStore>[1];
   layers: ReturnType<typeof useLayers>;
+  history: ReturnType<typeof useHistory>;
 };
 const probe: { current: Probe | null } = { current: null };
 const ProbeHost = () => {
   const [state, dispatch] = useStore();
   const layers = useLayers();
+  const history = useHistory();
   useLayoutEffect(() => {
-    probe.current = { state, dispatch, layers };
+    probe.current = { state, dispatch, layers, history };
   });
   return null;
 };
@@ -64,18 +68,34 @@ const toolArgs = {
   strength: 80,
   mode: 'normal',
   points: [
-    { x: 14, y: 15 },
+    // From just right of the layer, where there is nothing to drag outwards.
+    { x: 45, y: 15 },
     { x: 26, y: 15 },
   ],
+  // A document larger than the layer, so the work canvas is larger than the result and an output canvas is made.
+  layerBounds: { x: 0, y: 0, width: 40, height: 30 },
+  documentBounds: { x: 0, y: 0, width: 80, height: 60 },
+  clipToDocument: true,
 } as unknown as ToolArgs;
 
 const original = toolProcessors.smudge.imageProcessor;
-/** Whether each render's work canvas, the first one it makes, is refused a context. Later canvases stay usable. */
-const fault = { work: false, pending: false };
+type Context = Record<string, unknown> | null;
+const pixelsOf = (source: unknown) => Array.from(readPixelSource(source)!.data);
+/** What is done to one of each render's own canvases: 0 is the work canvas, 1 the output. */
+const fault: { ordinal: number; edit: ((context: Context) => Context) | null } = { ordinal: 0, edit: null };
+/** The canvases the current render has asked a context of, oldest first. */
+let made: FaultCanvas[] = [];
+/** The pixels the last successful render returned, copied before its canvas is given back. */
+let painted: number[] = [];
 let view: ReturnType<typeof render>;
 
 beforeEach(() => {
   installFaultCanvas();
+  // The shared stand-in answers a bitmap with no pixels in it; the committed layer has to keep what was painted.
+  vi.stubGlobal('createImageBitmap', async (source: unknown) => {
+    const { data, width, height } = readPixelSource(source)!;
+    return { pixels: data, width, height, close: () => {} };
+  });
   const pixels = new TrackedCanvas(size.width, size.height);
   pixels.ctx.pixels.fill(255);
   for (let y = 0; y < size.height; y += 1) {
@@ -84,10 +104,22 @@ beforeEach(() => {
   toolProcessors.smudge.imageProcessor = ((params: ProcessorToolParams) => {
     const stroke = original({ ...params, bitmap: pixels as unknown as ImageBitmap, size });
     return (args: Parameters<typeof stroke>[0]) => {
-      fault.pending = fault.work;
-      return stroke(args);
+      made = [];
+      const result = stroke(args);
+      painted = pixelsOf(result[0]);
+      return result;
     };
   }) as typeof original;
+  const usable = TrackedCanvas.prototype.getContext;
+  vi.spyOn(FaultCanvas.prototype, 'getContext').mockImplementation(function (this: FaultCanvas) {
+    const context = usable.call(this);
+    if (this.site !== 'canvasWith') return context;
+    if (!made.includes(this)) made.push(this);
+    if (!fault.edit || made.indexOf(this) !== fault.ordinal) return context;
+    // A copy, so that the fault leaves the canvas itself whole for the release that follows.
+    return fault.edit(Object.create(context as object) as Context) as never;
+  });
+  fault.edit = null;
   view = render(
     <StoreProvider>
       <ProbeHost />
@@ -131,15 +163,21 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it('publishes nothing when the work canvas has no context, and commits once when it has one', async () => {
+it.each<[string, number, (context: Context) => Context]>([
+  ['the work canvas has no context', 0, () => null],
+  ['the work canvas cannot be read', 0, (context) => Object.assign(context!, { getImageData: undefined })],
+  ['the work canvas cannot be written', 0, (context) => Object.assign(context!, { putImageData: undefined })],
+  [
+    'the work canvas reads back another shape',
+    0,
+    (context) =>
+      Object.assign(context!, { getImageData: () => ({ width: 1, height: 1, data: new Uint8ClampedArray(4) }) }),
+  ],
+  ['the output canvas has no context', 1, () => null],
+])('publishes nothing when %s, and the next stroke commits and replays', async (_name, ordinal, edit) => {
   const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-  const usable = TrackedCanvas.prototype.getContext;
-  const broken = vi.spyOn(FaultCanvas.prototype, 'getContext').mockImplementation(function (this: FaultCanvas) {
-    if (this.site !== 'canvasWith' || !fault.pending) return usable.call(this);
-    fault.pending = false;
-    return null as never;
-  });
-  fault.work = true;
+  fault.ordinal = ordinal;
+  fault.edit = edit;
   const opened = probe.current!.state;
 
   act(() => {
@@ -156,11 +194,25 @@ it('publishes nothing when the work canvas has no context, and commits once when
   expect(probe.current!.state.layers.target.bitmap).toBe(opened.layers.target.bitmap);
   expect(probe.current!.state.hasUnsavedChanges).toBe(opened.hasUnsavedChanges);
 
-  broken.mockRestore();
-  fault.work = false;
+  fault.edit = null;
   await act(async () => {
     expect(await probe.current!.layers.updateLayerByTool({ id: 'target', toolArgs })).toBe(true);
   });
+  expect(made).toHaveLength(2);
   expect(probe.current!.state.history).toHaveLength(2);
   expect(probe.current!.state.historyIndex).toBe(1);
+  const committed = pixelsOf(probe.current!.state.layers.target.bitmap);
+  expect(committed).toEqual(painted);
+  // The two tones have moved into each other: something between them is there now.
+  expect(committed.some((value) => value > 0 && value < 255)).toBe(true);
+
+  await act(async () => {
+    await probe.current!.history.undo();
+  });
+  expect(probe.current!.state.historyIndex).toBe(0);
+  await act(async () => {
+    await probe.current!.history.redo();
+  });
+  expect(probe.current!.state.historyIndex).toBe(1);
+  expect(pixelsOf(probe.current!.state.layers.target.bitmap)).toEqual(committed);
 });
