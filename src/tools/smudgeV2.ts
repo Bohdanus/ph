@@ -259,6 +259,9 @@ export const smudgeGrowth = (
   width: number,
   height: number
 ): IntRect | null => {
+  // A region the layer holds whole has no pixel outside it to find, so none of its pixels is visited.
+  if (region.x >= 0 && region.y >= 0 && region.x + region.width <= width && region.y + region.height <= height)
+    return null;
   let left = Infinity;
   let top = Infinity;
   let right = -Infinity;
