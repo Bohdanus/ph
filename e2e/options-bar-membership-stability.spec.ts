@@ -1,5 +1,6 @@
 import { expect, test, useAppDefaultTheme, type Page } from './fixtures/extended-test';
 import { getWorkspaceCanvas } from './helpers/canvas-helpers';
+import { DEFAULT_TEST_TIMEOUT_MS } from './helpers/timeouts';
 import { openToolFlyout, selectFromFlyout } from './helpers/toolbar-helpers';
 
 // PEWORK-1916/1960: after Magic Wand -> Quick Selection on the narrowest mouse window the options bar alternated
@@ -109,7 +110,7 @@ async function expectToleranceReachable(page: Page): Promise<void> {
 
 for (const theme of ['dark', 'light'] as const) {
   test(`${theme}: the Quick Selection bar holds one layout and keeps Tolerance reachable`, async ({ page }) => {
-    test.setTimeout(60_000);
+    test.setTimeout(DEFAULT_TEST_TIMEOUT_MS);
     await page.setViewportSize({ width: 1024, height: 800 });
     await page.goto('/', { waitUntil: 'domcontentloaded' });
     if (theme === 'dark') {
