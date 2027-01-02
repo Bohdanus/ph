@@ -545,6 +545,26 @@ describe('PatchToolArea', () => {
       expect(isDocumentGestureOpen()).toBe(false);
     });
 
+    it.each([
+      ['measuring the release point', () => state.getLocalCoords],
+      ['releasing the pointer capture', () => state.releasePointerCapture],
+    ])('writes nothing when the claim is taken while %s, and drops its preview', async (_, during) => {
+      const { area } = renderArea();
+      const down = { button: 0, pointerId: 1, clientX: 60, clientY: 60 };
+      const moved = { button: 0, pointerId: 1, clientX: 90, clientY: 90 };
+      fireEvent.pointerDown(area, down);
+      fireEvent.pointerMove(area, moved);
+      during().mockImplementationOnce((event: PointerEvent) => {
+        resetDocumentGestures();
+        return { x: event?.clientX, y: event?.clientY };
+      });
+
+      fireEvent.pointerUp(area, moved);
+
+      expect(state.updateLayerByTool).not.toHaveBeenCalled();
+      expect(state.cancelLayerPreview).toHaveBeenCalledExactlyOnceWith('layer-1');
+    });
+
     it('drops the preview a commit staged for itself and then did not publish', async () => {
       state.updateLayerByTool.mockImplementationOnce(() => {
         state.previewLayers.current['layer-1'] = {};
