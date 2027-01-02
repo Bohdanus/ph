@@ -159,6 +159,10 @@ export class OpenPhysicalScope {
   /** Known identities, including borrowed/published ones. Weak keys do not retain settled resources. */
   readonly #knownBacking = new WeakSet<object>();
   #checkingMemory = false;
+  /** A receipt's attempt has failed since the page last heard that what was owed is settled: only then is its settlement news. */
+  #debtWasOwed = false;
+  /** A notice that the last debt is settled is already queued for the end of this turn. */
+  #drainNoticeQueued = false;
   /**
    * The release phases that are open right now: a release callback is executing, whoever runs it (the scope's own retirement
    * attempts, a Store releasing an accepted transition, a disposal list). One page, one set: a phase opened by one provider is seen
@@ -199,6 +203,7 @@ export class OpenPhysicalScope {
       scope.#heavy.clear();
       scope.#phases.clear();
       scope.#releaseEndWatchers.clear();
+      scope.#drainNoticeQueued = false;
     };
     delegateAsDecoder = (scope, fn) => {
       const [token] = scope.#decoding.keys();
@@ -805,11 +810,16 @@ export class OpenPhysicalScope {
     entry.running = true;
     const end = this.#openPhase(true);
     try {
-      if (!entry.attempt()) return false;
+      if (!entry.attempt()) {
+        this.#debtWasOwed = true;
+        return false;
+      }
       this.#settled.add(receipt);
       this.#retirements.delete(receipt);
+      if (this.#debtWasOwed && this.#retirements.size === 0) this.#announceDebtSettled();
       return true;
     } catch (error) {
+      this.#debtWasOwed = true;
       try {
         if (report) console.error('Physical custody: retirement remains unsettled', error);
       } catch {
@@ -820,6 +830,47 @@ export class OpenPhysicalScope {
       end();
       entry.running = false;
     }
+  }
+
+  /**
+   * Tells the watchers, from a microtask, that the last memory that was owed has been settled by a retry: a producer that was refused for
+   * want of it, and is waiting, has no custody ending to wake it (the debt was not anyone's custody), so this is its notice. Only the
+   * settlement of a receipt that had failed, and only when it leaves nothing owed: a retirement that settled at once, a retry that
+   * failed, a sweep with nothing in it and a debt that is not the last tell nobody. It is a hint, not an admission: when it runs it looks
+   * again, and the watchers are not told while anything holds the page (a debt of its own, an owner, heavy work), whose own end wakes
+   * them; while a release callback runs it waits for the page to say that it is over, as a promoted operation does. Never inside the
+   * cleanup callback or the retry that settled it, which may be reentrant.
+   */
+  #announceDebtSettled(): void {
+    this.#debtWasOwed = false;
+    if (this.#drainNoticeQueued) return;
+    this.#drainNoticeQueued = true;
+    queueMicrotask(() => this.#tellDebtSettled());
+  }
+
+  #tellDebtSettled(): void {
+    if (this.releaseExecuting()) {
+      // A release callback runs: ask again when the page says it is over.
+      const stop = this.watchReleaseEnd(() => {
+        stop();
+        this.#tellDebtSettled();
+      });
+      return;
+    }
+    this.#drainNoticeQueued = false;
+    if (this.#pageHeldByAnyone()) return;
+    this.notifyIdle({});
+  }
+
+  /** Whether an owned custody, a topology command, heavy work (an operation included) or debt holds the page. */
+  #pageHeldByAnyone(): boolean {
+    return (
+      this.#decoding.size > 0 ||
+      this.#reserved.size > 0 ||
+      this.#topology !== null ||
+      this.#heavy.size > 0 ||
+      this.hasUnsettledMemory()
+    );
   }
 
   /** A backing already committed to destructive retirement cannot be published again. */
