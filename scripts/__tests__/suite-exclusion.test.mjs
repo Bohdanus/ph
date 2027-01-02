@@ -524,7 +524,8 @@ describe('wiring', () => {
       flag === '--run' &&
       files.length > 0 &&
       files.length <= WIDE_RUN_FILE_LIMIT &&
-      files.every((file) => /^[\w./-]+\.test\.(mjs|ts|tsx)$/.test(file))
+      // An existing file, not a substring filter: `s.test.ts` would select every file whose path contains it.
+      files.every((file) => /^[\w./-]+\.test\.(mjs|ts|tsx)$/.test(file) && existsSync(path.join(REPO_ROOT, file)))
     );
   }
 

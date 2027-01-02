@@ -280,8 +280,10 @@ function openRunRecord(target) {
   const attempt = (write) => {
     try {
       write();
+      return true;
     } catch (error) {
       console.error(`${PREFIX} could not record the run: ${error instanceof Error ? error.message : String(error)}`);
+      return false;
     }
   };
   const rewrite = (record) => {
@@ -290,9 +292,9 @@ function openRunRecord(target) {
     for (let at = 0; at < data.length;) at += writeSync(fd, data, at, data.length - at, at);
   };
   return {
-    create: (record) =>
-      attempt(() => {
-        const staged = `${target}.${process.pid}.tmp`;
+    create: (record) => {
+      const staged = `${target}.${process.pid}.tmp`;
+      const created = attempt(() => {
         mkdirSync(path.dirname(target), { recursive: true });
         fd = openSync(staged, 'w');
         rewrite(record);
@@ -303,7 +305,15 @@ function openRunRecord(target) {
           rmSync(target, { force: true });
           renameSync(staged, target);
         }
-      }),
+      });
+      // A half-made record is not this run's record: drop it, so a later update writes nowhere.
+      if (!created && fd !== null) {
+        attempt(() => closeSync(fd));
+        fd = null;
+        attempt(() => rmSync(staged, { force: true }));
+      }
+      return created;
+    },
     update: (record) =>
       attempt(() => {
         if (fd !== null) rewrite(record);
@@ -451,10 +461,11 @@ export async function run(argv, options = {}) {
     startedAt: new Date().toISOString(),
   };
   const recordFile = openRunRecord(runRecordPath);
-  recordFile.create(runRecord);
-  log(
-    `${PREFIX} run and lock status recorded in ${runRecordPath === RUN_RECORD ? path.relative(REPO_ROOT, runRecordPath) : runRecordPath}`
-  );
+  if (recordFile.create(runRecord)) {
+    log(
+      `${PREFIX} run and lock status recorded in ${runRecordPath === RUN_RECORD ? path.relative(REPO_ROOT, runRecordPath) : runRecordPath}`
+    );
+  }
 
   let groupRegistrationFailed = false;
   const recordUnprotectedFallback = (reason) => {
