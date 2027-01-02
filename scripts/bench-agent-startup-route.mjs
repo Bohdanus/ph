@@ -22,17 +22,26 @@ if (!base || !candidate) {
   process.exit(2);
 }
 
-const read = (ref, file) => {
+const git = (...params) =>
+  execFileSync('git', params, { encoding: 'utf8', maxBuffer: 1 << 25, stdio: ['ignore', 'pipe', 'pipe'] });
+const succeeds = (...params) => {
   try {
-    return execFileSync('git', ['show', `${ref}:${file}`], {
-      encoding: 'utf8',
-      maxBuffer: 1 << 25,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
+    git(...params);
+    return true;
   } catch {
-    return '';
+    return false;
   }
 };
+for (const ref of [base, candidate]) {
+  if (!succeeds('rev-parse', '--verify', '--quiet', `${ref}^{commit}`)) {
+    console.error(`Unknown commit: ${ref}`);
+    process.exit(2);
+  }
+}
+/** A document the measurement depends on: when it cannot be read the run fails, it never counts as empty. */
+const read = (ref, file) => git('show', `${ref}:${file}`);
+/** For the text comparison only, where a document may exist on one side: absent is an answer, a failed read is not. */
+const readIfPresent = (ref, file) => (git('ls-tree', '--name-only', ref, '--', file).trim() ? read(ref, file) : '');
 const bytes = (text) => Buffer.byteLength(text);
 const tokens = (text) => Math.ceil(text.length / 4);
 const row = (...cells) => console.log(`| ${cells.join(' | ')} |`);
@@ -75,7 +84,8 @@ for (const [name, route] of Object.entries(ROUTES)) {
   }
 }
 
-console.log(`\n## Required reading per role (${base} -> ${candidate})\n`);
+const resolved = (ref) => git('rev-parse', '--short=9', `${ref}^{commit}`).trim();
+console.log(`\n## Required reading per role (${resolved(base)} -> ${resolved(candidate)})\n`);
 head('role', 'version', 'unconditional bytes', '~tokens', 'followed docs, if whole (bytes)');
 for (const role of ['implementer', 'reviewer', 'publisher']) {
   for (const name of ['base', 'candidate']) {
@@ -126,13 +136,10 @@ const blocks = (text) =>
     .split(/\n\s*\n/)
     .map((block) => block.replace(/\s+/g, ' ').trim())
     .filter((block) => block.length >= 40);
-const changed = execFileSync('git', ['diff', '--name-only', `${base}...${candidate}`, '--', '*.md'], {
-  encoding: 'utf8',
-})
-  .split('\n')
-  .filter(Boolean);
+// The two trees themselves, so a change made only on the base side is counted; a rename lists both names.
+const changed = git('diff', '--name-only', '--no-renames', base, candidate, '--', '*.md').split('\n').filter(Boolean);
 const corpus = [...new Set([...changed, 'AGENTS.md', 'docs/ORCHESTRATION.md'])]
-  .map((file) => read(candidate, file).replace(/\s+/g, ' '))
+  .map((file) => readIfPresent(candidate, file).replace(/\s+/g, ' '))
   .join(' ');
 
 console.log('\n## Text of the base documents that the candidate no longer carries word for word\n');
@@ -140,7 +147,7 @@ console.log('A block listed here was reworded or removed; moved text is found an
 head('document', 'blocks', 'not found', 'bytes not found');
 const lost = [];
 for (const file of changed) {
-  const before = blocks(read(base, file));
+  const before = blocks(readIfPresent(base, file));
   if (!before.length) continue;
   const missing = before.filter((block) => !corpus.includes(block));
   lost.push(...missing.map((block) => ({ file, block })));
