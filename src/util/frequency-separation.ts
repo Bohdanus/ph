@@ -116,20 +116,22 @@ export const gaussianKernelTailMass = (sigma: number, truncate: number = DEFAULT
 };
 
 type NumericPlane = Float32Array | Float64Array;
+const MIN_GAUSSIAN_ROW_RING_ELEMENTS = 1_000_000;
 
 /**
  * Separable convolution of an interleaved image with a symmetric-or-not 1-D kernel whose tap k sits at
  * offset (k - centre) * dilation (dilation > 1 gives the a-trous "holes"). Accumulates in double and
  * returns Float64 so a multi-level caller does not round between levels.
  */
-export const separableConvolve = (
+const separableConvolveInternal = (
   src: NumericPlane,
   width: number,
   height: number,
   channels: number,
   kernel: ArrayLike<number>,
   dilation: number,
-  edge: EdgeMode
+  edge: EdgeMode,
+  useGaussianRowRing: boolean
 ): Float64Array => {
   assertDims(width, height, channels);
   if (src.length !== width * height * channels) throw new RangeError('source length does not match dimensions');
@@ -137,13 +139,52 @@ export const separableConvolve = (
   const taps = kernel.length;
   const centre = (taps - 1) >> 1;
   const stride = width * channels;
-  const tmp = new Float64Array(src.length);
+  const rowRing =
+    useGaussianRowRing && dilation === 1 && taps > 0 && taps < height && src.length >= MIN_GAUSSIAN_ROW_RING_ELEMENTS;
+  const tmp = new Float64Array(rowRing ? taps * stride : src.length);
   const out = new Float64Array(src.length);
 
   const xs = new Int32Array(width * taps);
   for (let x = 0; x < width; x++) {
     for (let k = 0; k < taps; k++) xs[x * taps + k] = extendIndex(x + (k - centre) * dilation, width, edge);
   }
+
+  // Both modes use these same mapped columns. The general/public path below keeps its original operation and
+  // ArrayLike read order; only private immutable Gaussian kernels can use the row-ring branch.
+  if (rowRing) {
+    const ys = new Int32Array(height * taps);
+    for (let y = 0; y < height; y++) {
+      for (let k = 0; k < taps; k++) ys[y * taps + k] = extendIndex(y + k - centre, height, edge);
+    }
+    const sourceRows = new Int32Array(taps);
+    sourceRows.fill(-1);
+    for (let y = 0; y < height; y++) {
+      const o = y * stride;
+      for (let k = 0; k < taps; k++) {
+        const sourceY = ys[y * taps + k];
+        const slot = sourceY % taps;
+        if (sourceRows[slot] !== sourceY) {
+          const row = sourceY * stride;
+          const destinationOffset = slot * stride;
+          for (let x = 0; x < width; x++) {
+            for (let c = 0; c < channels; c++) {
+              let acc = 0;
+              for (let horizontalTap = 0; horizontalTap < taps; horizontalTap++) {
+                acc += kernel[horizontalTap] * src[row + xs[x * taps + horizontalTap] * channels + c];
+              }
+              tmp[destinationOffset + x * channels + c] = acc;
+            }
+          }
+          sourceRows[slot] = sourceY;
+        }
+        const weight = kernel[k];
+        const sourceOffset = slot * stride;
+        for (let j = 0; j < stride; j++) out[o + j] += weight * tmp[sourceOffset + j];
+      }
+    }
+    return out;
+  }
+
   for (let y = 0; y < height; y++) {
     const row = y * stride;
     for (let x = 0; x < width; x++) {
@@ -169,6 +210,16 @@ export const separableConvolve = (
   return out;
 };
 
+export const separableConvolve = (
+  src: NumericPlane,
+  width: number,
+  height: number,
+  channels: number,
+  kernel: ArrayLike<number>,
+  dilation: number,
+  edge: EdgeMode
+): Float64Array => separableConvolveInternal(src, width, height, channels, kernel, dilation, edge, false);
+
 export interface GaussianOptions {
   edge?: EdgeMode;
   truncate?: number;
@@ -177,7 +228,16 @@ export interface GaussianOptions {
 const gaussianBlur64 = (img: FloatImage, sigma: number, opts: GaussianOptions): Float64Array => {
   assertFloatImage(img);
   const kernel = gaussianKernel(sigma, opts.truncate ?? DEFAULT_GAUSSIAN_TRUNCATE);
-  return separableConvolve(img.data, img.width, img.height, img.channels, kernel, 1, opts.edge ?? 'clamp');
+  return separableConvolveInternal(
+    img.data,
+    img.width,
+    img.height,
+    img.channels,
+    kernel,
+    1,
+    opts.edge ?? 'clamp',
+    true
+  );
 };
 
 /** Separable Gaussian blur; output rounded to Float32. */
