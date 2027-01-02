@@ -1,4 +1,4 @@
-import { isPointInLayer, worldPointToLayerLocal } from './affine-transform.ts';
+import { worldPointToLayerLocal } from './affine-transform.ts';
 import type { Ctx2D, Point } from './general-types.ts';
 import { isToolSourceRematerializedAtBounds, type Layer, type LayerId, type LayersRecord } from './layer-types.ts';
 import { getSortedLayersArray } from './layer-utils.ts';
@@ -51,9 +51,10 @@ function hasPixelAt(layer: Layer, point: Point): boolean {
   if (layer.opacity === 0 || layer.fillOpacity === 0) return false;
 
   const baked = getBakedPresentationBounds(layer);
-  let local: Point | null;
-  if (baked) local = { x: point.x - baked.x, y: point.y - baked.y };
-  else local = isPointInLayer(layer, point) ? worldPointToLayerLocal(layer, point) : null;
+  // One inversion of the retained transform answers both the bounds test below and the raster position.
+  const local: Point | null = baked
+    ? { x: point.x - baked.x, y: point.y - baked.y }
+    : worldPointToLayerLocal(layer, point);
   const { width, height } = baked ?? layer.pos;
   if (!local || !(local.x >= 0 && local.x <= width && local.y >= 0 && local.y <= height)) return false;
   if (!(width > 0 && height > 0)) return false;

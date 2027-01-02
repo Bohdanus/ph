@@ -3,6 +3,25 @@ import { PathPixelCanvas, stubPathPixelCanvas } from '../../__tests__/fixtures/p
 import type { BitmapSource, Pos } from '../general-types.ts';
 import type { Layer } from '../layer-types.ts';
 
+const mapped = vi.hoisted(() => vi.fn());
+
+vi.mock('../affine-transform.ts', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../affine-transform.ts')>();
+  return {
+    ...actual,
+    // Counts the mappings the hit test asks for; `isPointInLayer` would hide one inside the real module.
+    isPointInLayer: (...args: Parameters<typeof actual.isPointInLayer>) => {
+      mapped();
+      mapped();
+      return actual.isPointInLayer(...args);
+    },
+    worldPointToLayerLocal: (...args: Parameters<typeof actual.worldPointToLayerLocal>) => {
+      mapped();
+      return actual.worldPointToLayerLocal(...args);
+    },
+  };
+});
+
 let getLayerIdByPixel: typeof import('../layer-pixel-hit.ts').getLayerIdByPixel;
 
 /** A raster that is opaque only where `opaque` says so, in raster pixels. */
@@ -65,6 +84,15 @@ describe('getLayerIdByPixel', () => {
 
   it('reads the last pixel on the far edge the rectangle test includes', () => {
     expect(pick(20, 30, layer('a', 1, BOX, solid(10, 10)))).toBe('a');
+  });
+
+  it.each([
+    ['inside', 12, 'a'],
+    ['outside', 40, null],
+  ])('maps a point %s the layer once', (_, x, hit) => {
+    mapped.mockClear();
+    expect(pick(x, 25, layer('a', 1, BOX, solid(10, 10)))).toBe(hit);
+    expect(mapped).toHaveBeenCalledTimes(1);
   });
 
   it('follows a retained transform', () => {
