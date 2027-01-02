@@ -530,7 +530,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     try {
       event.currentTarget.setPointerCapture(pointerId);
     } catch {
-      // Pointer capture is not available in some test/browser fallback environments.
+      // Without capture an outside release may never reach this surface.
+      releaseFreehandPointer();
+      return false;
     }
 
     return true;
@@ -595,7 +597,9 @@ export const PolygonClickToolArea = ({ className, overlayCtxRef }: PolygonClickT
     try {
       event.currentTarget.setPointerCapture(pointerId);
     } catch {
-      // Pointer capture is not available in some test/browser fallback environments.
+      // Without capture an outside release may never reach this surface.
+      releaseSelectionPointer();
+      return false;
     }
 
     return true;
