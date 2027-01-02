@@ -5,6 +5,9 @@ updates:
     schedule:
       interval: 'weekly'
     open-pull-requests-limit: 5
+    # pixelmatch stays on 7 until its oracle is reviewed again (PEWORK-2376, e2e/README.md): close a major
+    # proposal by hand. There is no `ignore` rule on purpose, because GitHub's docs do not say that ignoring
+    # major updates leaves security updates alone (checked 2 January 2027).
     groups:
       minor-and-patch:
         update-types: [minor, patch]
