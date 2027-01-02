@@ -33,8 +33,20 @@ const { layerMocks, live, subscribe, getSnapshot } = vi.hoisted(() => {
 
 vi.mock('@/contexts/StoreContext.tsx', async () => {
   const { useSyncExternalStore } = await import('react');
+  // The real Store computes its accepted state apart from the one React renders: equal layers, never the same objects.
+  const copies = new WeakMap<Layer, Layer>();
+  const accepted = (shown: Layer) => {
+    const copy = copies.get(shown) ?? { ...shown };
+    copies.set(shown, copy);
+    return copy;
+  };
+  const getCurrentState = () => {
+    const snapshot = getSnapshot();
+    const layers = Object.entries(snapshot.layers).map(([id, shown]) => [id, accepted(shown as Layer)]);
+    return { ...snapshot, layers: Object.fromEntries(layers) as LayersRecord };
+  };
   return {
-    useStore: () => [{ ...useSyncExternalStore(subscribe, getSnapshot), getCurrentState: getSnapshot }, vi.fn()],
+    useStore: () => [{ ...useSyncExternalStore(subscribe, getSnapshot), getCurrentState }, vi.fn()],
   };
 });
 vi.mock('@/contexts/useLayer.ts', () => ({ useLayers: () => layerMocks }));

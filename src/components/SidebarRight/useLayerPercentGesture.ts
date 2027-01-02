@@ -4,18 +4,23 @@ import type { Layer } from '@/contexts/layer-types.ts';
 import { useStore } from '@/contexts/StoreContext.tsx';
 import { getLiveLayer } from '@/contexts/layer-utils.ts';
 
-type Draft = { layer: Layer; percent: number };
 /**
- * The pointer holding the control, the layer it was pressed on and the scope of that press. The layer is null once it
- * is gone, or when the press cannot edit.
+ * `layer` is the rendered object the draft is shown on, `target` the accepted one it will be written to. The Store
+ * computes its accepted state apart from the one React renders, so the two are equal but never the same object: each is
+ * only ever compared with its own kind.
  */
-type Owner = { pointerId: number; layer: Layer | null; scope: string };
+type Draft = { layer: Layer; target: Layer; percent: number };
+/**
+ * The pointer holding the control, the accepted layer it was pressed on and the scope of that press. The target is null
+ * once it is gone, or when the press cannot edit.
+ */
+type Owner = { pointerId: number; target: Layer | null; scope: string };
 
 /**
  * One gesture on a layer's percentage slider, committed once when it ends.
  *
  * A range input's change event names no pointer, so a change is accepted while a pointer holds the control only when
- * that pointer was the last one seen on it. The draft and the gesture belong to one exact layer object: whatever
+ * that pointer was the last one seen on it. The draft and the gesture belong to one exact accepted layer: whatever
  * replaces it ends the gesture uncommitted. The refs answer an event that arrives before React has rendered again.
  */
 export function useLayerPercentGesture(layer: Layer, stored: number, commit: (value: number) => void) {
@@ -38,11 +43,17 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
     setDraft(next);
   };
 
+  /** The accepted layer behind what the control shows, taken as it is drawn. */
+  const shownRef = useRef<Layer | undefined>(undefined);
+  useLayoutEffect(() => {
+    shownRef.current = readLive();
+    // Once a replacement has been drawn, the pointer that was editing the old layer can edit nothing, even if that
+    // layer comes back. It may still be down, so it stays on record.
+    const owner = ownerRef.current;
+    if (owner && owner.target !== shownRef.current) owner.target = null;
+  });
   useLayoutEffect(
     () => () => {
-      // Only what belongs to the departing layer is revoked: a press whose blur replaced the layer is already tied to
-      // the new one. The pointer may still be down, so it stays on record and nothing more it sends is accepted.
-      if (ownerRef.current?.layer === layer) ownerRef.current.layer = null;
       if (draftRef.current?.layer === layer) draftRef.current = null;
       setDraft((current) => (current?.layer === layer ? null : current));
     },
@@ -52,7 +63,7 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
   const finish = () => {
     const accepted = draftRef.current;
     keep(null);
-    if (!editable || accepted?.layer !== layer || readLive() !== layer) return;
+    if (!editable || !accepted || accepted.target !== readLive()) return;
     if (accepted.percent / 100 !== stored) commit(accepted.percent / 100);
   };
 
@@ -78,21 +89,23 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
     inputProps: {
       onChange: (event: ChangeEvent<HTMLInputElement>) => {
         const owner = ownerRef.current;
-        if (!editable || readLive() !== layer) return;
-        if (owner && (sourceRef.current !== owner.pointerId || owner.layer !== layer || owner.scope !== readScope()))
-          return;
-        keep({ layer, percent: Number(event.currentTarget.value) });
+        const target = readLive();
+        if (!editable || !target) return;
+        if (owner) {
+          if (sourceRef.current !== owner.pointerId || owner.target !== target || owner.scope !== readScope()) return;
+        } else if (target !== shownRef.current) return;
+        keep({ layer, target, percent: Number(event.currentTarget.value) });
       },
       onPointerDown: (event: ReactPointerEvent<HTMLInputElement>) => {
         const owner = ownerRef.current;
-        if (owner && owner.layer !== null && owner.pointerId !== event.pointerId) {
+        if (owner && owner.target !== null && owner.pointerId !== event.pointerId) {
           sourceRef.current = null;
           event.preventDefault();
           return;
         }
-        const next: Owner = { pointerId: event.pointerId, layer: null, scope: readScope() };
-        // The control shows `layer`. When the Store already holds another object there, that one was not pressed.
-        const showsAccepted = readLive() === layer;
+        const next: Owner = { pointerId: event.pointerId, target: null, scope: readScope() };
+        // When the Store holds another layer than the one the control was drawn from, that one was not pressed.
+        const showsAccepted = readLive() === shownRef.current;
         ownerRef.current = next;
         sourceRef.current = event.pointerId;
         // A field elsewhere that commits as it loses focus does so now, before this press is tied to a layer.
@@ -106,7 +119,7 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
           // Without capture the release may never arrive here, so this press edits nothing.
           return;
         }
-        if (showsAccepted && readScope() === next.scope) next.layer = readLive() ?? null;
+        if (showsAccepted && readScope() === next.scope) next.target = readLive() ?? null;
       },
       onPointerMove: (event: ReactPointerEvent<HTMLInputElement>) => {
         const owner = ownerRef.current;
@@ -114,8 +127,8 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
       },
       onPointerUp: (event: ReactPointerEvent<HTMLInputElement>) => {
         const owner = release(event.pointerId);
-        if (owner?.layer !== layer) return;
-        if (owner.scope === readScope()) finish();
+        if (!owner?.target) return;
+        if (owner.target === readLive() && owner.scope === readScope()) finish();
         else keep(null);
       },
       onPointerCancel: cancel,
@@ -126,7 +139,8 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
         const owner = ownerRef.current;
         if (!owner) return;
         // A key takes the control from a pointer that no longer holds it and has nothing of this layer to end.
-        if (owner.layer !== layer && !event.currentTarget.hasPointerCapture?.(owner.pointerId)) ownerRef.current = null;
+        if (owner.target !== readLive() && !event.currentTarget.hasPointerCapture?.(owner.pointerId))
+          ownerRef.current = null;
         else sourceRef.current = null;
       },
       // Pointer-owned drags can blur when capture or focus moves mid-gesture. Only their own up or cancel may end the
