@@ -46,9 +46,9 @@
  * COST AND MEMORY. The gather is O(pixels * R^2). Radii are clamped to MAX_BLUR_RADIUS (64);
  * line and arc kernels take at most 2 * MAX_BLUR_RADIUS + 1 taps. Images over MAX_BLUR_PIXELS
  * throw. Besides the output image, Spin and Path allocate nothing per pixel. The gather
- * (`blurWithRadiusField`) copies the radius field into a sanitised Float32Array (4 bytes per
- * pixel), and Field, Iris and Tilt-Shift also hold the generated field while it runs, so they
- * peak at 8 bytes per pixel besides the output (256 MB at the 32 Mpx cap). No per-tap or per-row
+ * (`blurWithRadiusField`) copies a caller's radius field into a sanitised Float32Array (4 bytes per
+ * pixel). Field, Iris and Tilt-Shift sanitise their privately generated field in place, so each
+ * holds one radius field besides the output. No per-tap or per-row
  * buffers.
  *
  * DETERMINISM. Fixed iteration order and no randomness: identical inputs give identical bytes.
@@ -338,12 +338,21 @@ export function blurWithRadiusField(
   field: Float32Array | readonly number[],
   options?: BlurOptions
 ): BlurImage {
+  return gatherRadiusField(image, field, options, false);
+}
+
+function gatherRadiusField(
+  image: BlurImage,
+  field: Float32Array | readonly number[],
+  options: BlurOptions | undefined,
+  owned: boolean
+): BlurImage {
   checkImage(image);
   const { width, height, data: src } = image;
   if (field.length !== width * height) {
     throw new RangeError(`blur-gallery: radius field length ${field.length} does not match ${width}x${height}`);
   }
-  const rad = new Float32Array(width * height);
+  const rad = owned ? (field as Float32Array) : new Float32Array(width * height);
   for (let i = 0; i < rad.length; i++) rad[i] = clampRadius(field[i]);
   const guard = options?.protectSharp !== false;
   const { lut, encode, amount, threshold } = resolveSpace(options);
@@ -423,19 +432,19 @@ export function blurWithRadiusField(
 /** Field Blur convenience: `fieldBlurRadiusField` then `blurWithRadiusField`. */
 export function fieldBlur(image: BlurImage, params: FieldBlurParams, options?: BlurOptions): BlurImage {
   checkImage(image);
-  return blurWithRadiusField(image, fieldBlurRadiusField(image.width, image.height, params), options);
+  return gatherRadiusField(image, fieldBlurRadiusField(image.width, image.height, params), options, true);
 }
 
 /** Iris Blur convenience. */
 export function irisBlur(image: BlurImage, params: IrisBlurParams, options?: BlurOptions): BlurImage {
   checkImage(image);
-  return blurWithRadiusField(image, irisBlurRadiusField(image.width, image.height, params), options);
+  return gatherRadiusField(image, irisBlurRadiusField(image.width, image.height, params), options, true);
 }
 
 /** Tilt-Shift convenience. */
 export function tiltShift(image: BlurImage, params: TiltShiftParams, options?: BlurOptions): BlurImage {
   checkImage(image);
-  return blurWithRadiusField(image, tiltShiftRadiusField(image.width, image.height, params), options);
+  return gatherRadiusField(image, tiltShiftRadiusField(image.width, image.height, params), options, true);
 }
 
 // --------------------------------------------------------------------------- 1-D kernels
