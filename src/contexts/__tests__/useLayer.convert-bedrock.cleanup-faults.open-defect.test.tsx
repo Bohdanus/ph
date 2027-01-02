@@ -180,6 +180,16 @@ describe('a healthy conversion', () => {
   });
 });
 
+/** The same canvas is owed, nothing heavy is admitted beside it, and once it behaves one retry empties it. */
+function expectOwedUntilRetried(owed: Surface) {
+  const page = pageView();
+  expect(page.retirementStarted(owed)).toBe(true);
+  expect(page.holdHeavy('the next producer')).toBeNull();
+  plan.fault = null;
+  expect(page.retryUnsettledMemory()).toBe(false);
+  expect([owed.width, owed.height]).toEqual([0, 0]);
+}
+
 const BOTH: readonly Side[] = ['width', 'height'];
 const SIDES = [
   ['width', ['width']],
@@ -203,10 +213,10 @@ describe.each(SIDES)('a canvas that ignores the emptying of its %s', (_, sides) 
     }
   });
 
-  it.fails('owes the canvas to the page', async () => {
+  it.fails('owes that canvas to the page until a retry empties it', async () => {
     await run();
 
-    expect(pageView().hasUnsettledMemory()).toBe(true);
+    expectOwedUntilRetried(canvas());
   });
 
   it.fails('publishes nothing while the canvas is still held', async () => {
@@ -238,6 +248,15 @@ describe.each(['throws on', 'takes and then throws on'] as const)('a canvas that
 
       expect(copies[0]!.close).toHaveBeenCalledTimes(1);
     });
+
+    // A width or height that took effect before throwing has left nothing to owe.
+    if (mode === 'throws on') {
+      it.fails('owes that canvas to the page until a retry empties it', async () => {
+        await run();
+
+        expectOwedUntilRetried(canvas());
+      });
+    }
 
     it('control: once the canvas behaves, a retry converts the Background once', async () => {
       const { photo } = await run();
