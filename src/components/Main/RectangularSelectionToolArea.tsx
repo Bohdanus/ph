@@ -14,6 +14,7 @@ import {
   createCommittedRectangleSelection,
   getActiveRectangularSelection,
   getSelectionRect,
+  hasSameSelectionGeometry,
 } from '../../util/selection.ts';
 import { documentFrameFromSize, documentToCanvasPos } from '../../contexts/document-frame.ts';
 import { useCurrentTool } from '../../contexts/useCurrentTool.tsx';
@@ -145,7 +146,8 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
 
       if (!localSelection) {
         dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
-        return;
+        // Not taken, so the hook puts its frame back instead of adopting one that selects nothing.
+        return false;
       }
 
       const selection = {
@@ -156,6 +158,11 @@ export const RectangularSelectionToolArea = ({ className }: rectangularSelection
           y: localSelection.pos.y + documentFrame.y,
         },
       };
+      // A release that changes no geometry is no edit: the version bump alone would record a History step.
+      if (existingSelection && hasSameSelectionGeometry(existingSelection, selection)) {
+        dispatch({ type: 'CANCEL_SELECTION_DRAFT' });
+        return false;
+      }
       // `onChangeEnd` is the gesture's real end: `useRect` calls it from its
       // pointer-up handler, after the RAF-throttled drag has finished
       // (`useRect.ts:392`). No `onChange`/`onRepaint` is wired up, so every

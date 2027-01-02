@@ -547,6 +547,33 @@ test.describe('Selection tools', () => {
     await expect(page.getByTestId('workspace-container')).toHaveAttribute('data-view-pan-y', '0');
   });
 
+  test('a marquee release that selects nothing new keeps the selection, its handles and History', async ({ page }) => {
+    const box = await workspaceBox(page);
+    await clickToolButton(page, 'rectangular-selection');
+    await expectMoveTransformBoxHidden(page);
+
+    const dragged = boxRect(box, 0.3, 0.32, 0.6, 0.64);
+    const right = dragged.x + dragged.width;
+    const middle = { x: dragged.x + dragged.width / 2, y: dragged.y + dragged.height / 2 };
+    await dragOnCanvas(page, box, { x: dragged.x, y: dragged.y }, { x: right, y: dragged.y + dragged.height });
+    await waitForCommittedAnts(page, 'the marquee');
+    const before = (await committedAntsOutline(page))!;
+    const historyRows = page.getByTitle('Click to go back to this state');
+    await expect(historyRows.first()).toBeVisible();
+    const rows = await historyRows.allTextContents();
+
+    // A click inside, then the right handle dragged onto the left edge.
+    await dragOnCanvas(page, box, middle, middle);
+    await dragOnCanvas(page, box, { x: right, y: middle.y }, { x: dragged.x, y: middle.y });
+    await expect(historyRows).toHaveText(rows);
+
+    // The handle is still where it was: dragging it outwards widens the same selection by one step.
+    await dragOnCanvas(page, box, { x: right, y: middle.y }, { x: right + 60, y: middle.y });
+    await expect(historyRows).toHaveCount(rows.length + 1);
+    await expect.poll(async () => (await committedAntsOutline(page))?.right ?? 0).toBeGreaterThan(before.right + 50);
+    expect(Math.abs((await committedAntsOutline(page))!.left - before.left)).toBeLessThanOrEqual(2.5);
+  });
+
   test('Deselect removes the selection outline', async ({ page }) => {
     const box = await workspaceBox(page);
     const clip = await overlayClip(page, box);
