@@ -529,6 +529,21 @@ session it throws, which refuses the paint before anything is written. The provi
 run before or after the Store's own (`authority.unmount()` releases the operation): the runner's
 dispose covers both orders, releasing what is left and giving up a kept putting back.
 
+**What a rendered History panel asks.** `useHistoryPanelAsks.ts` (dormant: no panel uses it yet)
+makes the asks of one render of the panel, desktop and mobile alike: the row to go to, and the
+eye. An ask is made of what was RENDERED: the rendered store's document, revision and branch, the
+workspace's activation epoch of that render, and for the eye the switched-off state the row was
+rendered with. The builders hold those primitive values and nothing else (no ref, no getter, no
+reference to the Store), so a handler that was retained keeps the identity it was rendered with. A
+click that arrives after another photo was switched in, after an accepted edit of the same photo,
+or after the same photo was switched away and back (the same ids, revision and rows in another
+activation) is refused as `stale` by the command's seal, before the page is taken or a Text draft
+is looked at, and never read as a command for the photo that is live now; an eye of a row that is
+not as the user saw it is refused, never flipped back. A keyboard or menu event is rendered
+nowhere and passes none of these: `historyStepAsk` computes the row before or after the cursor
+from the live photo in the tick of the event (nothing where the legacy step did nothing), and the
+command seals it against the photo that is live then.
+
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
 `ctx.filter = getLayerFilter(layer.operations)` before the draw, the string itself
