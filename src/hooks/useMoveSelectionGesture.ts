@@ -188,12 +188,18 @@ function useSelectionMove() {
     );
   };
 
-  return { store, layerWriter, selection, activeLayer, report, startRefusal, commit };
+  /**
+   * Whether the Store has accepted another active layer since this handler was rendered. Focus alone changes no history, layer or
+   * selection reference, so the other checks cannot see it; an old press or nudge must not move the layer that is no longer active.
+   */
+  const targetMoved = () => activeLayer !== undefined && store.getCurrentState().activeLayerId !== activeLayer.id;
+
+  return { store, layerWriter, selection, activeLayer, report, startRefusal, targetMoved, commit };
 }
 
 /** Arrow keys with the Move tool and an active selection: the drag's edit at a fixed distance, one entry per press. */
 export function useMoveSelectionNudge(): (delta: Point) => void {
-  const { store, selection, activeLayer, report, startRefusal, commit } = useSelectionMove();
+  const { store, selection, activeLayer, report, startRefusal, targetMoved, commit } = useSelectionMove();
 
   return (delta) => {
     if (!selection) return;
@@ -202,9 +208,9 @@ export function useMoveSelectionNudge(): (delta: Point) => void {
       if (reason) report(reason);
       return;
     }
-    // A repeat that beats React's render would move the pixels from where they no longer are.
+    // A repeat that beats React's render would move the pixels from where they no longer are, or from a layer that is no longer active.
     const current = store.getCurrentState();
-    if (current.historyIndex !== store.historyIndex || !current.selections.includes(selection)) return;
+    if (current.historyIndex !== store.historyIndex || !current.selections.includes(selection) || targetMoved()) return;
     const base = moveBase(activeLayer, selection);
     const refused = pixelRefusal(activeLayer, base) ?? (pageIsBusy() ? busy() : null);
     if (refused) report(refused);
@@ -220,7 +226,7 @@ export function useMoveSelectionNudge(): (delta: Point) => void {
  * reaches the store until release, which records one history entry.
  */
 export function useMoveSelectionGesture() {
-  const { store, layerWriter, selection, activeLayer, report, startRefusal, commit } = useSelectionMove();
+  const { store, layerWriter, selection, activeLayer, report, startRefusal, targetMoved, commit } = useSelectionMove();
   const { documentId, documentRevision, branchRevision, historyIndex } = store;
   const { cancelLayerPreview, tempUpdateLayer } = layerWriter;
   const dragRef = useRef<Drag | null>(null);
@@ -313,7 +319,8 @@ export function useMoveSelectionGesture() {
     start: (event: PointerEvent<HTMLElement>, point: Point): boolean => {
       if (!selection || !isPointInSelection(point, selection)) return false;
       const reason = startRefusal();
-      if (reason || !activeLayer) {
+      // A press that follows the Store accepting another active layer is this gesture's, but it has no layer to take: it claims nothing.
+      if (reason || !activeLayer || targetMoved()) {
         if (reason) report(reason);
         return true;
       }
