@@ -34,6 +34,15 @@ import type { HistoryPlan, HistoryRequest } from './StoreContext.tsx';
 export type HistoryAsk = Readonly<{
   kind: 'jump' | 'toggle';
   historyId: string;
+  /**
+   * The photo the row was picked on, when it was picked on a rendered panel: the rendered document, its revision and the activation
+   * it was rendered in. An event closure of another photo, of another revision, or of an earlier activation of the same ids (A to B
+   * to A) is `stale`, refused before anything is touched and never read as a command for the photo that is live now. A keyboard or
+   * menu event is read fresh from the live photo and passes none.
+   */
+  seenDocumentId?: string;
+  seenDocumentRevision?: number;
+  seenActivationEpoch?: number;
   /** The branch of the timeline the row was picked on, when it was picked on a rendered one (the panel): another branch now is `stale`. */
   seenBranchRevision?: number;
   /** For a toggle picked on a rendered row: whether the row was switched off on what the user saw. Another state now is `stale`. */
@@ -66,13 +75,25 @@ const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 const isId = (value: unknown): value is string => typeof value === 'string' && value.length > 0;
 
+/** The fields of a live session that this module judges by: read once, so that what was validated is what is used. */
+type LiveSession = Readonly<{ sessionId: string; revision: number; branchRevision: number; activationEpoch: number }>;
+
 /** The live session of the observation, when it is a well-formed one this module may act on (anything else is no session). */
-function liveSession(observation: SessionObservation | null | undefined): SessionObservation | null {
+function liveSession(observation: SessionObservation | null | undefined): LiveSession | null {
   if (observation === null || observation === undefined) return null;
-  if (!isId(observation.sessionId) || !isCount(observation.revision) || !isCount(observation.activationEpoch))
+  let sessionId: unknown;
+  let revision: unknown;
+  let branchRevision: unknown;
+  let activationEpoch: unknown;
+  let active: unknown;
+  let closed: unknown;
+  try {
+    ({ sessionId, revision, branchRevision, activationEpoch, active, closed } = observation);
+  } catch {
     return null;
-  if (!isCount(observation.branchRevision)) return null;
-  return observation.active === true && observation.closed === false ? observation : null;
+  }
+  if (!isId(sessionId) || !isCount(revision) || !isCount(branchRevision) || !isCount(activationEpoch)) return null;
+  return active === true && closed === false ? { sessionId, revision, branchRevision, activationEpoch } : null;
 }
 
 /** Whether the row is one the request may act on in the timeline now; the row itself, or the refusal. */
@@ -113,16 +134,30 @@ export function sealHistoryIntent(
   let historyId: unknown;
   let seenBranchRevision: unknown;
   let seenDisabled: unknown;
+  let seenDocumentId: unknown;
+  let seenDocumentRevision: unknown;
+  let seenActivationEpoch: unknown;
   try {
-    ({ kind, historyId, seenBranchRevision, seenDisabled } = ask);
+    ({ kind, historyId, seenBranchRevision, seenDisabled, seenDocumentId, seenDocumentRevision, seenActivationEpoch } =
+      ask);
   } catch {
     return refuse('malformed');
   }
   if ((kind !== 'jump' && kind !== 'toggle') || !isId(historyId)) return refuse('malformed');
   if (seenBranchRevision !== undefined && !isCount(seenBranchRevision)) return refuse('malformed');
   if (seenDisabled !== undefined && typeof seenDisabled !== 'boolean') return refuse('malformed');
+  if (seenDocumentId !== undefined && !isId(seenDocumentId)) return refuse('malformed');
+  if (seenDocumentRevision !== undefined && !isCount(seenDocumentRevision)) return refuse('malformed');
+  if (seenActivationEpoch !== undefined && !isCount(seenActivationEpoch)) return refuse('malformed');
   const session = liveSession(observation);
   if (!session) return refuse('no-document');
+  // The photo, revision and activation the panel was rendered in are the ones that are live now, or the event is another photo's.
+  if (
+    (seenDocumentId !== undefined && seenDocumentId !== session.sessionId) ||
+    (seenDocumentRevision !== undefined && seenDocumentRevision !== session.revision) ||
+    (seenActivationEpoch !== undefined && seenActivationEpoch !== session.activationEpoch)
+  )
+    return refuse('stale');
   if (
     view.documentId !== session.sessionId ||
     view.documentRevision !== session.revision ||
@@ -157,34 +192,44 @@ export function resolveHistoryIntent(
   view: HistoryIntentView,
   observation: SessionObservation | null
 ): Readonly<{ ok: true; request: HistoryRequest }> | Readonly<{ ok: false; reason: HistoryIntentRefusal }> {
+  // Each field is read once: what is validated is what is judged and what the request is made of.
+  let kind: unknown;
+  let historyId: unknown;
+  let documentId: unknown;
+  let documentRevision: unknown;
+  let activationEpoch: unknown;
+  let expectDisabled: unknown;
+  try {
+    ({ kind, historyId, documentId, documentRevision, activationEpoch, expectDisabled } = intent);
+  } catch {
+    return refuse('malformed');
+  }
   // A record that is not what `sealHistoryIntent` makes is no intent (it is never read as a jump by default).
   if (
-    typeof intent !== 'object' ||
-    intent === null ||
-    (intent.kind !== 'jump' && intent.kind !== 'toggle') ||
-    !isId(intent.historyId) ||
-    !isId(intent.documentId) ||
-    !isCount(intent.documentRevision) ||
-    !isCount(intent.activationEpoch) ||
-    (intent.kind === 'toggle' ? typeof intent.expectDisabled !== 'boolean' : intent.expectDisabled !== null)
+    (kind !== 'jump' && kind !== 'toggle') ||
+    !isId(historyId) ||
+    !isId(documentId) ||
+    !isCount(documentRevision) ||
+    !isCount(activationEpoch) ||
+    (kind === 'toggle' ? typeof expectDisabled !== 'boolean' : expectDisabled !== null)
   )
     return refuse('malformed');
   const session = liveSession(observation);
   if (!session) return refuse('no-document');
   if (
-    session.sessionId !== intent.documentId ||
-    session.revision !== intent.documentRevision ||
-    session.activationEpoch !== intent.activationEpoch ||
-    view.documentId !== intent.documentId ||
-    view.documentRevision !== intent.documentRevision ||
+    session.sessionId !== documentId ||
+    session.revision !== documentRevision ||
+    session.activationEpoch !== activationEpoch ||
+    view.documentId !== documentId ||
+    view.documentRevision !== documentRevision ||
     view.branchRevision !== session.branchRevision
   )
     return refuse('stale');
-  const judged = judgeRow(intent.kind, intent.historyId, view);
+  const judged = judgeRow(kind, historyId, view);
   if ('refusal' in judged) return refuse(judged.refusal);
   // The row survived, but not as the user saw it: a toggle would flip it the other way.
-  if (intent.kind === 'toggle' && (judged.row.disabled === true) !== intent.expectDisabled) return refuse('stale');
-  return { ok: true, request: Object.freeze({ kind: intent.kind, historyId: intent.historyId }) };
+  if (kind === 'toggle' && (judged.row.disabled === true) !== expectDisabled) return refuse('stale');
+  return { ok: true, request: Object.freeze({ kind, historyId }) };
 }
 
 /**

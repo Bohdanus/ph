@@ -468,7 +468,11 @@ asked for, in the tick of the event, as a frozen record of primitives: the kind 
 document revision and the registry's activation epoch, with the photo the active one) and, for a
 toggle, whether the row was switched off at the event (a toggle is a flip, so it pins what the
 user saw). No row, ref or closure is kept, so a later click or render moves no pending intent.
-A panel row also says the branch it was picked on, and another branch is `stale`. The command
+A panel row also says what it was rendered for: the document, its revision, the activation and
+the branch it was picked on; an event closure of another photo, revision or activation (A to B
+to A) or branch is `stale` and is never read as a command for the photo that is live now. A
+keyboard or menu event is read fresh from the live photo and says none. Every field of the ask,
+the observation and the intent is read once, so what was validated is what is judged. The command
 runs that intent (`run(label, intent)`), and `plan(intent)` resolves it against the accepted
 state read once after the Text flush: the same lifetime or it is `stale` (an A to B to A round
 trip is another activation of the same ids), never the cursor or the branch (a flush moves

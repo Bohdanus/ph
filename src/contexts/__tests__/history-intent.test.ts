@@ -158,6 +158,65 @@ describe('sealing the intent at the event', () => {
     ).toEqual(refusedWith('stale'));
   });
 
+  it('refuses an event made on a rendered panel of another photo, revision or activation, before anything is touched', () => {
+    const rendered = {
+      kind: 'jump',
+      historyId: 'a',
+      seenDocumentId: 'doc-a',
+      seenDocumentRevision: 4,
+      seenActivationEpoch: 7,
+    } as const;
+
+    expect(
+      sealHistoryIntent(rendered, view(), observing()).ok,
+      'the photo the panel was rendered for is the live one'
+    ).toBe(true);
+    expect(
+      sealHistoryIntent(rendered, view({ documentId: 'doc-b' }), observing({ sessionId: 'doc-b' })),
+      'a handler of photo A after B is live, with the same row ids'
+    ).toEqual(refusedWith('stale'));
+    expect(
+      sealHistoryIntent(rendered, view({ documentRevision: 5 }), observing({ revision: 5 })),
+      'a replaced document'
+    ).toEqual(refusedWith('stale'));
+    expect(
+      sealHistoryIntent(rendered, view(), observing({ activationEpoch: 9 })),
+      'A to B to A: the same ids, revision and rows in a later activation'
+    ).toEqual(refusedWith('stale'));
+    expect(sealHistoryIntent({ ...rendered, seenDocumentId: '' }, view(), observing())).toEqual(
+      refusedWith('malformed')
+    );
+    expect(sealHistoryIntent({ ...rendered, seenDocumentRevision: -1 }, view(), observing())).toEqual(
+      refusedWith('malformed')
+    );
+    expect(sealHistoryIntent({ ...rendered, seenActivationEpoch: Number.NaN }, view(), observing())).toEqual(
+      refusedWith('malformed')
+    );
+  });
+
+  it('judges by what it read once: a field that answers differently the second time is not read twice', () => {
+    let reads = 0;
+    const shifting = {
+      ...observing(),
+      get activationEpoch() {
+        reads++;
+        return reads === 1 ? 7 : 99;
+      },
+    } as SessionObservation;
+
+    const sealedIntent = sealHistoryIntent({ kind: 'jump', historyId: 'a' }, view(), shifting);
+
+    expect(reads, 'once').toBe(1);
+    expect(sealedIntent.ok && sealedIntent.intent.activationEpoch).toBe(7);
+    const throwing = {
+      ...observing(),
+      get revision(): number {
+        throw new Error('no revision');
+      },
+    } as SessionObservation;
+    expect(sealHistoryIntent({ kind: 'jump', historyId: 'a' }, view(), throwing)).toEqual(refusedWith('no-document'));
+  });
+
   it('refuses a row that was picked on another branch of the timeline than the one there is now', () => {
     expect(sealHistoryIntent({ kind: 'jump', historyId: 'a', seenBranchRevision: 8 }, view(), observing())).toEqual(
       refusedWith('stale')
@@ -409,6 +468,30 @@ describe('resolving the intent against the accepted state the command reads', ()
     expect(resolveHistoryIntent(null as unknown as HistoryIntent, view(), observing())).toEqual(
       refusedWith('malformed')
     );
+  });
+
+  it('reads the intent once: the request is made of what was validated, and a getter that throws is malformed', () => {
+    const intent = sealed({ kind: 'jump', historyId: 'a' });
+    let reads = 0;
+    const shifting = {
+      ...intent,
+      get historyId() {
+        reads++;
+        return reads === 1 ? 'a' : 'open';
+      },
+    } as HistoryIntent;
+
+    const resolved = resolveHistoryIntent(shifting, view(), observing());
+
+    expect(reads, 'once').toBe(1);
+    expect(resolved).toEqual({ ok: true, request: { kind: 'jump', historyId: 'a' } });
+    const throwing = {
+      ...intent,
+      get kind(): 'jump' {
+        throw new Error('no kind');
+      },
+    } as HistoryIntent;
+    expect(resolveHistoryIntent(throwing, view(), observing())).toEqual(refusedWith('malformed'));
   });
 
   it('makes a request of its own: frozen, and not the intent', () => {
