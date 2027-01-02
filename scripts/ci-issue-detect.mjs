@@ -67,6 +67,8 @@ const MAX_PUSH_BOUNDARY_RECEIPT_BYTES = 16 * 1024;
 const MAX_COMMIT_GRAPH_BYTES = 512 * 1024;
 const MAX_REPRODUCTION_OUTPUT_BYTES = 1024 * 1024;
 const MAX_REPORT_BYTES = 1024 * 1024;
+const LOCKFILE = 'package-lock.json';
+
 /**
  * One explicit reproduction session - range checks, setup, both endpoints, `git bisect` and cleanup - ends within its
  * budget: 40 minutes unless `--budget-minutes` says otherwise, never more than 60. The default leaves a 60-minute job
@@ -1099,7 +1101,33 @@ export function runBisectForPush(
   const cleanup = cleanUpSession(scratch, { run, now, deadline, graceMs, reproductionMayBeRunning });
   const session = { budgetMs, elapsedMs: Math.round(now() - startedAt), cleanup };
   if (failure) throw Object.assign(failure, { session });
-  return { ...outcome, session };
+  const { dependencyCaveat } = scratch;
+  return { ...outcome, ...(dependencyCaveat ? { dependencyCaveat } : {}), session };
+}
+
+/**
+ * Every trial uses the packages installed in the source checkout, and nothing shows which lockfile installed them. The
+ * caveat always says so, and says more when the lockfiles are known to differ or could not be compared.
+ */
+function borrowedDependencyCaveat(range, sourceRoot, bisectRoot, step) {
+  // null when git fails, so that a failed read is not taken for an absent file.
+  const read = (args, cwd) => {
+    const result = step('dependency record', MAX_GIT_STEP_MS)('git', args, { cwd });
+    return result.status === 0 ? (result.stdout?.trim() ?? '') : null;
+  };
+  const installed = existsSync(join(sourceRoot, LOCKFILE)) ? read(['hash-object', LOCKFILE], sourceRoot) : '';
+  const listed = read(['ls-tree', range.good, '--', LOCKFILE], bisectRoot);
+  // `<mode> blob <hash>`, or nothing when the commit has no lockfile.
+  const atGood = listed === null ? null : (listed.split(/\s+/)[2] ?? '');
+  const changes = ['log', '-1', '--format=%H', '--full-history', `${range.good}..${range.bad}`, '--', LOCKFILE];
+  const changedInRange = read(changes, bisectRoot);
+  const borrowed =
+    'Every commit was tested with the packages already installed in the source checkout, and what is installed there was not verified.';
+  const unread = installed === null || atGood === null || changedInRange === null;
+  if (changedInRange || (installed !== null && atGood !== null && installed !== atGood)) {
+    return `${borrowed} ${LOCKFILE} is not the same in that checkout and throughout the range: a dependency change can look like a code regression, or hide one.`;
+  }
+  return unread ? `${borrowed} The ${LOCKFILE} files could not be compared.` : borrowed;
 }
 
 /** The work of one session; every process goes through `step`, so none outlasts the work deadline. */
@@ -1150,6 +1178,7 @@ function reproduceAndBisect(pushInfo, testScript, expectedFailure, { cwd, report
     const linkPath = join(bisectRoot, 'node_modules');
     if (process.platform === 'win32') symlinkSync(sourceNodeModules, linkPath, 'junction');
     else symlinkSync(sourceNodeModules, linkPath);
+    scratch.dependencyCaveat = borrowedDependencyCaveat(range, sourceRoot, bisectRoot, step);
   }
 
   const badEndpoint = runEndpointReproduction(range.bad, 'bad', wrapper, bisectRoot, step);
@@ -1337,6 +1366,7 @@ export function generateReport(analysis, outputPath) {
     }
     if (bisect.reason || bisect.error) md.push(`- **Reason**: ${markdownText(bisect.reason ?? bisect.error)}`);
     if (bisect.timeoutPhase) md.push(`- **Timed out in**: ${markdownText(bisect.timeoutPhase)}`);
+    if (bisect.dependencyCaveat) md.push(`- **Caveat**: ${markdownText(bisect.dependencyCaveat)}`);
     if (bisect.session) {
       const { elapsedMs, budgetMs, cleanup } = bisect.session;
       md.push(`- **Session time**: ${markdownText(elapsedMs)} ms of ${markdownText(budgetMs)} ms`);

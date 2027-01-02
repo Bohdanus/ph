@@ -116,13 +116,29 @@ function readSelectedRegion(
     width: Math.min(raster.width, Math.ceil((bounds.x + bounds.width) * scale.x)) - x0,
     height: Math.min(raster.height, Math.ceil((bounds.y + bounds.height) * scale.y)) - y0,
   };
-  /** Selection coverage of the logical cell a raster pixel belongs to. */
-  const coverageAt = (x: number, y: number): number => {
+  /** The logical column or row a raster one belongs to, or -1 outside the mask. */
+  const columnAt = (x: number): number => {
     const column = Math.floor((region.x + x + 0.5) / scale.x) - bounds.x;
+    return column < 0 || column >= bounds.width ? -1 : column;
+  };
+  const rowAt = (y: number): number => {
     const row = Math.floor((region.y + y + 0.5) / scale.y) - bounds.y;
-    return column < 0 || row < 0 || column >= bounds.width || row >= bounds.height
-      ? 0
-      : alpha[row * bounds.width + column];
+    return row < 0 || row >= bounds.height ? -1 : row;
+  };
+  const coverageOf = (column: number, row: number): number =>
+    column < 0 || row < 0 ? 0 : alpha[row * bounds.width + column];
+  /** Selection coverage of the logical cell a raster pixel belongs to. */
+  const coverageAt = (x: number, y: number): number => coverageOf(columnAt(x), rowAt(y));
+  /**
+   * The same answers from a table of columns and one of rows, for a caller that asks about most pixels twice. A thin
+   * region, whose two tables would take as many bytes as a plane of answers, is worked out directly instead.
+   */
+  const tabledCoverageAt = () => {
+    const { width, height } = region;
+    if ((width + height) * Int32Array.BYTES_PER_ELEMENT >= width * height) return coverageAt;
+    const columns = Int32Array.from({ length: width }, (_, x) => columnAt(x));
+    const rows = Int32Array.from({ length: height }, (_, y) => rowAt(y));
+    return (x: number, y: number): number => coverageOf(columns[x], rows[y]);
   };
 
   // Only the pixels read from it go on, so the surface is given back straight away.
@@ -135,7 +151,7 @@ function readSelectedRegion(
   } finally {
     retire(read);
   }
-  return { region, rest, coverageAt };
+  return { region, rest, coverageAt, tabledCoverageAt };
 }
 
 /**
@@ -170,8 +186,8 @@ export function liftSelectionPixels(
 ): SelectionLift | null {
   const selected = readSelectedRegion(source, selection, releaseCanvas);
   if (!selected) return null;
-  const { region, rest, coverageAt } = selected;
-  const movedAlpha = new Uint8Array(region.width * region.height);
+  const { region, rest } = selected;
+  const coverageAt = selected.tabledCoverageAt();
   let left = region.width;
   let top = region.height;
   let right = -1;
@@ -179,10 +195,7 @@ export function liftSelectionPixels(
   for (let y = 0, pixel = 0; y < region.height; y += 1) {
     for (let x = 0; x < region.width; x += 1, pixel += 1) {
       const present = rest.data[pixel * 4 + 3];
-      if (present === 0) continue;
-      const share = movedShare(present, coverageAt(x, y));
-      if (share === 0) continue;
-      movedAlpha[pixel] = share;
+      if (present === 0 || movedShare(present, coverageAt(x, y)) === 0) continue;
       left = Math.min(left, x);
       right = Math.max(right, x);
       top = Math.min(top, y);
@@ -198,16 +211,19 @@ export function liftSelectionPixels(
     const pixels = movedContext.createImageData(box.width, box.height);
     for (let y = 0; y < box.height; y += 1) {
       for (let x = 0; x < box.width; x += 1) {
-        const pixel = (top + y) * region.width + left + x;
-        const share = movedAlpha[pixel];
+        const from = ((top + y) * region.width + left + x) * 4;
+        // Worked out again rather than kept in a plane of its own. This pixel has not been divided yet and is visited
+        // once, so it gives the share the first pass saw.
+        const present = rest.data[from + 3];
+        if (present === 0) continue;
+        const share = movedShare(present, coverageAt(left + x, top + y));
         if (share === 0) continue;
-        const from = pixel * 4;
         const to = (y * box.width + x) * 4;
         pixels.data[to] = rest.data[from];
         pixels.data[to + 1] = rest.data[from + 1];
         pixels.data[to + 2] = rest.data[from + 2];
         pixels.data[to + 3] = share;
-        const kept = rest.data[from + 3] - share;
+        const kept = present - share;
         if (kept === 0) rest.data.fill(0, from, from + 4);
         else rest.data[from + 3] = kept;
       }
