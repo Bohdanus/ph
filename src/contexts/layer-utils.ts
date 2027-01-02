@@ -5,6 +5,7 @@ import { type CreatorToolParams, findToolProcessor } from '../tools/toolProcesso
 import { isPaintBlendMode } from '../tools/brush.ts';
 import type { Point, Pos } from './general-types.ts';
 import { ellipsify } from '../util/string.ts';
+import { retireScratch } from './retire-scratch.ts';
 import type { AffineTransform } from './affine-transform.ts';
 import { isPointInLayer } from './affine-transform.ts';
 import type { ToolArgs } from './tool-types.ts';
@@ -434,17 +435,24 @@ export function createLayerSource({
     layer.bitmap = source.bitmap;
   } else if (kind === 'blank') {
     const canvas = blankCanvas ?? new OffscreenCanvas(width, height);
-    // Initialize even a transparent source so the browser can materialize its presentation bitmap.
-    const ctx = canvas.getContext('2d');
+    try {
+      // Initialize even a transparent source so the browser can materialize its presentation bitmap.
+      const ctx = canvas.getContext('2d');
 
-    if (source.opacity > 0) {
-      if (!ctx) throw new Error('Unable to initialize blank layer canvas');
-      ctx.fillStyle = source.color;
-      if (source.opacity !== 1) {
-        ctx.globalAlpha = source.opacity;
+      if (source.opacity > 0) {
+        if (!ctx) throw new Error('Unable to initialize blank layer canvas');
+        ctx.fillStyle = source.color;
+        if (source.opacity !== 1) {
+          ctx.globalAlpha = source.opacity;
+        }
+        // The bitmap is layer-local even when the layer itself has a document-space origin.
+        ctx.fillRect(0, 0, width, height);
       }
-      // The bitmap is layer-local even when the layer itself has a document-space origin.
-      ctx.fillRect(0, 0, width, height);
+    } catch (error) {
+      // A canvas made here is given back, through the page's receipt so that a reset that does not take stays owed, before the
+      // setup error goes on: no layer carries it, so nobody else can. A caller's own canvas stays the caller's.
+      if (!blankCanvas) retireScratch(canvas);
+      throw error;
     }
 
     layer.tmpCanvas = canvas;

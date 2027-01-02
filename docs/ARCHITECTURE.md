@@ -594,7 +594,12 @@ from an empty accumulator, re-running each entry's processor through the
 the one step (accepted state and timeline in, the eight fields of a navigation and the diagnostics of the replay out; it makes
 private canvases and logs nothing itself) that `useHistory.ts`'s `replayToRow()` calls, for every navigation and toggle, and that the private `publishHistoryPlan` command calls from the
 Store itself: that command's plan is only the row asked for and the accepted rows it was chosen against, so
-no caller offers a layer, frame, selection or pixel.
+no caller offers a layer, frame, selection or pixel. The canvases the replay makes and does not keep (`releaseUnheld`, and
+the canvas a blank layer's setup made before it threw) are given back through `retireScratch`, the page's retirement
+receipt, and not by a bare reset that is forgotten with its owner: a reset that does not take stays owed to the page,
+which refuses heavy work until a retry of that same canvas confirms it. A canvas a holder holds, one the caller supplied and one
+the replay did not make are never reset, and one a cache keeps handing out (the text raster cache's, which replay records when it
+hands that canvas on) is left as it is and owes nothing, since no retry could ever empty it.
 Tool-created layer sources retain their original backing scale for this replay; older
 entries without it fall back to the current device pixel ratio.
 `undo()` is `resetHistoryTo(historyIndex - 1)`;

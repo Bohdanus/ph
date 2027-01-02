@@ -1,8 +1,8 @@
 /**
  * PEWORK-2155: History replay makes a blank layer's canvas in `createLayerSource`, and the replay builder records it only once the
- * layer is returned. A throw, or a null context, between the two must not leave a live canvas that nobody can retire. A caller's
- * own `blankCanvas` stays the caller's. The `it.fails` cases state the wanted behaviour; the ordinary ones hold either way and
- * carry the fixture's sanity checks, since an `it.fails` also passes on a broken setup.
+ * layer is returned. A throw, or a null context, between the two must not leave a live canvas that nobody can retire: it is given
+ * back through the page's receipt before the setup error goes on, so a reset that does not take stays owed to the page. A caller's
+ * own `blankCanvas` stays the caller's. The cases that hold either way carry the fixture's sanity checks.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -170,7 +170,7 @@ describe('blank layer setup failure in History replay', () => {
     });
 
     for (const prefix of [0, 1]) {
-      it.fails(`retires the unreturned canvas after ${prefix} successful blank(s)`, () => {
+      it(`retires the unreturned canvas after ${prefix} successful blank(s)`, () => {
         const { run } = arrange(prefix + 1);
         arm({ mode, nth: prefix });
         thrownBy(run);
@@ -198,7 +198,7 @@ describe('blank layer setup failure in History replay', () => {
     expect(made[0]!.refusesReset).toBe(true);
   });
 
-  it.fails('owes a failed canvas that refuses its reset to the page until the reset takes', () => {
+  it('owes a failed canvas that refuses its reset to the page until the reset takes', () => {
     const { run } = arrange(1);
     arm({ mode: 'fillRect', nth: 0, refusesReset: true });
     thrownBy(run);

@@ -21,6 +21,7 @@ import { documentFrameFromSize, type DocumentFrame } from './document-frame.ts';
 import type { DocumentResolution } from './document-resolution.ts';
 import { hasEnabledAffine, operationsRetainedAfterBake, stageProcessorInputForTool } from './presentation-evaluator.ts';
 import { releaseCanvas } from '../util/release-canvas.ts';
+import { retireScratch } from './retire-scratch.ts';
 import { readSelectionMove } from '../tools/moveSelection.ts';
 
 /**
@@ -123,7 +124,9 @@ function replaySurfaces() {
       for (const surface of made) {
         if (held.has(surface)) continue;
         made.delete(surface);
-        releaseCanvas(surface);
+        // Through the page's receipt, not a bare reset: a reset that does not take is not forgotten with the owner above but stays
+        // owed to the page, which refuses heavy work until a retry confirms it, and the retry is of this same canvas.
+        retireScratch(surface);
       }
     },
   };
