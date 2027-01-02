@@ -564,6 +564,74 @@ describe('debt is looked at before anything is written, and a refusal ends the i
     expect(pageView().operationHeld()).toBe(false);
     h.mounted.unmount();
   });
+
+  it('ends with the reason the plan gives, one for each, and leaves an accepted Text flush accepted', async () => {
+    for (const reason of ['missing', 'unchanged', 'protected', 'incoherent'] as const) {
+      const h = harness({ plan: () => ({ refused: reason }) });
+
+      const end = await h.press();
+
+      expect(end, reason).toMatchObject({ status: 'refused', reason });
+      expect(
+        h.calls.flush,
+        'the flush ran once, and is not undone by a navigation that was refused'
+      ).toHaveBeenCalledTimes(1);
+      expect(h.calls.notify).toHaveBeenCalledTimes(1);
+      expect(h.calls.notify).toHaveBeenCalledWith(reason);
+      expect(replayProbe.calls).toBe(0);
+      expect(pageView().operationHeld()).toBe(false);
+      h.mounted.unmount();
+      cleanup();
+    }
+  });
+
+  it('judges the intent before the Text flush, and a refusal there touches no draft', async () => {
+    const preflight = vi.fn((): 'unchanged' | null => 'unchanged');
+    const h = harness({ preflight });
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'unchanged' });
+    expect(preflight).toHaveBeenCalledTimes(1);
+    expect(preflight.mock.calls[0]).toEqual([toBaseline]);
+    expect(h.calls.flush, 'no Text effect for a click that is not a command').not.toHaveBeenCalled();
+    expect(h.calls.plan).not.toHaveBeenCalled();
+    expect(h.calls.notify).toHaveBeenCalledWith('unchanged');
+    expect(replayProbe.calls).toBe(0);
+    expect(pageView().operationHeld()).toBe(false);
+    h.mounted.unmount();
+  });
+
+  it('goes on to the flush and the plan when the preflight has nothing to say, each once', async () => {
+    const preflight = vi.fn((): null => null);
+    const h = harness({ preflight });
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'published' });
+    expect(preflight).toHaveBeenCalledTimes(1);
+    expect(h.calls.flush).toHaveBeenCalledTimes(1);
+    expect(h.calls.plan).toHaveBeenCalledTimes(1);
+    h.mounted.unmount();
+  });
+
+  it('asks the lifetime again after the preflight: a dispose inside it starts no flush', async () => {
+    const h = harness({
+      preflight: () => {
+        h.commands.dispose();
+        return null;
+      },
+    });
+
+    const end = await h.press();
+
+    expect(end).toMatchObject({ status: 'refused', reason: 'unmounted' });
+    expect(h.calls.flush).not.toHaveBeenCalled();
+    expect(h.calls.plan).not.toHaveBeenCalled();
+    expect(h.calls.notify).not.toHaveBeenCalled();
+    expect(pageView().operationHeld()).toBe(false);
+    h.mounted.unmount();
+  });
 });
 
 describe('the wait for an earlier holder', () => {

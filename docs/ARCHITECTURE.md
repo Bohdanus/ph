@@ -486,8 +486,28 @@ that must not commit a Text draft) and the flipped row. The plan it returns is t
 against the five things of the accepted state that were read (the rows by reference, which is
 what the Store compares), frozen; the Store still derives the timeline itself. The wiring maps
 the refusal to its notice (the runner's plan port answers only a plan or nothing): one
-persistent runner per mounted Store authority, the owned Text flush and the activation of the
-accepted path are not in this module.
+persistent runner per mounted Store authority and the activation of the accepted path are not
+in this module (the owned Text flush is in the ports below).
+
+**The ports of the History command that carry a decision.** `history-command-ports.ts` (dormant,
+no React) builds them from explicit dependencies so that each is tested before a hook uses it;
+every other port is the caller's. `flushText(operation)` is the one Text flush, as the exact
+operation the runner hands over, through the owned leaf (`commitDirtyTool(false, undefined,
+{ baseLayers, owned })`): no draft is nothing to flush, and a draft that the Text branch cannot
+commit (another tool is active, the layer it edits is gone or is not a Text layer, the leaf
+refused or left the session active) is left as it is and ends the command, so navigation never
+clears a draft it did not commit. `plan(intent)` resolves the sealed intent against the
+accepted state and the live session (`history-intent.ts`) and remembers the activation the plan
+was made in (the intent's own: the resolution has just judged that the live one is it). The
+runner asks the intent once more BEFORE the flush (`preflight`, which reads and writes nothing):
+a row that is gone, changed or already the cursor ends the command with its own reason and
+touches no draft. After an accepted flush `plan` answers a plan or the reason there is none:
+`missing` when the flush pruned the row, `unchanged`, `protected`, `stale` for another lifetime
+or a flipped row, `incoherent` for a timeline or an intent that is not one. The flush stays
+accepted and only the navigation is refused, with one truthful notice. `stillPlanned(plan)` is
+the Store lifetime, that activation (A to B to A is another one) and the accepted state
+(revision, branch, cursor, the rows by identity) still being the plan's; a plan these ports did
+not make holds for none. It is what lets the old pixels be put back, beside the child.
 
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
