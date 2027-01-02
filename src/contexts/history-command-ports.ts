@@ -12,9 +12,10 @@
  *    clears a draft it did not commit. No draft is `true`: there is nothing to flush.
  *  - `plan(intent)`: the sealed intent resolved once against the accepted state as it is now and the live session's observation
  *    (`history-intent.ts`); the activation epoch it was made in is remembered for the plan it returns.
- *  - `stillPlanned(plan)`: the Store lifetime, the activation and the accepted state are still the ones the plan was made against.
- *    It is the only thing besides the child that lets the old pixels be put back, so a Store that went away, a document that was
- *    replaced, another activation of the same ids (A to B to A) or a state that moved on is never written over by a way back.
+ *  - `stillPlanned(plan)`: the Store lifetime, the activation, the Workspace's own revision and branch and the accepted state are
+ *    still the ones the plan was made against. It is the only thing besides the child that lets the old pixels be put back, so a
+ *    Store that went away, a document that was replaced, another activation of the same ids (A to B to A), a Workspace that moved
+ *    on (its revision or its branch) beside a Store that did not, or a state that moved on is never written over by a way back.
  *
  * Every other port is taken from the dependencies as it is.
  */
@@ -135,7 +136,11 @@ export function createHistoryCommandPorts(deps: HistoryCommandDeps): HistoryComm
       !observation.active ||
       observation.closed ||
       observation.sessionId !== made.base.documentId ||
-      observation.activationEpoch !== epoch
+      observation.activationEpoch !== epoch ||
+      // The plan was made where the Workspace's revision and branch were the Store's (`planHistoryIntent` judges that), so they are
+      // the plan's own: a registry that has moved on beside a Store that has not is another timeline, whatever the Store still says.
+      observation.revision !== made.base.documentRevision ||
+      observation.branchRevision !== made.base.branchRevision
     )
       return false;
     const now = deps.getCurrentState();
