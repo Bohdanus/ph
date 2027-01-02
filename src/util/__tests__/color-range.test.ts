@@ -688,6 +688,94 @@ describe('selectColorRange', () => {
   });
   const base = { metric: LEGACY_METRIC, tolerance: 10, fuzziness: 0 } as const;
 
+  it('matches a flood-fill oracle for fuzzy coverage, seeds, and tile boundaries', () => {
+    const pictures = [
+      image(11, 7, (x, y) => px((x * 29 + y * 17) % 256, (x * 13 + y * 31) % 256, (x * 7) % 256)),
+      image(5, 3, () => RED),
+      image(0, 3, () => RED),
+    ];
+    const samples = [RED, px(40, 80, 120)];
+    const originalSamples = structuredClone(samples);
+    for (const img of pictures) {
+      const before = Array.from(img.data);
+      for (const metric of [LEGACY_METRIC, LAB_METRIC] as const) {
+        for (const fuzziness of [0, 0.65] as const) {
+          for (const connectivity of [4, 8] as const) {
+            for (const seed of [
+              { x: 0, y: 0 },
+              { x: 4, y: 2 },
+              { x: -1, y: 0 },
+              { x: NaN, y: 0 },
+            ]) {
+              const options = { metric, tolerance: 35, fuzziness, connectivity, contiguous: true, seed, tile: 3 };
+              const originalOptions = structuredClone(options);
+              const source = classify(img, samples, options);
+              const labels = labelComponentsFlood(supportOf(source), img.width, img.height, connectivity).labels;
+              const x = Math.floor(seed.x);
+              const y = Math.floor(seed.y);
+              const inside = x >= 0 && y >= 0 && x < img.width && y < img.height;
+              const wanted = inside ? labels[y * img.width + x] : 0;
+              const expected = new Float32Array(source.length);
+              for (let i = 0; i < expected.length; i += 1) if (labels[i] === wanted) expected[i] = source[i];
+              const selected: Array<[number, number]> = [];
+              for (let i = 0; i < expected.length; i += 1) {
+                if (expected[i] > 0) selected.push([i % img.width, Math.floor(i / img.width)]);
+              }
+              const xs = selected.map(([sx]) => sx);
+              const ys = selected.map(([, sy]) => sy);
+              const bounds = selected.length
+                ? {
+                    x: Math.min(...xs),
+                    y: Math.min(...ys),
+                    width: Math.max(...xs) - Math.min(...xs) + 1,
+                    height: Math.max(...ys) - Math.min(...ys) + 1,
+                  }
+                : null;
+              const result = selectColorRange(img, samples, options);
+              expect(result.coverage).toEqual(expected);
+              expect(result.selectedPixelCount).toBe(selected.length);
+              expect(result.bounds).toEqual(bounds);
+              expect(options).toEqual(originalOptions);
+            }
+          }
+        }
+      }
+      expect(Array.from(img.data)).toEqual(before);
+    }
+    expect(samples).toEqual(originalSamples);
+  });
+
+  it('returns the classified array and does not allocate a support mask or another float plane', () => {
+    const FloatArray = globalThis.Float32Array;
+    const ByteArray = globalThis.Uint8Array;
+    const floats: Float32Array[] = [];
+    let byteAllocations = 0;
+    let result: ReturnType<typeof selectColorRange>;
+    try {
+      globalThis.Float32Array = new Proxy(FloatArray, {
+        construct(target, args) {
+          const value = Reflect.construct(target, args) as Float32Array;
+          floats.push(value);
+          return value;
+        },
+      });
+      globalThis.Uint8Array = new Proxy(ByteArray, {
+        construct(target, args) {
+          byteAllocations += 1;
+          return Reflect.construct(target, args);
+        },
+      });
+      result = selectColorRange(scene, [RED], { ...base, contiguous: true, seed: { x: 2, y: 2 }, tile: 2 });
+    } finally {
+      globalThis.Float32Array = FloatArray;
+      globalThis.Uint8Array = ByteArray;
+    }
+    expect(floats).toHaveLength(1);
+    expect(result.coverage).toBe(floats[0]);
+    expect(byteAllocations).toBe(0);
+    expect(result.selectedPixelCount).toBe(9);
+  });
+
   it('selects every match when not contiguous, and one blob when contiguous', () => {
     const all = selectColorRange(scene, [RED], { ...base, contiguous: false });
     expect(all.selectedPixelCount).toBe(18);
