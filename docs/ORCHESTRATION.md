@@ -4,6 +4,31 @@ How concurrent agents stay out of each other's way. `AGENTS.md` keeps the
 short form — create a worktree, one root agent per worktree, claim what you
 touch — and this file is the detail behind it.
 
+## Choosing the delivery route
+
+There are two routes (PEDEC-54). Choose by how much testing it takes to be confident and by
+what a mistake would cost, not by lines, files or test counts. Both end in the guarded
+publisher, and both use only focused tests locally.
+
+| The change                                                                                                                                   | Route                                   | Before delivery                                              | Broad run                                   |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------- | ------------------------------------------------------------ | ------------------------------------------- |
+| Bounded, understood, disjoint and low-risk, such as a one-tool pixel fix or a docs fix                                                       | Guarded local landing; a PR is optional | Focused tests, and independent review of the exact candidate | Hosted `main` CI, after publication         |
+| A broad refactor; history, replay, state, resource ownership, persistence, security, architecture, bundled assets, CI or gates; or any doubt | Dedicated PR against mirror `main`      | Focused tests, and independent review of the exact candidate | Hosted PR CI, full pipeline, before publish |
+
+- Reuse an open PR of the same scope. A draft may be pushed early to keep work safe; do not push
+  unfinished iterations only to churn CI.
+- Implementation is Done under [Completion](../AGENTS.md#completion). Do not wait or poll for review
+  or the pipeline: record the exact PR and take the next eligible task.
+- Before publishing a PR, verify the run's head, base and tested merge tree, its job inventory and
+  results, and the tree that will actually land. A red or incomplete required check is not safe.
+- A merge made on GitHub changes only the mirror and is not delivery. The publisher's candidate
+  contains the reviewed PR head on top of current `origin/main`.
+- A change that keeps waiting in the local landing or test queue moves to the PR route.
+- If local publication cannot proceed, keep the candidate branch and hand it off with its exact
+  head, or open a PR. A changed ticket status is not publication.
+- Named native, activation and dependency gates stay. Work that depends on a change waits for its
+  verified publication on `origin` and `mirror`.
+
 ## Repository authority and sync direction
 
 `origin` (`drguz69/lightshopy.com`) is the canonical master repository; its live
@@ -23,8 +48,10 @@ integration mechanism; it does not outrank `origin/main`.
 1. Fetch both remotes and read their live `main` SHAs (`git ls-remote origin
 refs/heads/main` and `git ls-remote mirror refs/heads/main`). Never infer
    remote state from tracking refs alone.
-2. Base new accepted work on current `origin/main`. Land it locally using the
-   pinned landing procedure below, then publish the accepted commit to
+2. Base new accepted work on current `origin/main`. Take it by the
+   [route it needs](#choosing-the-delivery-route): a small confident change lands
+   locally using the pinned landing procedure below; a larger or risky one passes
+   its PR checks first. Then publish the accepted commit to
    `origin/main` first. Verify the live origin SHA before updating the mirror.
 3. Advance `mirror/main` to the exact accepted `origin/main` SHA with an
    explicit refspec and a normal fast-forward push. Do not force-push. If
@@ -150,7 +177,8 @@ do not impose two reviewers or a central review queue by default.
   old inventory, or last chat message is not a checkpoint.
 - Stop only with a validated review-ready commit or an evidence-backed handoff. Crashed dirty work
   is preserved before releasing claims, merging, or removing anything.
-- Sync `main` into the branch, rerun gates, and land only from a clean current checkout. Recheck
+- For the PR route, push the branch and open or update its PR; do not land it locally. For the
+  local route, sync `main` into the branch, rerun gates, and land only from a clean current checkout. Recheck
   diff, status, scoped `repo:state --for-landing`, liveness, and `git cherry` immediately before
   landing; use the full `repo:state` report when examining or disposing of worktrees.
 

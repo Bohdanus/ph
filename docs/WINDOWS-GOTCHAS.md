@@ -96,8 +96,9 @@ CRLF-sensitive fixtures. Full runs consume shared resources.
 - Use `npm run test:e2e:mirror` for headless Playwright on Linux runners
 - For local iteration, run focused tests only: `npx vitest run src/path/to/specific.test.ts`
 
-The pre-push hook runs the full suite by default. On Windows this will hang.
-Run focused tests before pushing instead: `npm run test:staged` or `npx vitest related`.
+The pre-push hook does not run the full suite: a branch push runs the meta tests, and a
+`main` push also runs the typecheck, build and named smoke tests. Run focused tests before
+pushing: `npm run test:staged` or `npx vitest related`.
 
 The commit gate (`npm run gate:commit`) intentionally runs **no app unit tests** —
 only lint, typecheck, and build. This is the correct local gate.
