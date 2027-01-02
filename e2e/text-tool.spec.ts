@@ -3192,6 +3192,41 @@ test.describe('Text tool', () => {
     await expect(surface, 'a new text placement must start with a neutral angle').toHaveAttribute('data-rotation', '0');
   });
 
+  test('turned point text at the canvas edge is edited in place, through Undo and Redo', async ({ page }, testInfo) => {
+    await setTextToolColor(page, TEXT_COLOR);
+    const layerRows = page.getByTitle('Drag to reorder');
+    const initial = await layerRows.count();
+    const box = await canvasBox(page);
+    await page.mouse.click(box.x + 4, box.y + CLICK_POINT.y);
+    await replaceDraftText(page, 'Edge');
+    const overlay = await settledDraftOverlayBox(page);
+    await rotateDraftByNinetyDegrees(page, overlay);
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'Apply did not commit the turned line').toHaveCount(0);
+    await expect(layerRows).toHaveCount(initial + 1);
+
+    const canvasPixels = async (name: string) => {
+      const capture = await captureCanvasScreenshot(page, await canvasBox(page), testInfo, name);
+      return Buffer.from((await loadImageData(capture)).data);
+    };
+    const first = await canvasPixels('edge-first');
+
+    await page.mouse.click(overlay.x + overlay.width / 2, overlay.y + overlay.height / 2);
+    await expect(draftOverlay(page), 'clicking the turned line did not reopen it').toHaveText('Edge');
+    await replaceDraftText(page, 'Edges');
+    await commitDraft(page);
+    await expect(draftOverlay(page), 'Apply did not close the edited line').toHaveCount(0);
+    await expect(layerRows, 'the edit made a second layer').toHaveCount(initial + 1);
+    const edited = await canvasPixels('edge-edited');
+    expect(edited.equals(first)).toBe(false);
+
+    await getUndoButton(page).click();
+    await expect.poll(async () => (await canvasPixels('edge-undone')).equals(first)).toBe(true);
+    await getRedoButton(page).click();
+    await expect.poll(async () => (await canvasPixels('edge-redone')).equals(edited)).toBe(true);
+    await expect(layerRows).toHaveCount(initial + 1);
+  });
+
   test('a line committed turned a quarter keeps its whole length', async ({ page }, testInfo) => {
     await setTextToolColor(page, TEXT_COLOR);
     const box = await canvasBox(page);

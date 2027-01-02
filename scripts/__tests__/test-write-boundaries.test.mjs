@@ -181,8 +181,8 @@ const REVIEWED = {
   },
   'nightly-hardening-drain.test.mjs': {
     scope:
-      'Runs the real heavy wrapper and keeper with one slot in a unique OS temporary directory per test, removed afterward. The extra caller and keeper processes are bounded fixtures; the caller and its guarded descendants use only the temporary marker and lock records. The busy-slot test keeps its own holder while closing the queued keeper pipe. macOS and Linux only (skipped on win32).',
-    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1 subprocess:spawn=3`,
+      'Runs the real heavy wrapper and keeper with one slot in a unique OS temporary directory per test, removed afterward. The extra caller and keeper processes are bounded fixtures; the caller and its guarded descendants use only the temporary marker and lock records. The busy-slot test keeps its own holder while closing the queued keeper pipe. The TERM-survivor test starts one detached, identity-titled leader with one member that ignores TERM, both bounded, and stops the member by PID. macOS and Linux only (skipped on win32).',
+    patterns: `filesystem-write:mkdtemp=1 filesystem-write:rm=1 subprocess:spawn=4`,
   },
   'nightly-hardening.test.mjs': {
     scope:

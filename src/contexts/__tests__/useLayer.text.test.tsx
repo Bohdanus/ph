@@ -1126,7 +1126,10 @@ describe('useLayers text commit idempotency boundary', () => {
   it('replaces the selected text layer for distinct text args', () => {
     const result = setupTextTool();
     const argsA = makeTextArgs();
-    const argsB = makeTextArgs({ text: 'World', angle: 29, rect: { x1: 0, y1: 0, x2: 200, y2: 60 } });
+    // As tall as one line of it measures (64 * 1.1 and the padding), as a draft in the editor is. A turned point box
+    // keeps its centre when measured and is not held at the canvas edge (PEWORK-2212), so a shorter one would start
+    // above the selected layer and be new text.
+    const argsB = makeTextArgs({ text: 'World', angle: 29, rect: { x1: 0, y1: 0, x2: 200, y2: 80.4 } });
 
     act(() => {
       result.current.store.currentArgs.current = argsA;
