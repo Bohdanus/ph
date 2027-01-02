@@ -104,9 +104,9 @@ publisher, and both use only focused tests locally.
 - Reuse an open PR of the same scope. A draft may be pushed early to keep work safe; do not push
   unfinished iterations only to churn CI.
 - Record each PR as draft or ready, with the reason. Once an exact head is complete and reviewed,
-  whoever holds its custody marks it ready and confirms that a CI run covers that head, or records
-  why none does, without waiting for the result. An incomplete or root-held PR stays draft; a stacked one names its parent
-  and is published in order or as one exact combined candidate.
+  whoever holds its custody marks it ready and confirms that a full qualifying CI run covers that
+  head, or records why none does, without waiting for the result. An incomplete or root-held PR stays
+  draft; a stacked one names its parent and is published in order or as one exact combined candidate.
 - Implementation is Done under [Completion](../AGENTS.md#completion). Do not wait or poll for review
   or the pipeline: record the exact PR and go to the [delivery checkpoint](#delivery-checkpoint).
 - Before publishing a PR, verify the run's head, base and tested merge tree, its job inventory and
