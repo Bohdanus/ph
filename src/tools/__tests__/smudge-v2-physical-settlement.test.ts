@@ -176,3 +176,84 @@ describe('a work canvas that is not given back', () => {
     expect(pageView().hasUnsettledMemory()).toBe(false);
   });
 });
+
+describe('a required surface that cannot be used refuses instead of answering the layer unchanged', () => {
+  /** Two opaque tones, so a stroke across them has something to move. */
+  const toned = () => {
+    const canvas = filled(8, 6);
+    for (let y = 0; y < 6; y += 1) {
+      for (let x = 0; x < 4; x += 1) canvas.ctx.pixels.fill(0, (y * 8 + x) * 4, (y * 8 + x) * 4 + 3);
+    }
+    return canvas;
+  };
+  const reachingPast = (extra: Partial<SmudgeToolArgs> = {}) =>
+    stroke({
+      layerBounds: { x: 0, y: 0, width: 8, height: 6 },
+      documentBounds: { x: 0, y: 0, width: 40, height: 30 },
+      clipToDocument: true,
+      ...extra,
+    });
+  const runToned = (args: SmudgeToolArgs) =>
+    smudgeTool({ bitmap: toned() as unknown as ImageBitmap, size: { width: 8, height: 6 } } as ProcessorToolParams)(
+      args
+    );
+
+  const breakWorkContext = (edit: (ctx: Record<string, unknown>) => void) => {
+    const original = FaultCanvas.prototype.getContext;
+    vi.spyOn(FaultCanvas.prototype, 'getContext').mockImplementation(function (this: FaultCanvas) {
+      const ctx = original.call(this);
+      if (this.ordinal === 0) edit(ctx as unknown as Record<string, unknown>);
+      return ctx;
+    });
+  };
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('paints, with a distinct cropped output, when nothing fails', () => {
+    armCanvasFaults([]);
+    const [canvas] = runToned(reachingPast());
+    expect(Array.from(readPixelSource(canvas)!.data)).not.toEqual(Array.from(toned().ctx.pixels));
+    // The work canvas and the cropped output, which is what the output case below fails.
+    expect(allocated()).toHaveLength(2);
+    expect(held(allocated())).toEqual([canvas]);
+  });
+
+  it.each<[string, () => void, RegExp]>([
+    ['has no 2D context', () => armCanvasFaults([{ kind: 'nullContext', ordinal: 0 }]), /no 2D context/],
+    ['cannot be read', () => breakWorkContext((ctx) => (ctx.getImageData = undefined)), /cannot be read/],
+    ['cannot be written', () => breakWorkContext((ctx) => (ctx.putImageData = undefined)), /cannot be written/],
+    [
+      'reads back another shape',
+      () =>
+        breakWorkContext((ctx) => (ctx.getImageData = () => ({ width: 1, height: 1, data: new Uint8ClampedArray(4) }))),
+      /wrong size/,
+    ],
+  ])('refuses when the work canvas %s', (_name, fail, reason) => {
+    armCanvasFaults([]);
+    fail();
+    expect(() => runToned(reachingPast())).toThrow(
+      expect.objectContaining({ name: 'SmudgeSurfaceError', message: expect.stringMatching(reason) })
+    );
+    // No second full copy is built to stand in for the stroke, and the one made is given back.
+    expect(allocated()).toHaveLength(1);
+    expect(held(allocated())).toEqual([]);
+    expect(pageView().hasUnsettledMemory()).toBe(false);
+  });
+
+  it('refuses when the painted result has no output canvas', () => {
+    armCanvasFaults([{ kind: 'nullContext', ordinal: 1 }]);
+    expect(() => runToned(reachingPast())).toThrow(/output/);
+    expect(allocated()).toHaveLength(2);
+    expect(held(allocated())).toEqual([]);
+  });
+
+  it('remembers a work canvas that is not given back and starts nothing next time', () => {
+    armCanvasFaults([{ kind: 'nullContext', ordinal: 0 }, { kind: 'badAll' }] as CanvasFault[]);
+    expect(() => runToned(reachingPast())).toThrow(SmudgeSurfaceError);
+    expect(pageView().hasUnsettledMemory()).toBe(true);
+    expect(() => runToned(reachingPast())).toThrow('has not been given back');
+    expect(allocated()).toHaveLength(1);
+  });
+});
