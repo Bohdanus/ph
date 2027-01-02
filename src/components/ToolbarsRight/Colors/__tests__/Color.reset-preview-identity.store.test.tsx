@@ -305,7 +305,7 @@ describe('Colors Reset: a click meant for a preview that is gone', () => {
     keptClickThen(queueForAnotherPhoto);
   });
 
-  it.fails('(open defect) does not drop the slider input queued for another photo', () => {
+  it('does not drop the slider input queued for another photo', () => {
     const { late } = keptClickThen(queueForAnotherPhoto);
 
     late();
