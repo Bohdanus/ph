@@ -1,9 +1,114 @@
 # Filter run admission wiring (PEWORK-1033, FLT-WIRE1)
 
+> **Integration boundary, 31 Dec 2026:** This brief records the original budget wiring; it does not establish
+> editor-wide exclusion or physical resource custody. PEWORK-1648 records a mounted fake-GL counterexample in which
+> a cold filter preview starts GPU work while an independent Open owns the page. Numeric budget admission and GPU
+> availability are not authorization to allocate. The contract below is an integration target for the PEWORK-1672
+> owner, not a claim that the current filter path already enforces it.
+
+## GPU producer integration target
+
+Reuse the editor-lifetime authority and its exact physical receipts; do not add a filter-specific lock or a second
+resource registry. One accepted command owns each independent producer. A preview, Apply, replay or export must
+acquire the existing authority before native context creation or rebuild, input staging, texture creation, readback,
+and submission. Nested work is allowed only as an explicit delegation of that same owner. Capability observation
+must be nonallocating: a getter that lazily creates a context is a producer, not a read-only availability check.
+
+Bind the operation to the exact document lifetime, layer, accepted revision, selection, parameters and session.
+Revalidate after every asynchronous boundary and immediately before publication or transfer. A changed target,
+closed session, context loss or revoked owner refuses publication without changing History, accepted pixels, dirty
+state, autosave or another session's preview. Apply may reuse only the exact still-current owned result through the
+shared acceptance transaction; otherwise refuse or use an explicitly admitted fresh operation. Do not silently
+recompute an expensive CPU fallback for a GPU filter.
+
+The same owner must cover the entire handoff from computation through accepted publication or refusal and the
+resulting settlement. Completion of a compute promise is not permission to clear its operation scope or release
+producer ownership before the awaiting publication continuation has finished. Bind result offer, take and cleanup to
+the exact session and operation handle; cleanup from an older completion must not clear a successor's slot or result.
+This is a requirement on the shared authority and existing runner, not an additional lock or scheduler.
+
+For acceptance, the Store/Workspace/History transaction publishes one canonical immutable logical snapshot;
+React observes that accepted snapshot rather than rerunning the caller's mutable command. A delayed or skipped render
+is not a physical retirement receipt. A presentation reader must acquire the exact backing before it starts; a stale
+reader that has not started must refuse, and an already-admitted reader keeps its holder until settlement. Do not copy
+native pixel buffers per observation or make ordinary render timing the owner of native resource cleanup. View-only
+preferences need a verified nonsemantic path so they neither mutate accepted document content nor invalidate an
+otherwise valid owner. This is the PEWORK-1930 integration target, not a claim that the current Store has it.
+
+Context recovery belongs to the same authority. `useGpuRetryWhileRefused` currently calls
+`getWebGL2FilterRunner()` from a timer; that call can create a native context. A busy refusal alone is insufficient:
+when the retry is due and the lifecycle does not change, the hook can re-arm at the 50 ms margin. The integrated
+path must retain only an optional, session-bound health intent and wait for actual authority-idle notification and
+the lifecycle backoff before attempting an admitted probe. Busy is not a GPU creation failure and must not consume
+the failure budget. Cancel the intent when its owning session or target becomes stale; a health probe must never
+apply a filter. Do not introduce a GPU-specific scheduler or lock.
+
+Bind context creation, callbacks, rebuild and retirement to the exact context incarnation under that same authority.
+A late callback or cleanup for an old context must not change its successor's lifecycle or release its resources.
+Register exact per-resource settlement obligations before callback-capable detach or deletion. A throwing or ambiguous
+cleanup retains its own debt until its actual effect is confirmed; an aggregate failed-delete count cannot establish
+which native object was released and must not authorize blind replay of all deletions. Preserve the primary run result
+or refusal separately from cleanup diagnostics. These are integration requirements based on controlled schedules,
+not a claim that those schedules have occurred on a native GPU.
+
+Keep at most one running preview and one replaceable latest parameter intent, not a queue of raster outputs. A stale
+result is retired before a subsequent independent allocation. Cancellation fences future publication immediately,
+but it does not return numeric credit or release exclusion while native work, readers or physical retirement remain
+unsettled, unless the common authority permits safe progress with an exactly detached, quarantined resource and its
+accounted debt retained. Register the exact obligation before invoking callback-capable cleanup; retain it across unmount, target
+switch and reference replacement. Release each owned resource and credit once after physical settlement. A failure
+after accepted publication is diagnostic and must not undo the accepted transaction; uncertain cleanup remains debt.
+
+Qualification belongs on the integrated owner branch. With real Store and filter entry points plus controlled GL and
+backing ports, hold Open while attempting a cold and warm preview and Apply: assert no context, texture, readback,
+native submission or publication starts before admission. Reverse the order and attempt Open, switch, close and
+History during a held filter; verify refusal before allocation and a fresh successful retry after settlement. Exercise
+reentrant GL callbacks, delayed completion, cancel, document/layer replacement and same-name reopen, context loss and
+restore, stale and foreign results, throwing and after-effect cleanup, and policy-present and policy-absent physical
+debt. Verify exact pixels, selection, History and dirty state, and that unrelated documents and resources stay intact.
+Specifically hold the authority busy through a due retry and verify no native probe, failure-count increase or
+50 ms retry loop; then release it and verify one backoff-respecting probe for the still-current session. Exercise
+cold creation and detach reentry, stale old-context callbacks, before- and after-effect retirement faults, and mixed
+per-object cleanup outcomes. Verify a successor remains usable and only its exact resources can be retired.
+Pause after compute resolves but before the publication continuation. Attempt ordinary competing Close and Switch:
+verify those commands are refused while the filter owns the editor, the target remains current, and the original
+filter may complete. Separately exercise authorized cancellation, unmount, revocation or lifetime invalidation:
+the old result must refuse publication and its ownership and resources must drain through actual settlement. In a
+controlled port, arrange for cleanup of an obsolete, already settled or safely quarantined and accounted handle to
+run after a successor has installed its own operation/result; verify the successor remains intact and only exact
+handles are cleared. This does not admit a successor while the common authority forbids progress due to unsettled
+debt. Inject failures both before and after acceptance: the former must not publish, while the latter must preserve
+the accepted snapshot and retain any unsettled physical debt.
+These controlled tests do not establish native GPU behavior. Run pinned real-hardware parity, context-loss, memory and
+race qualification on supported browsers before enabling or claiming the production contract.
+
+### Lessons from existing editors
+
+- [GIMP's GEGL architecture](https://developer.gimp.org/resource/writing-a-filter/architecture-install/) represents
+  image processing as a graph and distinguishes point operations from neighborhood operations whose required input
+  extends beyond the output. Carry the existing registry's exact halo and edge semantics into any future regional
+  execution plan; qualify seams, transparent pixels, selection and full-frame parity before using a region. A graph
+  description does not itself grant memory, authorize publication or prove a GPU implementation safe.
+- [Krita's stroke queue](https://docs.krita.org/en/untranslatable_pages/strokes_documentation.html) distinguishes
+  sequential, concurrent and barrier jobs, and describes only one stroke executing on the CPU at a time. The useful
+  principle here is explicit ordering and a bounded execution boundary, not a second scheduler: keep one admitted
+  filter producer and one replaceable parameter intent under the existing editor authority. Logical cancellation must
+  still wait for actual resource settlement. GEGL and Krita are native architectures; their behavior does not prove
+  WebGL driver behavior or justify copying their concurrency or memory limits into this browser application.
+
+Existing repository work is the starting point for any future regional filter path: `src/engine/raster/read-set.ts`
+already prepares and pins declared input footprints with halos and refuses reads outside the prepared set.
+`src/engine/verification/chart-seam-torture.ts` and `gpu-seam.ts` provide separate CPU and WebGPU seam-verification
+work. These are not evidence that the current WebGL filter runner uses tiled inputs or shares the editor authority.
+Before integrating them, verify edge-mode and selection semantics, exact format/alpha behavior, memory admission,
+resource lifetime and stale-result handling against the actual filter path; the WebGPU verification is not a WebGL
+driver qualification. Prefer adapting these existing components over introducing a second tile or read-set model.
+
 Wires the pure admission modules of PEWORK-1028 (`docs/briefs/filter-budget-admission.md`) into the product, on top
-of the GPU-only rule of PEWORK-1027 (`docs/briefs/flt-gpu-only.md`). A live filter run that is too large for this
-device is refused with a typed reason **before anything is allocated or staged**; replay (undo, redo, history
-clicks) is never refused by admission. Programme decisions: ADR 0011.
+of the GPU-only rule of PEWORK-1027 (`docs/briefs/flt-gpu-only.md`). The original budget contract refuses an
+over-budget live run before filter staging; it does not prove that earlier capability probes allocate nothing.
+Replay is exempt from this live numeric budget, but still requires physical custody and fail-closed History behavior.
+Programme decisions: ADR 0011; the integration boundary above records the later shared-authority requirement.
 
 ## Contract
 
