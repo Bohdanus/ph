@@ -446,6 +446,8 @@ describe('the status follows the latest answer, and nothing loops', () => {
     expect(frames, "the GPU failure the dialog's own preview caused asks for nothing").toEqual([]);
 
     failOnGpu = false;
+    // The GPU is back: the lifecycle forgets the loss the failing run caused, as the injected availability already does.
+    resetWebGL2FilterRunnerForTests();
     install({ maxLiveSide: SIZE.width - 1 });
     act(() => dialog(result).setParam('radius', 3));
     flushFrame();

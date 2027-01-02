@@ -1,7 +1,7 @@
 /**
- * What the GPU questions of a filter run do to the real runner and lifecycle on a held page (PEWORK-2306): only the WebGL2 context is
- * faked, and the native work is counted. They must create or rebuild nothing while an Open decodes, and must not be refused where
- * they cannot create anything.
+ * What the GPU questions of a filter run do to the real runner and lifecycle on a held page (PEWORK-2306): only the WebGL2 context and
+ * the lifecycle's clock are injected, and the creations are counted. They must create or rebuild nothing while an Open decodes, even
+ * when a lost runner's backoff runs out between two reads of the clock, and must not be refused where they cannot create anything.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
@@ -12,13 +12,18 @@ import {
   getWebGL2FilterRunner,
   resetWebGL2FilterRunnerForTests,
 } from '../../filters/webgl2-filter-runner.ts';
-import { gpuProbeOnAdmittedPage } from '../filter-run-admission.ts';
+import { gpuProbeOnAdmittedPage, runnerGpuAvailable, runnerGpuMaxSide } from '../filter-run-admission.ts';
 
 const LABEL = 'Gaussian Blur';
 /** The policy's first wait after a loss. */
 const FIRST_BACKOFF = 2_000;
+const AVAILABLE = { available: true, maxSide: 4096 };
+const NO_RUNNER = { available: false, maxSide: null };
 
-let time = 0;
+/** The lifecycle's clock: the readings queued for its next calls, then a steady value. */
+const clock = { queue: [] as number[], value: 0 };
+const now = () => (clock.queue.length > 0 ? clock.queue.shift()! : clock.value);
+
 let gl: FakeGl;
 let canvases: ReturnType<typeof installCanvas>;
 let release: (() => void) | null;
@@ -26,8 +31,13 @@ let release: (() => void) | null;
 const contextRequests = () => canvases.reduce((sum, canvas) => sum + canvas.getContextCalls, 0);
 const vertexArrays = () => gl.calls.createVertexArray;
 
-/** A filter run's question, as the hooks ask it: through the page, with the lifecycle as they read it. */
-const ask = () => gpuProbeOnAdmittedPage(LABEL, getGpuState(), () => getWebGL2FilterRunner() !== null);
+/** A filter run's questions, as the hooks ask them: through the page, with the runner and lifecycle they read. */
+const ask = () =>
+  gpuProbeOnAdmittedPage(LABEL, {
+    gpuState: getGpuState,
+    gpuAvailable: runnerGpuAvailable,
+    gpuMaxSide: runnerGpuMaxSide,
+  });
 
 function openDecoding() {
   const token = Symbol('open');
@@ -42,12 +52,13 @@ function endOpen() {
 }
 
 beforeEach(() => {
-  time = 0;
+  clock.queue = [];
+  clock.value = 0;
   release = null;
   gl = fakeGl({ maxTextureSize: 4096 });
   canvases = installCanvas(() => gl);
   resetOpenPhysicalScopeForTests();
-  resetWebGL2FilterRunnerForTests({ now: () => time });
+  resetWebGL2FilterRunnerForTests({ now });
 });
 
 afterEach(() => {
@@ -57,11 +68,14 @@ afterEach(() => {
 });
 
 /** A runner that worked, then its context lost from outside and found so: the state a lost runner retries from. */
-function loseRunner() {
+function loseRunner(): number {
   expect(getWebGL2FilterRunner()).not.toBeNull();
   gl.options.lost = true;
   void canvases[0]!.fire('webglcontextlost');
-  expect(getGpuState().state).toBe('lost');
+  const lost = getGpuState();
+  expect(lost.state).toBe('lost');
+  expect(lost.lastAttemptAt).not.toBeNull();
+  return lost.lastAttemptAt!;
 }
 
 describe('the GPU questions of a filter run on a held page, with the real runner', () => {
@@ -75,7 +89,7 @@ describe('the GPU questions of a filter run on a held page, with the real runner
     expect(getGpuState().state).toBe('unknown');
 
     endOpen();
-    expect(ask()).toEqual({ ok: true, value: true });
+    expect(ask()).toEqual({ ok: true, value: AVAILABLE });
     expect([contextRequests(), vertexArrays()]).toEqual([1, 1]);
     expect(getGpuState().state).toBe('available');
   });
@@ -88,27 +102,56 @@ describe('the GPU questions of a filter run on a held page, with the real runner
     openDecoding();
 
     // The lifecycle still says available: the question reads, finds the context lost, and the backoff that follows forbids a rebuild.
-    expect(ask()).toEqual({ ok: true, value: false });
+    expect(ask()).toEqual({ ok: true, value: NO_RUNNER });
     expect(getGpuState().state).toBe('lost');
     expect([contextRequests(), vertexArrays()]).toEqual([contexts, arrays]);
   });
 
-  it('only reads a lost runner that waits out its backoff, so the refusal on screen stays a GPU one', () => {
-    loseRunner();
-    const [contexts, arrays] = [contextRequests(), vertexArrays()];
+  it('answers "no runner" for a lost one inside its backoff without asking it, so the refusal on screen stays a GPU one', () => {
+    const lostAt = loseRunner();
+    const [contexts, arrays, lost] = [contextRequests(), vertexArrays(), getGpuState()];
     openDecoding();
-    time += FIRST_BACKOFF - 1;
+    clock.value = lostAt + FIRST_BACKOFF - 1;
 
-    expect(ask()).toEqual({ ok: true, value: false });
+    expect(ask()).toEqual({ ok: true, value: NO_RUNNER });
     expect([contextRequests(), vertexArrays()]).toEqual([contexts, arrays]);
+    expect(getGpuState()).toEqual(lost);
+  });
+
+  // The lifecycle decides twice whether a creation is allowed: once when the question is classified, once inside the runner. The
+  // clock is read by both, and here it crosses the end of the backoff between them: 0.1 ms short at the first, due at the second.
+  it.each([
+    ['an Open decodes', true],
+    ['the page is free', false],
+  ])('creates nothing when the backoff runs out between the two reads of the clock while %s', (_name, held) => {
+    const lostAt = loseRunner();
+    const [contexts, arrays, lost] = [contextRequests(), vertexArrays(), getGpuState()];
+    if (held) openDecoding();
+    clock.queue = [lostAt + FIRST_BACKOFF - 0.1, lostAt + FIRST_BACKOFF];
+    clock.value = lostAt + FIRST_BACKOFF;
+
+    expect(ask()).toEqual({ ok: true, value: NO_RUNNER });
+
+    // The second reading was never taken: the runner was not asked, so it could not create on it.
+    expect(clock.queue).toEqual([lostAt + FIRST_BACKOFF]);
+    expect([contextRequests(), vertexArrays()]).toEqual([contexts, arrays]);
+    expect(getGpuState()).toEqual(lost);
+
+    // Once the page allows it, a fresh question creates once.
+    clock.queue = [];
+    endOpen();
+    gl = fakeGl({ maxTextureSize: 4096 });
+    expect(ask()).toEqual({ ok: true, value: AVAILABLE });
+    expect(contextRequests()).toBe(contexts + 1);
+    expect(getGpuState().state).toBe('available');
   });
 
   it('rebuilds nothing for a lost runner whose backoff is over while an Open decodes, and rebuilds once after it', () => {
-    loseRunner();
+    const lostAt = loseRunner();
     gl = fakeGl({ maxTextureSize: 4096 });
     const [contexts, arrays] = [contextRequests(), vertexArrays()];
     openDecoding();
-    time += FIRST_BACKOFF + 100;
+    clock.value = lostAt + FIRST_BACKOFF + 100;
 
     const refused = ask();
     expect(refused.ok).toBe(false);
@@ -117,7 +160,7 @@ describe('the GPU questions of a filter run on a held page, with the real runner
     expect(getGpuState().state).toBe('lost');
 
     endOpen();
-    expect(ask()).toEqual({ ok: true, value: true });
+    expect(ask()).toEqual({ ok: true, value: AVAILABLE });
     expect(contextRequests()).toBe(contexts + 1);
     expect(getGpuState().state).toBe('available');
   });
@@ -136,7 +179,7 @@ describe('the GPU questions of a filter run on a held page, with the real runner
     expect(getGpuState().state).toBe('restoring');
 
     endOpen();
-    expect(ask()).toEqual({ ok: true, value: true });
+    expect(ask().ok).toBe(true);
     expect(getGpuState().state).toBe('available');
   });
 });

@@ -315,13 +315,10 @@ export const useFilterDialog = ({
       let available = false;
       let maxSide: number | null = null;
       if (!sliced) {
-        const probed = gpuProbeOnAdmittedPage(label, live.gpuState(), () => {
-          const ready = live.gpuAvailable();
-          return { ready, side: ready ? (live.gpuMaxSide() ?? null) : null };
-        });
+        const probed = gpuProbeOnAdmittedPage(label, live);
         if (!probed.ok) return probed.refusal;
-        available = probed.value.ready;
-        maxSide = probed.value.side;
+        available = probed.value.available;
+        maxSide = probed.value.maxSide;
       }
       const selected = getActiveSelection(state.selections ?? [], state.activeSelectionId ?? null);
       return filterDialogAdmissionRefusal(
@@ -357,10 +354,7 @@ export const useFilterDialog = ({
       let needsGpu: RasterCommandRefusal | null = null;
       if (!sliced) {
         const live = liveRef.current;
-        const probed = gpuProbeOnAdmittedPage(label, live.gpuState(), () => ({
-          available: live.gpuAvailable(),
-          maxSide: live.gpuMaxSide(),
-        }));
+        const probed = gpuProbeOnAdmittedPage(label, live);
         if (!probed.ok) return { kind: 'refused', refusal: probed.refusal };
         needsGpu = filterDialogGpuRefusal(
           {

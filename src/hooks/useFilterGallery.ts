@@ -257,13 +257,10 @@ export const useFilterGallery = ({
       let available = false;
       let maxSide: number | null = null;
       if (needsGpu) {
-        const probed = gpuProbeOnAdmittedPage(GALLERY_LABEL, live.gpuState(), () => {
-          const ready = live.gpuAvailable();
-          return { ready, side: ready ? (live.gpuMaxSide() ?? null) : null };
-        });
+        const probed = gpuProbeOnAdmittedPage(GALLERY_LABEL, live);
         if (!probed.ok) return probed.refusal;
-        available = probed.value.ready;
-        maxSide = probed.value.side;
+        available = probed.value.available;
+        maxSide = probed.value.maxSide;
         const noGpu = filterDialogGpuRefusal(
           { gpuAvailable: available, gpuState: live.gpuState(), ...size, gpuMaxSide: maxSide },
           GALLERY_LABEL

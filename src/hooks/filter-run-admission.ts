@@ -134,31 +134,43 @@ export function filterGalleryAdmissionRefusal(
   return admission.ok ? null : filterAdmissionRefusal(admission.reason, admission.message, input.purpose, label);
 }
 
-/**
- * Whether asking for the runner in a lifecycle in `state` could create or rebuild one, which is native work (a context, a vertex
- * array, textures). It cannot while a runner is in hand (`available`), once nothing more may be created (`blocked`), nor while a
- * lost one waits out its backoff: the question then answers no without starting anything.
- */
-function gpuQuestionMayStartRunner(state: GpuLifecycleSnapshot['state']): boolean {
-  if (state === 'available' || state === 'blocked') return false;
-  if (state !== 'lost') return true;
-  const due = gpuRetryDueInMs();
-  return due === null || due <= 0;
+/** What the GPU questions of a filter run answer, in one shape whoever asks. The side is null with no usable runner. */
+export type GpuAnswer = Readonly<{ available: boolean; maxSide: number | null }>;
+
+const NO_RUNNER: GpuAnswer = Object.freeze({ available: false, maxSide: null });
+
+/** The ports that answer them: the runner's, or the ones a test injects. */
+export type GpuQuestions = Readonly<{
+  gpuState: () => Pick<GpuLifecycleSnapshot, 'state'>;
+  gpuAvailable: () => boolean;
+  gpuMaxSide: () => number | null;
+}>;
+
+/** Asks the runner whether it is there, and for its texture limit only when it is (one more question of the same runner). */
+function askRunner(live: GpuQuestions): GpuAnswer {
+  const available = live.gpuAvailable();
+  return available ? { available, maxSide: live.gpuMaxSide() ?? null } : NO_RUNNER;
 }
 
 /**
- * Asks `read` (the GPU questions of a filter run: is there a runner, how large a texture does it take) on a page that admits a
- * producer (PEWORK-2306). When a question could create or rebuild the runner it is asked while the page is held for heavy work, for
- * the questions alone, and the run is refused before anything is created, staged or run when an Open, a reservation, a command,
- * another heavy producer, a release or memory still owed holds the page. A question that can start nothing is only read, and the page
- * is not asked: the run that follows is admitted, or refused, by what it does. `gpu` is the lifecycle as the caller reads it.
- */
-export function gpuProbeOnAdmittedPage<T>(
+ * The GPU questions of a filter run (PEWORK-2306), asked on a page that admits a producer. Asking the runner for itself can create or
+ * rebuild it, which is native work (a context, a vertex array, textures), so when the lifecycle is `unknown`, `restoring`, or `lost`
+ * with a retry due or none that will become due, the questions are asked while the page is held for heavy work, for the questions
+ * alone, and the run is refused before anything is created, staged or run when an Open, a reservation, a command, another heavy
+ * producer, a release or memory still owed holds the page. A `lost` runner still inside its backoff answers "no runner" from the
+ * lifecycle alone and the runner is not asked, so no later read of the clock can allow a creation the first one did not; the GPU
+ * refusal on screen stays, and whatever asks again next asks the lifecycle again. An `available` runner and a `blocked` lifecycle,
+ * which drops what it holds and creates nothing, are only read, and the page is not asked. */
+export function gpuProbeOnAdmittedPage(
   label: string,
-  gpu: Pick<GpuLifecycleSnapshot, 'state'>,
-  read: () => T
-): Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }> {
-  if (!gpuQuestionMayStartRunner(gpu.state)) return { ok: true, value: read() };
+  live: GpuQuestions
+): Readonly<{ ok: true; value: GpuAnswer }> | Readonly<{ ok: false; refusal: RasterCommandRefusal }> {
+  const { state } = live.gpuState();
+  if (state === 'available' || state === 'blocked') return { ok: true, value: askRunner(live) };
+  if (state === 'lost') {
+    const due = gpuRetryDueInMs();
+    if (due !== null && due > 0) return { ok: true, value: NO_RUNNER };
+  }
   const page = pageView().releaseExecuting() ? null : pageView().holdHeavy('Filter GPU probe');
   if (!page) {
     // Asking for the hold has just retried what is owed, so memory still unconfirmed will not free itself by waiting.
@@ -174,7 +186,7 @@ export function gpuProbeOnAdmittedPage<T>(
     };
   }
   try {
-    return { ok: true, value: read() };
+    return { ok: true, value: askRunner(live) };
   } finally {
     page();
   }
