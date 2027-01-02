@@ -2,6 +2,7 @@ import UTIF from 'utif';
 import { Inflate } from 'pako';
 import { MAX_TIFF_BYTES, MAX_TIFF_PIXELS } from '../util/raster-limits.ts';
 import { retireScratch } from './retire-scratch.ts';
+import { pageView } from './open-physical-scope.ts';
 
 type IfdTags = Record<string, unknown>;
 type TiffTagValues = ArrayLike<unknown>;
@@ -1285,6 +1286,12 @@ function tiffCanvasToImage(canvas: HTMLCanvasElement, checkWanted?: () => void):
             reject(new Error('Unable to release the canvas used for TIFF decoding'));
             return;
           }
+          // Another raster of the page may have become owed while the encoder ran: load nothing on top of it. The retry
+          // runs outside code, so ask again whether the file is still wanted.
+          const owed = () => reject(new Error('Physical memory retirement is unsettled'));
+          if (pageView().retryUnsettledMemory()) return owed();
+          checkWanted?.();
+          if (pageView().hasUnsettledMemory()) return owed();
           const imageUrl = URL.createObjectURL(blob);
           objectUrl = imageUrl;
           const image = new Image();

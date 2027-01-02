@@ -342,4 +342,25 @@ describe('TIFF PNG bridge exact physical settlement (PEWORK-2216)', () => {
     expect(nextHeavyIsAdmitted()).toBe(true);
     expect([made[0].width, made[0].height]).toEqual([0, 0]);
   });
+
+  it.each([false, true])(
+    'loads no image while another raster of the page is owed (the retry settles it: %s)',
+    async (settlesOnRetry) => {
+      const pending = loadTiffFile(fixture());
+      const outcome = pending.then(
+        () => 'loaded',
+        (caught: unknown) => (caught as Error).message
+      );
+      await flush();
+      let settles = false;
+      pageView().retire({}, () => settles);
+      settles = settlesOnRetry;
+      callback!(new Blob(['PNG'], { type: 'image/png' }));
+      expect(await outcome).toBe(settlesOnRetry ? 'loaded' : 'Physical memory retirement is unsettled');
+      expect(sourceSizes).toEqual(settlesOnRetry ? [[0, 0]] : []);
+      expect([made[0].width, made[0].height]).toEqual([0, 0]);
+      settles = true;
+      expect(nextHeavyIsAdmitted()).toBe(true);
+    }
+  );
 });
