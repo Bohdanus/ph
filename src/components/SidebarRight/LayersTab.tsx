@@ -335,6 +335,8 @@ export default function LayersTab() {
     {
       documentId,
       documentRevision,
+      branchRevision,
+      historyIndex,
       layers,
       activeLayerId,
       documentFrame,
@@ -476,11 +478,21 @@ export default function LayersTab() {
   const dragImageRef = useRef<HTMLDivElement>(null);
   const dragImageNameRef = useRef<HTMLSpanElement>(null);
 
-  /** The accepted state behind what the panel shows, taken as the layers are drawn. */
+  /**
+   * The accepted state behind what the panel shows, taken as it is drawn. `null` when the Store's document or History
+   * position is not the drawn one: a write is then accepted and not yet drawn, and it may have changed only pixels, which
+   * no comparison of a row with its layer can see.
+   */
   const drawnRef = useRef<ReturnType<typeof getCurrentState> | null>(null);
   useLayoutEffect(() => {
-    drawnRef.current = getCurrentState();
-  }, [documentId, documentRevision, layers, getCurrentState]);
+    const live = getCurrentState();
+    const isDrawn =
+      live.documentId === documentId &&
+      live.documentRevision === documentRevision &&
+      live.branchRevision === branchRevision &&
+      live.historyIndex === historyIndex;
+    drawnRef.current = isDrawn ? live : null;
+  }, [documentId, documentRevision, branchRevision, historyIndex, layers, getCurrentState]);
 
   /** Who may still submit a typed name. A ref, so that a callback arriving before the next render sees it end. */
   const renameDraftRef = useRef<RenameDraft | null>(null);
