@@ -9,7 +9,7 @@ import type { Selection, SelectionClipboard } from '../general-types.ts';
 import type { DocumentFrame } from '../document-frame.ts';
 import * as selectionUtils from '../../util/selection.ts';
 import { registerFilterGalleryDraftOwner } from '../../hooks/filter-gallery-draft.ts';
-import { markPaintedDocument } from '../painted-document.ts';
+import { acceptPaintedPresentation, markPaintedDocument, markPresentationUnavailable } from '../painted-document.ts';
 import { useSelectionClipboard } from '../useSelectionClipboard.ts';
 import { setExportMemoryPolicy } from '../export-memory-gate.ts';
 import * as openAdmissionGate from '../open-admission-gate.ts';
@@ -167,6 +167,43 @@ describe('useSelectionClipboard copy guards', () => {
       await expect(api.layerViaCopy()).resolves.toBe(false);
       expect(discard).not.toHaveBeenCalled();
       markPaintedDocument(canvas, storeState.documentId);
+      await expect(api.layerViaCopy()).resolves.toBe(false);
+      expect(discard).toHaveBeenCalledTimes(1);
+      expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+    } finally {
+      unregister();
+    }
+  });
+
+  it('refuses both readers while the canvas cannot be read as the accepted presentation, and reads it again once an accepted paint covers it', async () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    const canvas = storeState.canvasRef.current as HTMLCanvasElement;
+    markPaintedDocument(canvas, storeState.documentId);
+    // A History command could not put its old pixels back: what the canvas holds is a paint the state does not.
+    markPresentationUnavailable(canvas, {});
+    expect(api.copyActiveSelection()).toBe(false);
+    await expect(api.layerViaCopy()).resolves.toBe(false);
+    expect(dispatchMock).not.toHaveBeenCalled();
+    expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
+    // A mark is not an acceptance.
+    expect(markPaintedDocument(canvas, storeState.documentId)).toBe(false);
+    expect(api.copyActiveSelection()).toBe(false);
+
+    expect(acceptPaintedPresentation(canvas, storeState.documentId, () => true)).toBe(true);
+    expect(api.copyActiveSelection()).toBe(true);
+    await expect(api.layerViaCopy()).resolves.toBe(true);
+    expect(createLayerFromBitmapMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses Layer via Copy when Gallery discard leaves the canvas unavailable', async () => {
+    stubPixelOffscreenCanvas();
+    const api = renderProbe();
+    const canvas = storeState.canvasRef.current as HTMLCanvasElement;
+    markPaintedDocument(canvas, storeState.documentId);
+    const discard = vi.fn(() => markPresentationUnavailable(canvas, {}));
+    const unregister = registerFilterGalleryDraftOwner({ discard, preview: () => null });
+    try {
       await expect(api.layerViaCopy()).resolves.toBe(false);
       expect(discard).toHaveBeenCalledTimes(1);
       expect(createLayerFromBitmapMock).not.toHaveBeenCalled();
