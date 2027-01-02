@@ -132,6 +132,30 @@ describe.each([
     expect(layerMocks.updateLayer).not.toHaveBeenCalled();
   });
 
+  it('does not tie a press to a layer that replaced the pressed one before its first change', () => {
+    const slider = open();
+    press(slider, 1);
+    show({ layers: { 'layer-2': layer({ name: 'Renamed' }) } });
+    move(current(), 1);
+    slide(current(), '55');
+    release(current(), 1);
+    expect(layerMocks.updateLayer).not.toHaveBeenCalled();
+
+    press(current(), 2);
+    slide(current(), '30');
+    release(current(), 2);
+    expectOneCommit(30);
+  });
+
+  it('commits nothing when the layer was replaced and the panel has not drawn that yet', () => {
+    const slider = open();
+    press(slider, 1);
+    slide(slider, '55');
+    live.snapshot = { ...live.snapshot, layers: { 'layer-2': layer({ name: 'Renamed' }) } };
+    release(slider, 1);
+    expect(layerMocks.updateLayer).not.toHaveBeenCalled();
+  });
+
   it('gives the replacing layer a fresh gesture at once', () => {
     const slider = open();
     press(slider, 1);

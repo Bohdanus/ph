@@ -1,13 +1,15 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { ChangeEvent, KeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
 import type { Layer } from '@/contexts/layer-types.ts';
+import { useStore } from '@/contexts/StoreContext.tsx';
+import { getLiveLayer } from '@/contexts/layer-utils.ts';
 
 type Draft = { layer: Layer; percent: number };
 /**
- * The pointer holding the control, and the layer it is editing: undefined until its first accepted change, null once
- * that layer is gone.
+ * The pointer holding the control, and the layer it was pressed on: null once that layer is gone, or when the press
+ * cannot edit.
  */
-type Owner = { pointerId: number; layer: Layer | null | undefined };
+type Owner = { pointerId: number; layer: Layer | null };
 
 /**
  * One gesture on a layer's percentage slider, committed once when it ends.
@@ -21,7 +23,10 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
   const draftRef = useRef<Draft | null>(null);
   const ownerRef = useRef<Owner | null>(null);
   const sourceRef = useRef<number | null>(null);
+  const [{ documentId, getCurrentState }] = useStore();
   const editable = !layer.locked && !layer.isBedrock;
+  /** The accepted layer, which can be ahead of the one this render was given. */
+  const readLive = () => getLiveLayer(getCurrentState(), documentId, layer.id);
 
   const keep = (next: Draft | null) => {
     draftRef.current = next;
@@ -30,10 +35,11 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
 
   useLayoutEffect(
     () => () => {
-      // The pointer may still be down, so it stays on record: nothing more it sends is accepted.
-      if (ownerRef.current?.layer) ownerRef.current.layer = null;
-      draftRef.current = null;
-      setDraft(null);
+      // Only what belongs to the departing layer is revoked: a press whose blur replaced the layer is already tied to
+      // the new one. The pointer may still be down, so it stays on record and nothing more it sends is accepted.
+      if (ownerRef.current?.layer === layer) ownerRef.current.layer = null;
+      if (draftRef.current?.layer === layer) draftRef.current = null;
+      setDraft((current) => (current?.layer === layer ? null : current));
     },
     [layer]
   );
@@ -41,7 +47,8 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
   const finish = () => {
     const accepted = draftRef.current;
     keep(null);
-    if (editable && accepted?.layer === layer && accepted.percent / 100 !== stored) commit(accepted.percent / 100);
+    if (!editable || accepted?.layer !== layer || readLive() !== layer) return;
+    if (accepted.percent / 100 !== stored) commit(accepted.percent / 100);
   };
 
   /** The owner's own release or cancellation: it gives the control up, whatever became of its layer. */
@@ -66,12 +73,8 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
     inputProps: {
       onChange: (event: ChangeEvent<HTMLInputElement>) => {
         const owner = ownerRef.current;
-        if (!editable) return;
-        if (owner) {
-          if (sourceRef.current !== owner.pointerId) return;
-          if (owner.layer === undefined) owner.layer = layer;
-          if (owner.layer !== layer) return;
-        }
+        if (!editable || readLive() !== layer) return;
+        if (owner && (sourceRef.current !== owner.pointerId || owner.layer !== layer)) return;
         keep({ layer, percent: Number(event.currentTarget.value) });
       },
       onPointerDown: (event: ReactPointerEvent<HTMLInputElement>) => {
@@ -81,7 +84,7 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
           event.preventDefault();
           return;
         }
-        const next: Owner = { pointerId: event.pointerId, layer: undefined };
+        const next: Owner = { pointerId: event.pointerId, layer: null };
         ownerRef.current = next;
         sourceRef.current = event.pointerId;
         // A field elsewhere that commits as it loses focus does so now, before this press is tied to a layer.
@@ -93,8 +96,9 @@ export function useLayerPercentGesture(layer: Layer, stored: number, commit: (va
           event.currentTarget.setPointerCapture?.(event.pointerId);
         } catch {
           // Without capture the release may never arrive here, so this press edits nothing.
-          next.layer = null;
+          return;
         }
+        next.layer = readLive() ?? null;
       },
       onPointerMove: (event: ReactPointerEvent<HTMLInputElement>) => {
         const owner = ownerRef.current;
