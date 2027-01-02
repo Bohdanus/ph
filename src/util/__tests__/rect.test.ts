@@ -566,17 +566,17 @@ describe('calculateNewRect', () => {
     expect(result).toEqual({ x1: 0, y1: 0, x2: 1, y2: 16 * 1.2 + 2 * 5 });
   });
 
-  it('shrinks an emptied point box about its centre, upright or turned', () => {
-    const emptied = (kind: 'point' | 'paragraph', angle: number) =>
+  it('keeps the centre of an emptied point box, upright or turned', () => {
+    const emptied = (kind: 'point' | 'paragraph', angle: number, y1 = 100, y2 = 220, fontSize = 20) =>
       calculateNewRect(
         {
           ...baseArgs,
           text: '',
           kind,
           angle,
-          fontSize: 20,
+          fontSize,
           lineHeight: 1,
-          rect: { x1: 100, y1: 100, x2: 300, y2: 220 },
+          rect: { x1: 100, y1, x2: 300, y2 },
           align: 'left',
         } as TextToolArgs,
         makeCanvasRef(0),
@@ -586,6 +586,13 @@ describe('calculateNewRect', () => {
     // One 20px line and the padding, in the middle of the four lines that were deleted.
     expect(emptied('point', 0)).toMatchObject({ y1: 145, y2: 175 });
     expect(emptied('point', 90)).toMatchObject({ y1: 145, y2: 175 });
+    // A size set back up grows about the same centre.
+    expect(emptied('point', 0, 145, 175, 60)).toMatchObject({ y1: 125, y2: 195 });
+    // A box reaching past the bottom edge keeps its own centre, not the one of the part on the canvas.
+    const below = imageSize.height;
+    expect(emptied('point', 0, below - 200, below + 100)).toMatchObject({ y1: below - 65, y2: below - 35 });
+    // A click has no height, and its line starts where it was pressed.
+    expect(emptied('point', 0, 100, 100)).toMatchObject({ y1: 100, y2: 130 });
     // A paragraph box is the one the user dragged, and fills from its top.
     expect(emptied('paragraph', 0)).toMatchObject({ y1: 100, y2: 130 });
   });
