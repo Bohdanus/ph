@@ -204,8 +204,32 @@ export interface Fft1dPlan {
 const planCache = new Map<number, Fft1dPlan>();
 const PLAN_CACHE_LIMIT = 32;
 
+/** The buffers behind each plan's arrays, which its closure keeps out of reach. */
+const planBuffers = new WeakMap<Fft1dPlan, readonly ArrayBufferLike[]>();
+
+const radix2Buffers = (plan: Radix2Plan): ArrayBufferLike[] => [plan.cos.buffer, plan.sin.buffer, plan.rev.buffer];
+
+const bluesteinBuffers = (plan: BluesteinPlan): ArrayBufferLike[] => [
+  plan.chirpRe.buffer,
+  plan.chirpIm.buffer,
+  plan.bRe.buffer,
+  plan.bIm.buffer,
+  plan.scratchRe.buffer,
+  plan.scratchIm.buffer,
+  ...radix2Buffers(plan.inner),
+];
+
 /** For a memory census: a cached plan keeps arrays inside its closure, where nothing can count them. */
 export const hasCachedFft1dPlans = (): boolean => planCache.size > 0;
+
+/**
+ * The buffers of the plans the cache holds now, each once, for a memory census to count by identity. Read them only.
+ *
+ * NOT ALL FFT PLAN MEMORY. `getFft1dPlan` hands plans out, and a caller that keeps one keeps its buffers after the cache
+ * has dropped it; those are not listed here. A buffer leaving this list is therefore no proof that its memory is free.
+ */
+export const cachedFft1dPlanBuffers = (): readonly ArrayBufferLike[] =>
+  Object.freeze([...new Set([...planCache.values()].flatMap((plan) => planBuffers.get(plan) ?? []))]);
 
 export const getFft1dPlan = (length: number): Fft1dPlan => {
   if (!Number.isInteger(length) || length < 1 || length > MAX_FFT_POINTS) {
@@ -214,8 +238,10 @@ export const getFft1dPlan = (length: number): Fft1dPlan => {
   const cached = planCache.get(length);
   if (cached) return cached;
   let plan: Fft1dPlan;
+  let buffers: ArrayBufferLike[];
   if (isPowerOfTwo(length)) {
     const p = makeRadix2Plan(length);
+    buffers = radix2Buffers(p);
     plan = {
       length,
       radix2: true,
@@ -227,6 +253,7 @@ export const getFft1dPlan = (length: number): Fft1dPlan => {
     };
   } else {
     const p = makeBluesteinPlan(length);
+    buffers = bluesteinBuffers(p);
     plan = {
       length,
       radix2: false,
@@ -238,6 +265,7 @@ export const getFft1dPlan = (length: number): Fft1dPlan => {
     };
   }
   if (planCache.size >= PLAN_CACHE_LIMIT) planCache.clear();
+  planBuffers.set(plan, buffers);
   planCache.set(length, plan);
   return plan;
 };
