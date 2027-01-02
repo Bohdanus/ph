@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -74,6 +75,368 @@ afterEach(() => {
 describe('task worktree provisioning', () => {
   const chat = '01a21228-64ff-7793-bf7b-8c317cc72601';
   const otherChat = '01a21870-c1f5-7a21-b6a2-7230fe4b244a';
+
+  function reviewedOptions(repo) {
+    return {
+      cwd: repo.root,
+      slug: 'reviewed-snapshot',
+      base: repo.git('rev-parse', 'HEAD'),
+      expectTree: repo.git('rev-parse', 'HEAD^{tree}'),
+      host: 'codex',
+      nativeChatId: chat,
+      install: vi.fn(() => 'ok'),
+      installDeps: vi.fn(),
+    };
+  }
+
+  it('keeps the exact reviewed commit and tree when creating and reusing a matching task worktree', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const reused = await provisionTask(options);
+
+    expect(created).toMatchObject({ created: true, baseSha: options.base });
+    expect(reused).toMatchObject({ created: false, baseSha: options.base, worktreePath: created.worktreePath });
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', reused.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+    expect(options.installDeps).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects a wrong review tree before creating a worktree or running installation', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const before = repo.git('worktree', 'list', '--porcelain');
+
+    await expect(provisionTask({ ...options, expectTree: 'a'.repeat(40) })).rejects.toThrow('reviewed tree');
+
+    expect(repo.git('worktree', 'list', '--porcelain')).toBe(before);
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('rejects a same-owner task reused at a different commit even when the tree is identical', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    repo.git('-C', created.worktreePath, 'commit', '--allow-empty', '-qm', 'advanced task');
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+    const advanced = repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD');
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    await expect(provisionTask(options)).rejects.toThrow('no longer matches the reviewed');
+
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(advanced);
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('preserves a dirty reviewed checkout and refuses to reinstall hooks and dependencies', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    repo.git('-C', created.worktreePath, 'update-index', '--force-remove', 'README.md');
+    const before = repo.git('-C', created.worktreePath, 'status', '--porcelain');
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    await expect(provisionTask(options)).rejects.toThrow('reviewed task checkout must be clean');
+
+    expect(before).toContain('D  README.md');
+    expect(repo.git('-C', created.worktreePath, 'status', '--porcelain')).toBe(before);
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it.each(['--assume-unchanged', '--skip-worktree'])('refuses a reviewed checkout with %s entries', async (flag) => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    repo.git('-C', created.worktreePath, 'update-index', flag, 'README.md');
+    expect(repo.git('-C', created.worktreePath, 'status', '--porcelain')).toBe('');
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    await expect(provisionTask(options)).rejects.toThrow('hidden index entries');
+
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('reports drift after dependencies run and preserves the changed checkout', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    options.installDeps.mockImplementation((worktree) => {
+      repo.git('-C', worktree, 'commit', '--allow-empty', '-qm', 'advanced during install');
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({ stage: 'dependencies', message: expect.stringContaining('no longer matches') });
+    expect(repo.git('-C', failure.receipt.worktreePath, 'log', '-1', '--format=%s')).toBe('advanced during install');
+  });
+
+  it('reports tracked-file drift during dependency installation and does not authorize a retry', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const trackedFile = join(created.worktreePath, 'README.md');
+    options.installDeps.mockImplementation(() => writeFileSync(trackedFile, 'changed during install\n'));
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('reviewed task checkout must be clean'),
+      receipt: {
+        worktreePath: created.worktreePath,
+        nextAction: 'preserve-for-actual-owner',
+      },
+    });
+    expect(readFileSync(trackedFile, 'utf8')).toBe('changed during install\n');
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+  });
+
+  it.each(['removed', 'replaced'])(
+    'refuses pinned provisioning when the owner receipt is %s during dependencies',
+    async (change) => {
+      const repo = createRepo();
+      const options = reviewedOptions(repo);
+      const created = await provisionTask(options);
+      const ownerGitDir = currentGitDir(created.worktreePath);
+      const originalOwner = readOwnerRecord(ownerGitDir, {
+        worktreePath: created.worktreePath,
+        branch: created.branch,
+      });
+      const ownerPath = join(ownerGitDir, 'ph-owner.json');
+      options.installDeps.mockImplementation(() => {
+        if (change === 'removed') {
+          rmSync(ownerPath);
+        } else {
+          writeFileSync(
+            ownerPath,
+            JSON.stringify({ ...originalOwner, id: '0'.repeat(32), token: '1'.repeat(32) }, null, 2) + '\n'
+          );
+        }
+      });
+
+      const failure = await provisionTask(options).catch((error) => error);
+
+      expect(failure).toMatchObject({
+        stage: 'dependencies',
+        message: expect.stringContaining('owner receipt changed or is unreadable'),
+        receipt: {
+          worktreePath: created.worktreePath,
+          nextAction: 'preserve-for-actual-owner',
+        },
+      });
+      expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+      expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+      if (change === 'removed') {
+        expect(existsSync(ownerPath)).toBe(false);
+      } else {
+        expect(
+          readOwnerRecord(ownerGitDir, { worktreePath: created.worktreePath, branch: created.branch })
+        ).toMatchObject({
+          id: '0'.repeat(32),
+          token: '1'.repeat(32),
+        });
+      }
+    }
+  );
+
+  function beginNoDiffMerge(repo, options, worktree) {
+    const incoming = repo.git('commit-tree', options.expectTree, '-p', options.base, '-m', 'empty incoming commit');
+    repo.git('-C', worktree, 'merge', '--no-ff', '--no-commit', incoming);
+    expect(repo.git('-C', worktree, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', worktree, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+    expect(repo.git('-C', worktree, '--no-optional-locks', 'status', '--porcelain')).toBe('');
+    expect(repo.git('-C', worktree, 'rev-parse', 'MERGE_HEAD')).toBe(incoming);
+    return incoming;
+  }
+
+  it('refuses reuse of a reviewed checkout in a no-diff merge, preserving owner, index and marker', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const worktree = created.worktreePath;
+    const incoming = beginNoDiffMerge(repo, options, worktree);
+    const gitDir = currentGitDir(worktree);
+    const index = readFileSync(join(gitDir, 'index'));
+    const owner = readFileSync(join(gitDir, 'ph-owner.json'));
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    await expect(provisionTask(options)).rejects.toThrow('unfinished Git operation');
+
+    expect(repo.git('-C', worktree, 'rev-parse', 'MERGE_HEAD')).toBe(incoming);
+    expect(readFileSync(join(gitDir, 'index'))).toEqual(index);
+    expect(readFileSync(join(gitDir, 'ph-owner.json'))).toEqual(owner);
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('reports a partial provisioning receipt when a no-diff merge starts during dependencies', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    let incoming;
+    options.installDeps.mockImplementation((worktree) => {
+      incoming = beginNoDiffMerge(repo, options, worktree);
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('unfinished Git operation'),
+    });
+    expect(repo.git('-C', failure.receipt.worktreePath, 'rev-parse', 'MERGE_HEAD')).toBe(incoming);
+  });
+
+  it('refuses a private Git directory change during dependencies and preserves the changed pointer', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const expectedGitDir = currentGitDir(created.worktreePath);
+    const replacementGitDir = join(repo.root, '.kilo', 'copied-task-git-dir');
+    const pointer = join(created.worktreePath, '.git');
+    options.installDeps.mockImplementation((worktreePath) => {
+      cpSync(expectedGitDir, replacementGitDir, { recursive: true });
+      writeFileSync(join(replacementGitDir, 'commondir'), repo.commonDir + '\n');
+      writeFileSync(join(replacementGitDir, 'gitdir'), pointer + '\n');
+      writeFileSync(pointer, 'gitdir: ' + replacementGitDir + '\n');
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('Git directory or worktree changed'),
+      receipt: { worktreePath: created.worktreePath },
+    });
+    expect(readFileSync(pointer, 'utf8')).toBe('gitdir: ' + replacementGitDir + '\n');
+    expect(realpathSync(currentGitDir(created.worktreePath))).toBe(realpathSync(replacementGitDir));
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+  });
+
+  it('refuses a common Git directory change during dependencies and preserves the checkout', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const gitDir = currentGitDir(created.worktreePath);
+    const replacementCommonDir = join(repo.root, '.kilo', 'copied-common-dir');
+    cpSync(repo.commonDir, replacementCommonDir, { recursive: true });
+    options.installDeps.mockImplementation(() => {
+      writeFileSync(join(gitDir, 'commondir'), replacementCommonDir + '\n');
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('does not use the designated common Git directory'),
+      receipt: { nextAction: 'preserve-for-actual-owner' },
+    });
+    expect(readFileSync(join(gitDir, 'commondir'), 'utf8')).toBe(replacementCommonDir + '\n');
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD')).toBe(options.base);
+    expect(repo.git('-C', created.worktreePath, 'rev-parse', 'HEAD^{tree}')).toBe(options.expectTree);
+  });
+
+  it('refuses an unreadable registration backlink discovered during dependencies', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const unknownAdminDir = join(repo.commonDir, 'worktrees', 'unreadable-registration');
+    options.installDeps.mockImplementation(() => {
+      mkdirSync(unknownAdminDir, { recursive: true });
+      symlinkSync(join(created.worktreePath, '.git'), join(unknownAdminDir, 'gitdir'));
+    });
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      stage: 'dependencies',
+      message: expect.stringContaining('not the unique registered directory'),
+      receipt: { nextAction: 'preserve-for-actual-owner' },
+    });
+    expect(existsSync(join(unknownAdminDir, 'gitdir'))).toBe(true);
+    expect(options.installDeps).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses a copied private Git directory that was substituted before pinned reuse', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const created = await provisionTask(options);
+    const registeredGitDir = currentGitDir(created.worktreePath);
+    const replacementGitDir = join(repo.root, '.kilo', 'unregistered-task-git-dir');
+    const pointer = join(created.worktreePath, '.git');
+    cpSync(registeredGitDir, replacementGitDir, { recursive: true });
+    writeFileSync(join(replacementGitDir, 'commondir'), repo.commonDir + '\n');
+    writeFileSync(join(replacementGitDir, 'gitdir'), pointer + '\n');
+    writeFileSync(pointer, 'gitdir: ' + replacementGitDir + '\n');
+    options.install.mockClear();
+    options.installDeps.mockClear();
+
+    const failure = await provisionTask(options).catch((error) => error);
+
+    expect(failure).toMatchObject({
+      message: expect.stringContaining('private Git directory does not match its registration'),
+      receipt: { nextAction: 'preserve-for-actual-owner' },
+    });
+    expect(readFileSync(pointer, 'utf8')).toBe('gitdir: ' + replacementGitDir + '\n');
+    expect(options.install).not.toHaveBeenCalled();
+    expect(options.installDeps).not.toHaveBeenCalled();
+  });
+
+  it('rejects inherited index routing before acquiring a lock for a reviewed checkout', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const acquireLock = vi.fn();
+    vi.stubEnv('GIT_INDEX_FILE', join(repo.root, 'alternate-index'));
+    try {
+      await expect(provisionTask({ ...options, acquireLock })).rejects.toThrow('inherited Git routing: GIT_INDEX_FILE');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(acquireLock).not.toHaveBeenCalled();
+    expect(options.install).not.toHaveBeenCalled();
+  });
+
+  it('rejects inherited global Git config before it can hide tracked mode drift', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    const acquireLock = vi.fn();
+    const configPath = join(repo.root, 'reviewed-gitconfig');
+    writeFileSync(configPath, '[core]\n\tfilemode = false\n');
+    vi.stubEnv('GIT_CONFIG_GLOBAL', configPath);
+    try {
+      await expect(provisionTask({ ...options, acquireLock })).rejects.toThrow(
+        'inherited Git routing: GIT_CONFIG_GLOBAL'
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+    expect(acquireLock).not.toHaveBeenCalled();
+    expect(options.install).not.toHaveBeenCalled();
+  });
+
+  it('accepts a CLI tree pin but refuses symbolic base names and adoption for pinned provisioning', async () => {
+    const repo = createRepo();
+    const options = reviewedOptions(repo);
+    expect(
+      parseArgs(['recovered-snapshot', '--base', options.base, '--expect-tree', options.expectTree])
+    ).toMatchObject({
+      base: options.base,
+      expectTree: options.expectTree,
+    });
+    const acquireLock = vi.fn();
+    await expect(provisionTask({ ...options, base: 'main', acquireLock })).rejects.toThrow('full lowercase');
+    await expect(provisionTask({ ...options, adopt: repo.root, acquireLock })).rejects.toThrow('task slug');
+    expect(acquireLock).not.toHaveBeenCalled();
+  });
 
   it('rejects an explicit foreign adoption before acquiring the lock', async () => {
     const repo = createRepo();

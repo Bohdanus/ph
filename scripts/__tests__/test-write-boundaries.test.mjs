@@ -1168,8 +1168,8 @@ const REVIEWED = {
   },
   'task-start.test.mjs': {
     scope:
-      'Task provisioning fixtures use unique temporary Git repositories, including bare clones and registered main checkouts; worktree, hook, and install operations stay within each fixture. Temporary directories are cleaned up after each test.',
-    patterns: `filesystem-write:chmodSync=2 filesystem-write:mkdirSync=6 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=4 filesystem-write:symlinkSync=2 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=9 subprocess:execFileSync=17`,
+      'Task provisioning fixtures use unique temporary Git repositories, including bare clones and registered main checkouts; worktree, hook, and install operations stay within each fixture. Copied private/common Git directories, replacement owner records, and registration backlinks are also confined to each fixture. Temporary directories are cleaned up after each test.',
+    patterns: `filesystem-write:chmodSync=2 filesystem-write:cpSync=3 filesystem-write:mkdirSync=7 filesystem-write:mkdtempSync=6 filesystem-write:rmSync=5 filesystem-write:symlinkSync=3 filesystem-write:utimesSync=1 filesystem-write:writeFileSync=19 subprocess:execFileSync=17`,
   },
   'ph-lock.test.mjs': {
     scope:

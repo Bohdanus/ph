@@ -12,7 +12,14 @@ import {
   freezeStatus,
   thawCheckout,
 } from './lib/landing/converge.mjs';
-import { readOperations, unmergedPaths } from './lib/git-operation-state.mjs';
+import {
+  OPERATION_MARKERS,
+  readOperations,
+  resolveAdminDirFor,
+  scanRepository,
+  unmergedPaths,
+} from './lib/git-operation-state.mjs';
+import { probeOperationMarkers } from './lib/git-operation-marker-status.mjs';
 import { acquire as acquirePhLock } from './lib/ph-lock/index.mjs';
 import { assertSupportedPlatform } from './lib/platform.mjs';
 import {
@@ -24,6 +31,7 @@ import {
 import { resolvePaths } from './main-landing.mjs';
 
 import { isEntryPoint } from './lib/entrypoint.mjs';
+import { publicationGraphEnv } from './lib/publication-git-graph.mjs';
 import { readProfile } from './lib/protection-profile.mjs';
 function run(command, args, { cwd, env = process.env, timeout = 60_000 } = {}) {
   const result = spawnSync(command, args, {
@@ -427,6 +435,114 @@ function resolveBaseSha(cwd, base, mainSha) {
   return git(cwd, 'rev-parse', '--verify', '--end-of-options', base + '^{commit}');
 }
 
+function reviewedGit(cwd, ...args) {
+  const result = run('git', args, { cwd, env: publicationGraphEnv() });
+  if (result.status !== 0) throw commandFailure('git', result, 'could not verify the reviewed snapshot');
+  return result.stdout.trim();
+}
+
+const REVIEWED_GIT_ROUTING =
+  /^(?:GIT_(?:DIR|COMMON_DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|NAMESPACE|QUARANTINE_PATH|IMPLICIT_WORK_TREE)|GIT_CONFIG(?:_.*)?)$/i;
+
+const REVIEWED_OPERATION_MARKERS = [...OPERATION_MARKERS, { operation: null, dir: 'sequencer' }];
+
+function assertReviewedGitEnvironment() {
+  const name = Object.keys(process.env).find((key) => REVIEWED_GIT_ROUTING.test(key));
+  if (name) throw new Error('reviewed task checkout refuses inherited Git routing: ' + name);
+}
+
+function assertRegisteredReviewedGitDir(repoRoot, commonDir, cwd, gitDir) {
+  let expectedCommonDir;
+  try {
+    expectedCommonDir = realpathSync(commonDir);
+  } catch {
+    throw new Error('reviewed task checkout common Git directory could not be verified');
+  }
+  const actualCommonDir = realpathSync(reviewedGit(cwd, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
+  if (!samePath(actualCommonDir, expectedCommonDir)) {
+    throw new Error('reviewed task checkout does not use the designated common Git directory');
+  }
+  const registeredGitDir = resolveAdminDirFor(expectedCommonDir, cwd);
+  if (!registeredGitDir || !samePath(realpathSync(registeredGitDir), gitDir)) {
+    throw new Error('reviewed task checkout private Git directory does not match its registration');
+  }
+  const inventory = scanRepository(repoRoot);
+  const matches = inventory.worktrees.filter((worktree) => sameExistingPath(worktree.path, cwd));
+  const unknownAdminRegistration = inventory.worktrees.some(
+    (worktree) => worktree.path.startsWith('(administrative directory ') && worktree.readError !== null
+  );
+  if (
+    !inventory.ok ||
+    inventory.adminDirsReadError ||
+    unknownAdminRegistration ||
+    matches.length !== 1 ||
+    !matches[0].present ||
+    matches[0].readError !== null ||
+    !matches[0].gitDir ||
+    !samePath(realpathSync(matches[0].gitDir), gitDir)
+  ) {
+    throw new Error('reviewed task checkout private Git directory is not the unique registered directory');
+  }
+}
+
+function assertReviewedCheckout(repoRoot, commonDir, cwd, branch, commit, tree, expectedGitDir) {
+  assertReviewedGitEnvironment();
+  const gitDir = realpathSync(reviewedGit(cwd, 'rev-parse', '--absolute-git-dir'));
+  if (
+    realpathSync(reviewedGit(cwd, 'rev-parse', '--show-toplevel')) !== cwd ||
+    (expectedGitDir !== null && !samePath(gitDir, expectedGitDir))
+  ) {
+    throw new Error('reviewed task checkout Git directory or worktree changed');
+  }
+  assertRegisteredReviewedGitDir(repoRoot, commonDir, cwd, gitDir);
+  if (
+    reviewedGit(cwd, 'symbolic-ref', 'HEAD') !== 'refs/heads/' + branch ||
+    reviewedGit(cwd, 'rev-parse', '--verify', 'HEAD^{commit}') !== commit ||
+    reviewedGit(cwd, 'rev-parse', '--verify', 'HEAD^{tree}') !== tree
+  ) {
+    throw new Error('task checkout no longer matches the reviewed branch, commit and tree');
+  }
+  const operations = probeOperationMarkers(gitDir, { markers: REVIEWED_OPERATION_MARKERS });
+  if (operations.gitDirStatus.state !== 'readable' || operations.state === 'unknown') {
+    throw new Error('reviewed task checkout Git operation state could not be verified');
+  }
+  if (operations.state === 'present' || unmergedPaths(cwd).length > 0) {
+    throw new Error('reviewed task checkout has an unfinished Git operation or unmerged paths');
+  }
+  const index = reviewedGit(cwd, 'ls-files', '-v', '-z').split('\0');
+  if (index.some((entry) => /^[a-zS] /.test(entry))) {
+    throw new Error('reviewed task checkout has hidden index entries');
+  }
+  if (reviewedGit(cwd, '--no-optional-locks', 'status', '--porcelain=v1', '--untracked-files=all')) {
+    throw new Error('reviewed task checkout must be clean');
+  }
+  return gitDir;
+}
+
+const REVIEWED_OWNER_FIELDS = ['schema', 'id', 'token', 'worktreePath', 'branch', 'createdAt', 'host', 'nativeChatId'];
+
+function sameReviewedOwner(actualOwner, expectedOwner) {
+  return (
+    actualOwner !== null &&
+    expectedOwner !== null &&
+    REVIEWED_OWNER_FIELDS.every((field) => actualOwner[field] === expectedOwner[field])
+  );
+}
+
+function assertReviewedOwner(gitDir, worktreePath, branch, expectedOwner) {
+  let actualOwner;
+  try {
+    actualOwner = readOwnerRecord(gitDir, { worktreePath, branch });
+  } catch {
+    actualOwner = null;
+  }
+  if (!sameReviewedOwner(actualOwner, expectedOwner)) {
+    throw new Error(
+      'reviewed task checkout owner receipt changed or is unreadable; preserve the worktree for its owner'
+    );
+  }
+}
+
 function installHooks(worktreePath) {
   const script = join(import.meta.dirname, 'install-git-hooks.js');
   const result = run(process.execPath, [script], { cwd: worktreePath });
@@ -510,7 +626,7 @@ async function confirmLandReleased(repoRoot) {
 
 // A failed setup may have left a real worktree behind. Only report facts that
 // can be rechecked against Git's registration and the private owner record.
-function partialReceipt(repoRoot, progress, host, nativeChatId) {
+function partialReceipt(repoRoot, progress, host, nativeChatId, reviewed = null) {
   const { worktreePath, branch } = progress;
   if (!worktreePath || !branch) return null;
   try {
@@ -548,21 +664,44 @@ function partialReceipt(repoRoot, progress, host, nativeChatId) {
         nextAction: 'preserve-for-actual-owner',
       };
     }
+    let reviewedState = reviewed === null;
+    if (reviewed !== null) {
+      try {
+        if (!reviewed.gitDir || !reviewed.commonDir || !reviewed.owner) {
+          throw new Error('reviewed task receipt is incomplete');
+        }
+        assertReviewedCheckout(
+          repoRoot,
+          reviewed.commonDir,
+          path,
+          branch,
+          reviewed.commit,
+          reviewed.tree,
+          reviewed.gitDir
+        );
+        assertReviewedOwner(reviewed.gitDir, path, branch, reviewed.owner);
+        reviewedState = true;
+      } catch {
+        // A pinned task that drifted, changed private Git directory, or lost its owner receipt is never retryable here.
+      }
+    }
     let owner = null;
     let ownerStatus = 'unknown';
-    try {
-      const existing = readOwnerRecord(currentGitDir(path), { worktreePath: path, branch });
-      ownerStatus = existing ? 'verified' : 'absent';
-      if (existing) {
-        owner = {
-          id: existing.id,
-          host: existing.host,
-          matchesRequestedOwner:
-            nativeChatId !== null && existing.host === host && existing.nativeChatId === nativeChatId,
-        };
+    if (reviewedState) {
+      try {
+        const existing = readOwnerRecord(currentGitDir(path), { worktreePath: path, branch });
+        ownerStatus = existing ? 'verified' : 'absent';
+        if (existing) {
+          owner = {
+            id: existing.id,
+            host: existing.host,
+            matchesRequestedOwner:
+              nativeChatId !== null && existing.host === host && existing.nativeChatId === nativeChatId,
+          };
+        }
+      } catch {
+        // An unreadable or invalid record cannot authorize a retry.
       }
-    } catch {
-      // An unreadable or invalid record cannot authorize a retry.
     }
     return {
       worktreePath: path,
@@ -573,7 +712,10 @@ function partialReceipt(repoRoot, progress, host, nativeChatId) {
       ownerStatus,
       owner,
       completedStages: [...progress.completed],
-      nextAction: owner?.matchesRequestedOwner ? 'retry-exact-worktree-with-same-owner' : 'preserve-for-actual-owner',
+      nextAction:
+        reviewedState && owner?.matchesRequestedOwner
+          ? 'retry-exact-worktree-with-same-owner'
+          : 'preserve-for-actual-owner',
     };
   } catch {
     return null;
@@ -613,6 +755,7 @@ export async function provisionTask({
   cwd = process.cwd(),
   slug = null,
   base = 'main',
+  expectTree = null,
   host = 'codex',
   nativeChatId = process.env.PH_NATIVE_CHAT_ID || null,
   adopt = null,
@@ -630,7 +773,11 @@ export async function provisionTask({
   if (!['kilo', 'codex', 'copilot'].includes(host)) throw new Error('host must be kilo, codex, or copilot');
   if (!['ci', 'none'].includes(deps)) throw new Error('deps must be ci or none');
   if (adopt === null) validateSlug(slug);
+  if (expectTree !== null && (adopt !== null || !COMMIT_SHA.test(base) || !COMMIT_SHA.test(expectTree))) {
+    throw new Error('--expect-tree requires a new or reused task slug and full lowercase --base commit and tree IDs');
+  }
 
+  if (expectTree !== null) assertReviewedGitEnvironment();
   assertNativeWslCaller(cwd);
   const topLevel = git(cwd, 'rev-parse', '--show-toplevel');
   assertNativeWslCaller(topLevel);
@@ -653,6 +800,9 @@ export async function provisionTask({
   }
 
   let result;
+  let reviewedGitDir = null;
+  let reviewedCommonDir = null;
+  let reviewedOwner = null;
   let primaryFailure = null;
   const progress = {
     stage: 'preflight',
@@ -663,6 +813,17 @@ export async function provisionTask({
     accepted: false,
     completed: [],
   };
+  const currentReviewedReceipt = () =>
+    expectTree === null
+      ? null
+      : {
+          commonDir: reviewedCommonDir,
+          gitDir: reviewedGitDir,
+          commit: base,
+          tree: expectTree,
+          owner: reviewedOwner,
+        };
+  const makePartialReceipt = () => partialReceipt(repoRoot, progress, host, nativeChatId, currentReviewedReceipt());
   try {
     // Recovery may replace the registered main checkout while this task:start
     // invocation waits for the land lane. Resolve its path only after the lock
@@ -672,10 +833,19 @@ export async function provisionTask({
         'task:start was started from a checkout that no longer exists (the designated main may have rotated while it waited for the land lock). Re-run task:start from a live worktree.'
       );
     }
+    if (expectTree !== null) assertReviewedGitEnvironment();
     if (adopt !== null) checkAdopt(repoRoot, adopt);
     checkFleet(repoRoot);
     const paths = resolveDesignation(repoRoot);
+    reviewedCommonDir = paths.commonDir;
     const designation = designationOf(paths);
+    if (
+      expectTree !== null &&
+      (reviewedGit(repoRoot, 'rev-parse', '--verify', base + '^{commit}') !== base ||
+        reviewedGit(repoRoot, 'rev-parse', '--verify', base + '^{tree}') !== expectTree)
+    ) {
+      throw new Error('the requested commit does not match the reviewed tree');
+    }
     // In a bare clone, every checkout is a linked worktree, so none has its
     // git-dir equal to the common dir. Anchor new task worktrees to the
     // registered main mirror instead of nesting them under the caller.
@@ -693,7 +863,7 @@ export async function provisionTask({
     });
     // ensureMainReady and the container setup above run git; confirm the designation is still the one we resolved before creating anything.
     assertDesignationUnchanged(resolveDesignation, repoRoot, designation);
-    const baseSha = resolveBaseSha(repoRoot, base, mainSha);
+    const baseSha = expectTree === null ? resolveBaseSha(repoRoot, base, mainSha) : base;
     progress.baseSha = baseSha;
     const records = currentWorktrees(repoRoot);
     let worktreePath;
@@ -738,6 +908,7 @@ export async function provisionTask({
       } else {
         const createdWorktree = run('git', ['worktree', 'add', '-b', branch, worktreePath, baseSha], {
           cwd: repoRoot,
+          env: expectTree === null ? process.env : publicationGraphEnv(),
         });
         if (createdWorktree.status !== 0)
           throw commandFailure('git worktree add', createdWorktree, 'git worktree add failed');
@@ -750,9 +921,20 @@ export async function provisionTask({
     const canonicalWorktree = realpathSync(worktreePath);
     const worktreeBranch = currentBranch(canonicalWorktree);
     if (worktreeBranch !== branch) throw new Error('worktree branch changed during provisioning');
+    if (expectTree !== null) {
+      reviewedGitDir = assertReviewedCheckout(
+        repoRoot,
+        reviewedCommonDir,
+        canonicalWorktree,
+        branch,
+        baseSha,
+        expectTree,
+        null
+      );
+    }
     progress.completed.push('worktree');
     progress.stage = 'owner';
-    const worktreeGitDir = currentGitDir(canonicalWorktree);
+    const worktreeGitDir = reviewedGitDir ?? currentGitDir(canonicalWorktree);
     if (!created) {
       const existingOwner = readOwnerRecord(worktreeGitDir, { worktreePath: canonicalWorktree, branch });
       if (!existingOwner && adopt === null) {
@@ -772,6 +954,7 @@ export async function provisionTask({
     });
     if (owner.host !== host || owner.nativeChatId !== nativeChatId)
       throw new Error('owner record does not match the requested chat');
+    if (expectTree !== null) reviewedOwner = owner;
     progress.completed.push('owner');
     progress.stage = 'hooks';
     const hookOutput = await install(canonicalWorktree);
@@ -790,11 +973,7 @@ export async function provisionTask({
     };
     progress.stage = 'lock-release';
   } catch (error) {
-    primaryFailure = new TaskProvisionError(
-      error,
-      progress.stage,
-      partialReceipt(repoRoot, progress, host, nativeChatId)
-    );
+    primaryFailure = new TaskProvisionError(error, progress.stage, makePartialReceipt());
     throw primaryFailure;
   } finally {
     try {
@@ -802,9 +981,7 @@ export async function provisionTask({
       if (releaseConfirmed === false || !(await verifyRelease(repoRoot)))
         throw new Error('land lock release could not be confirmed');
     } catch (error) {
-      const failure =
-        primaryFailure ??
-        new TaskProvisionError(error, 'lock-release', partialReceipt(repoRoot, progress, host, nativeChatId));
+      const failure = primaryFailure ?? new TaskProvisionError(error, 'lock-release', makePartialReceipt());
       if (failure.receipt) failure.receipt.nextAction = 'preserve-until-land-lock-is-verified';
       if (primaryFailure) {
         failure.releaseError = sanitizeFailureText(describeFailure(error), {
@@ -818,10 +995,36 @@ export async function provisionTask({
   progress.completed.push('lock-released');
   progress.stage = 'dependencies';
   // npm ci can take a long time; keep it outside the landing lane.
+  // These are point-in-time checks around provisioning; they detect persistent drift but cannot prove
+  // that another process did not temporarily change and restore a tracked input while npm ci was reading it.
   try {
+    if (expectTree !== null) {
+      assertReviewedCheckout(
+        repoRoot,
+        reviewedCommonDir,
+        result.worktreePath,
+        result.branch,
+        base,
+        expectTree,
+        reviewedGitDir
+      );
+      assertReviewedOwner(reviewedGitDir, result.worktreePath, result.branch, reviewedOwner);
+    }
     await installDeps(result.worktreePath, deps);
+    if (expectTree !== null) {
+      assertReviewedCheckout(
+        repoRoot,
+        reviewedCommonDir,
+        result.worktreePath,
+        result.branch,
+        base,
+        expectTree,
+        reviewedGitDir
+      );
+      assertReviewedOwner(reviewedGitDir, result.worktreePath, result.branch, reviewedOwner);
+    }
   } catch (error) {
-    throw new TaskProvisionError(error, progress.stage, partialReceipt(repoRoot, progress, host, nativeChatId));
+    throw new TaskProvisionError(error, progress.stage, makePartialReceipt());
   }
   return result;
 }
@@ -839,6 +1042,7 @@ export function parseArgs(argv) {
     if (arg === '--help' || arg === '-h') return { ...options, help: true };
     if (arg === '--json') options.json = true;
     else if (arg === '--base') options.base = take(arg);
+    else if (arg === '--expect-tree') options.expectTree = take(arg);
     else if (arg === '--host') options.host = take(arg);
     else if (arg === '--adopt') options.adopt = take(arg);
     else if (arg === '--deps') options.deps = take(arg);
@@ -854,9 +1058,10 @@ export function parseArgs(argv) {
 }
 
 const USAGE = [
-  'Usage: npm run task:start -- <slug> [--base main] [--host kilo|codex|copilot] [--deps ci|none] [--chat <native-id>] [--json]',
+  'Usage: npm run task:start -- <slug> [--base main] [--expect-tree <sha>] [--host kilo|codex|copilot] [--deps ci|none] [--chat <native-id>] [--json]',
   '       npm run task:start -- --adopt <registered-worktree-path> [--host kilo|codex|copilot] [--deps ci|none] [--chat <native-id>] [--json]',
   '',
+  '--expect-tree requires an exact --base commit and a clean checkout at that commit and tree. It is for named tasks, including reuse of a matching task.',
   'Creates or adopts a task worktree from the verified designated main SHA, installs shared Git hooks, and writes its owner record. Dependencies are not installed unless --deps ci is selected. PH_NATIVE_CHAT_ID or --chat may supply a validated host-native ID; IDs are never guessed.',
   '',
 ].join('\n');
