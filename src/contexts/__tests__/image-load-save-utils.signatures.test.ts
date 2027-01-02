@@ -1130,8 +1130,27 @@ describe('loadImageFile rejection paths', () => {
     const result = await loadDocumentFile(file);
     expect(result).toMatchObject({ fileName: 'flat.svg', image: decoders.image });
 
-    expect(decoders.readerInput?.type).toBe('image/png');
-    expect(decoders.readerInput?.size).toBe(atob(tinyPngDataUrl.split(',')[1]).length);
+    // The checked PNG goes to the native decoder by object URL, not through a second base64 copy.
+    expect(decoders.reader).toBeUndefined();
+    expect(decoders.objectUrls).toHaveLength(1);
+    const source = decoders.objectUrls[0].source as Blob;
+    expect(source.type).toBe('image/png');
+    expect(source.size).toBe(atob(tinyPngDataUrl.split(',')[1]).length);
+    expect(decoders.imageSrc).toBe(decoders.objectUrls[0].url);
+    expect(decoders.revokedObjectUrls).toEqual([decoders.objectUrls[0].url]);
+  });
+
+  it('releases the object URL of a flattened PNG that fails to decode or decodes to a bad size', async () => {
+    const decoders = installBrowserDecoders();
+    decoders.imageMode = 'error';
+    await expect(loadImageFile(flattenedSvgFile(1, 1), 'image/svg+xml')).rejects.toThrow('Failed to load image');
+    expect(decoders.revokedObjectUrls).toEqual(['blob:decoded-1']);
+
+    vi.restoreAllMocks();
+    const oversized = installBrowserDecoders({ width: 20_000, height: 20_000 });
+    await expect(loadImageFile(flattenedSvgFile(1, 1), 'image/svg+xml')).rejects.toThrow();
+    expect(oversized.revokedObjectUrls).toEqual(['blob:decoded-1']);
+    expect(oversized.reader).toBeUndefined();
   });
 
   it('uses the same bounded PNG path for direct SVG image loading', async () => {
@@ -1141,7 +1160,7 @@ describe('loadImageFile rejection paths', () => {
     const image = await loadImageFile(file, 'image/svg+xml');
     expect(image).toBe(decoders.image);
 
-    expect(decoders.readerInput?.type).toBe('image/png');
+    expect((decoders.objectUrls[0].source as Blob).type).toBe('image/png');
   });
 
   it('rejects an oversized embedded PNG before creating a FileReader', async () => {
@@ -1166,7 +1185,7 @@ describe('loadImageFile rejection paths', () => {
     const result = await loadDocumentFile(file);
     expect(result).toMatchObject({ fileName: 'flat.svg', image: decoders.image });
 
-    expect(decoders.readerInput?.type).toBe('image/png');
+    expect((decoders.objectUrls[0].source as Blob).type).toBe('image/png');
   });
 
   it('rejects a directly opened oversized PNG before creating a FileReader', async () => {
