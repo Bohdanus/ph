@@ -8,9 +8,11 @@ import {
   type ColorReplacementToolArgs,
 } from '../colorReplacement.ts';
 import type { ProcessorToolParams } from '../toolProcessors.ts';
+import { OwnedRasterScratchRetirementError } from '../../contexts/owned-raster-scratch.ts';
 import { PixelContext } from '../../__tests__/fixtures/pixelCanvas.ts';
 import {
   installTrackedCanvas,
+  setCanvasFaults,
   releasedAfterLastUse,
   TrackedCanvas,
   usesAfterRelease,
@@ -277,8 +279,9 @@ describe('an output that cannot be filled is given back, and the failure is the 
   });
 
   it('even when a surface cannot be reset: the same error, each side tried once, nothing thrown in its place', () => {
-    const { made, injected, error } = filling({ throwOnResize: true }, (e) => {
+    const { made, injected, error } = filling({}, (e) => {
       vi.spyOn(PixelContext.prototype, 'putImageData').mockImplementation(() => {
+        setCanvasFaults({ throwOnResize: true });
         throw e;
       });
     });
@@ -287,15 +290,13 @@ describe('an output that cannot be filled is given back, and the failure is the 
     expect(made.map(zeroings)).toEqual(['1w/1h', '1w/1h']);
   });
 
-  it('and a returned output is still returned when the readback surface cannot be reset', () => {
+  it('refuses before output allocation when the readback surface cannot be reset', () => {
     const made = installTrackedCanvas({ throwOnResize: true });
     const bitmap = blocks(SIZE.width, SIZE.height);
 
-    const [output] = colorReplacement(params(bitmap))(ARGS as never) as unknown as [TrackedCanvas];
-
-    expect(made).toHaveLength(2);
-    expect(Array.from(output.ctx.pixels)).toEqual(expected(bitmap, SIZE, ARGS));
-    expect(made.map(zeroings)).toEqual(['1w/1h', '0w/0h']);
+    expect(() => colorReplacement(params(bitmap))(ARGS as never)).toThrow(OwnedRasterScratchRetirementError);
+    expect(made).toHaveLength(1);
+    expect(made.map(zeroings)).toEqual(['1w/1h']);
   });
 });
 
