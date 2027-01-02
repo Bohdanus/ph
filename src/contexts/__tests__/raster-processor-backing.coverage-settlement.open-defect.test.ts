@@ -278,7 +278,7 @@ describe('Eraser coverage retirement is an exact page settlement obligation (PEW
     }
   });
 
-  it.fails.each([
+  it.each([
     ['built-in coverage', 'builtin', 'success', 'ignore'],
     ['built-in coverage', 'builtin', 'success', 'throw'],
     ['built-in coverage', 'builtin', 'primary failure', 'ignore'],
@@ -356,7 +356,7 @@ describe('Eraser coverage retirement is an exact page settlement obligation (PEW
     }
   });
 
-  it.fails.each([
+  it.each([
     ['success', 'ignore'],
     ['success', 'throw'],
     ['primary failure', 'ignore'],

@@ -2,7 +2,7 @@ import type { BitmapSource, Pos, Size } from './general-types.ts';
 import type { ToolArgs } from './tool-types.ts';
 import { eraser, produceBuiltinEraserCoverage, type EraserToolArgs } from '../tools/eraser.ts';
 import { parseHexColorBytes } from '../util/smudge-linear-color.ts';
-import { retireCanvas } from './retire-canvas.ts';
+import { retireScratch } from './retire-scratch.ts';
 import { readSelectionMove } from '../tools/moveSelection.ts';
 import type { ToolProcessorDefinition } from '../tools/toolProcessors.ts';
 import { captureRasterBacking, restoreRasterBacking } from './raster-backing.ts';
@@ -40,7 +40,7 @@ export function restoreToolRasterBacking(
     try {
       return restoreUnder(coverage);
     } finally {
-      retireCanvas(coverage);
+      retireScratch(coverage);
     }
   }
   // Another processor is handed an opaque source to erase. What it returns it may only be borrowing.
@@ -53,6 +53,6 @@ export function restoreToolRasterBacking(
     const [coverage] = processor.imageProcessor({ bitmap: opaque, size })(coverageArgs);
     return restoreUnder(coverage);
   } finally {
-    retireCanvas(opaque);
+    retireScratch(opaque);
   }
 }
