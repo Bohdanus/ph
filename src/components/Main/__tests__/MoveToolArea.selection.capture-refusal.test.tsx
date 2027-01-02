@@ -16,7 +16,6 @@ import {
   claimDocumentGesture,
   holdsDocumentGesture,
   isDocumentGestureOpen,
-  releaseDocumentGesture,
   resetDocumentGestures,
   type DocumentGestureReceiptSlot,
 } from '../../../hooks/document-gesture.ts';
@@ -277,7 +276,7 @@ describe('selected-pixel Move capture refusal', () => {
     Object.assign(area(), {
       setPointerCapture: vi.fn(() => {
         // Between this press's claim and its refusal, the claim ends and the same tool and pointer take another.
-        releaseDocumentGesture('layer-transform', 1);
+        resetDocumentGestures();
         claimDocumentGesture('layer-transform', 1, newer);
         throw new DOMException('Inactive', 'NotFoundError');
       }),
