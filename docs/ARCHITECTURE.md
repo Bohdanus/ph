@@ -554,6 +554,18 @@ which is true for as long as a command holds the page, so none certifies a docum
 is about to replace. (The gesture module's "held operation" is another thing: a pending
 asynchronous edit.)
 
+**A claim is released by its receipt.** A kind and a pointer id repeat from one press to the
+next, so they do not identify a claim. `claimDocumentGesture` writes a fresh receipt into the
+slot the surface passes, and release and transfer need that receipt back, so a late cleanup
+cannot free a successor's claim. The selection drag preview is the same: it is published under
+its gesture's drag record or receipt, and only that owner clears it.
+
+**A gesture that lost its claim does nothing more.** Before a move previews, or a release or
+deferred frame commits, the surface asks `holdsDocumentGesture` for its receipt; without it the
+surface runs its own cancellation. Where another gesture now holds the document, that
+cancellation leaves the successor's claim, its selection draft and its layer preview alone
+(`useGesturePreview`). The check is at the surface: `tempUpdateLayer` and commit do not ask.
+
 **A cancelled command drains; it does not vanish.** Releasing an operation ends its authority
 at once (`ready()` and `isHeld()` are false, so nothing it composed publishes and no permit is
 issued), but the page entry stays until the last child of the command has finished, and

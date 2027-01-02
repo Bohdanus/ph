@@ -5,7 +5,12 @@ import CreateShapeDialog, {
   type CreateShapeFigure,
   type CreateShapeParams,
 } from '../CreateShapeDialog/CreateShapeDialog.tsx';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import {
   drawShape,
   normalizeShapeGeometry,
@@ -48,6 +53,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
    * claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
 
   /**
    * The bare click awaiting a size, and the two facts about it that are latched rather than
@@ -61,8 +67,9 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
   const [pendingShape, setPendingShape] = useState<{ anchor: Point; fromCenter: boolean } | null>(null);
 
   function releaseDocumentClaim() {
-    releaseDocumentGesture('shape-draw', claimedPointerIdRef.current);
+    releaseDocumentGesture('shape-draw', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }
 
   useEffect(() => {
@@ -134,7 +141,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
     // `entries.slice(0, cursor + 1)` truncates the redo tail with no other symptom. Claimed after
     // `isPointerDownValid`, so a refused press claims nothing, and only when the claim succeeded, so
     // a loser never records an id it does not own.
-    if (!claimDocumentGesture('shape-draw', event.pointerId)) {
+    if (!claimDocumentGesture('shape-draw', event.pointerId, claimReceiptRef)) {
       releasePointer();
       return;
     }
@@ -151,6 +158,10 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortShape();
+      return;
+    }
 
     const point = getLocalCoords(event);
     if (spacePressedRef.current && lastPointRef.current && originalShapeRef.current) {
@@ -173,11 +184,19 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
 
     if (frameRequested.current !== null) return;
 
-    frameRequested.current = requestAnimationFrame(flushDrawingFrame);
+    frameRequested.current = requestAnimationFrame(() => {
+      if (holdsDocumentGesture(claimReceiptRef.current)) flushDrawingFrame();
+      else abortShape();
+    });
   };
 
   const handlePointerUp = (event: PointerEvent<HTMLDivElement>) => {
     if (!isPointerUpValid(event)) return;
+    // A gesture whose claim was taken from it commits nothing and asks for no size.
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortShape();
+      return;
+    }
 
     // First, and inside the branch: a release the validator refuses — a foreign pointer — must not
     // hand the document back on the first pointer's behalf, and this runs before every early return
@@ -299,6 +318,11 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
     // claim, so the loss the browser reports after it changes nothing.
     if (claimedPointerIdRef.current !== event.pointerId) return;
 
+    abortShape();
+  };
+
+  /** Drop the drag without committing: no layer, no preview. */
+  function abortShape() {
     releasePointer();
     releaseDocumentClaim();
     if (frameRequested.current !== null) {
@@ -312,7 +336,7 @@ export const ShapeToolArea = ({ className, overlayCtxRef }: ShapeHandlerProps) =
     lastPointRef.current = null;
     originalShapeRef.current = null;
     clearPreview();
-  };
+  }
 
   useEffect(() => {
     // Captured in the BODY, not read in the cleanup: React detaches refs in the mutation phase,

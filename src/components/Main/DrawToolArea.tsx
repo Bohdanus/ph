@@ -9,7 +9,12 @@ import {
   setupDrawCtx,
 } from '../../tools/draw.ts';
 import { usePointerPosition, type PointerLossOutcome } from '../../hooks/usePointerPosition.ts';
-import { claimDocumentGesture, releaseDocumentGesture } from '../../hooks/document-gesture.ts';
+import {
+  claimDocumentGesture,
+  holdsDocumentGesture,
+  releaseDocumentGesture,
+  type DocumentGestureReceipt,
+} from '../../hooks/document-gesture.ts';
 import { clearCommandStatus, commandStatusScope, reportCommandRefusal } from '../../hooks/command-status-store.ts';
 import type { RasterCommandRefusal } from '../../hooks/raster-command-refusal.ts';
 import { useStore } from '../../contexts/StoreContext.tsx';
@@ -262,6 +267,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
    * claim it is releasing.
    */
   const claimedPointerIdRef = useRef<number | null>(null);
+  const claimReceiptRef = useRef<DocumentGestureReceipt | null>(null);
 
   const { isPointerDownValid, isPointerMoveValid, isPointerUpValid, getLocalCoords, isMouseDown, releasePointer } =
     usePointerPosition({
@@ -294,6 +300,10 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
       id: requestAnimationFrame((time) => {
         if (frameRequested.current !== request) return;
         frameRequested.current = null;
+        if (!holdsDocumentGesture(claimReceiptRef.current)) {
+          abortStroke();
+          return;
+        }
         try {
           flushDrawingFrame(time);
         } catch (error) {
@@ -450,8 +460,9 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
   };
 
   function releaseDocumentClaim() {
-    releaseDocumentGesture('brush-stroke', claimedPointerIdRef.current);
+    releaseDocumentGesture('brush-stroke', claimedPointerIdRef.current, claimReceiptRef.current);
     claimedPointerIdRef.current = null;
+    claimReceiptRef.current = null;
   }
 
   const handlePointerDown = (event: PointerEvent<HTMLDivElement>) => {
@@ -472,7 +483,7 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
     // `entries.slice(0, cursor + 1)` truncates the redo tail with no other symptom. Claimed after
     // `isPointerDownValid`, so a refused press claims nothing, and only when the claim succeeded, so
     // a loser never records an id it does not own.
-    if (!claimDocumentGesture('brush-stroke', event.pointerId)) {
+    if (!claimDocumentGesture('brush-stroke', event.pointerId, claimReceiptRef)) {
       releasePointer();
       return;
     }
@@ -504,6 +515,10 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
 
   const handlePointerMove = (event: PointerEvent<HTMLDivElement>) => {
     if (!isMouseDown.current || !isPointerMoveValid(event)) return;
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortStroke();
+      return;
+    }
 
     try {
       const point = getLocalCoords(event);
@@ -536,6 +551,11 @@ export const DrawToolArea = ({ className, overlayCtxRef }: DrawHandlerProps) => 
    * pointer was at the end; it is appended when it differs from the last point, as the release always did.
    */
   function commitStroke(coords: Point) {
+    // A stroke whose claim was taken from it commits nothing: asked before the release below, which ends the claim.
+    if (!holdsDocumentGesture(claimReceiptRef.current)) {
+      abortStroke();
+      return;
+    }
     // First, and inside the branch: a release the validator refuses — a foreign pointer — must not
     // hand the document back on the first pointer's behalf, and this runs before every early return
     // in the commit path below.

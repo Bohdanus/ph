@@ -71,6 +71,16 @@ export type DocumentGesture = {
 };
 
 /**
+ * Proof of one successful claim, minted by that claim and never repeated. A kind and a pointer id name
+ * the input, not its owner: the same pair is claimed again by the next press of a mouse, and `null` is
+ * shared by every synthetic pointer. So only the receipt releases or transfers a claim that has one.
+ */
+export type DocumentGestureReceipt = symbol;
+
+/** Where a claim writes its receipt, typically the claimer's own ref. A refused claim leaves it as it was. */
+export type DocumentGestureReceiptSlot = { current: DocumentGestureReceipt | null };
+
+/**
  * Proof that the open claim now belongs to a pending operation (PH-03, `edit-admission.ts`), not to
  * a pointer. It is the only key that releases such a claim: `releaseDocumentGesture` ignores it,
  * so a stale surface, an old provider or a late duplicate cannot free a claim they do not own.
@@ -83,7 +93,10 @@ export type DocumentOperationHold = Readonly<{
   abort: () => void;
 }>;
 
-type OpenGesture = DocumentGesture & { operation?: { ticket: DocumentOperationTicket; hold: DocumentOperationHold } };
+type OpenGesture = DocumentGesture & {
+  receipt: DocumentGestureReceipt | null;
+  operation?: { ticket: DocumentOperationTicket; hold: DocumentOperationHold };
+};
 
 /**
  * The one open claim, or `null`. A single slot rather than a set because the
@@ -143,16 +156,18 @@ export function documentGestureEnd(): Promise<void> {
  * Claim the document for a gesture. First claim wins.
  *
  * Returns `false` when a gesture is already open, which is what makes this a
- * gate rather than a counter: a caller that loses the race owns nothing and must
- * not later try to release someone else's claim — `releaseDocumentGesture`
- * ignores a release it does not own, so the losing caller is harmless either way.
+ * gate rather than a counter: a caller that loses the race owns nothing and gets
+ * no receipt, so `releaseDocumentGesture` ignores whatever it later calls.
  *
- * `pointerId` is recorded so the release can prove ownership. `null` is a real
- * value, not "unknown": it is what a synthetic event without a pointer id yields,
- * and two such claims would then match each other, which is the same
- * indistinguishable case the pointer channel already accepts.
+ * `slot` receives the receipt of this claim. Every surface passes one; a claim
+ * without one is released by kind and pointer alone, which only a test that
+ * stands in for another surface should want.
  */
-export function claimDocumentGesture(kind: DocumentGestureKind, pointerId: number | null): boolean {
+export function claimDocumentGesture(
+  kind: DocumentGestureKind,
+  pointerId: number | null,
+  slot?: DocumentGestureReceiptSlot
+): boolean {
   if (openGesture !== null) return false;
   // A foreground decode holds the page: no stroke or drag starts, so nothing previews as accepted and is then thrown away at the
   // commit the Store would refuse (PEWORK-1749). The refusal is said, and it is not a race lost: nothing is open.
@@ -165,7 +180,9 @@ export function claimDocumentGesture(kind: DocumentGestureKind, pointerId: numbe
     return false;
   }
 
-  openGesture = { kind, pointerId };
+  const receipt = slot ? Symbol(`document-gesture:${kind}`) : null;
+  if (slot) slot.current = receipt;
+  openGesture = { kind, pointerId, receipt };
   notifyDocumentGestureListeners();
 
   return true;
@@ -174,18 +191,22 @@ export function claimDocumentGesture(kind: DocumentGestureKind, pointerId: numbe
 /**
  * Release the claim for this gesture, and only this one.
  *
- * A release that names a different kind or a different pointer than the open
- * claim is ignored rather than honoured, so a second surface tearing down an
- * abandoned gesture cannot unblock the keyboard under the gesture that is
- * actually running. Release without an open claim is a no-op, so every abort
- * route can call it unconditionally.
+ * A release that names a different kind or pointer than the open claim, or does
+ * not carry its receipt, is ignored rather than honoured, so a surface tearing
+ * down an abandoned gesture cannot unblock the keyboard under the gesture that is
+ * actually running, even one with the same kind and pointer. Release without an
+ * open claim is a no-op, so every abort route can call it unconditionally.
  */
-export function releaseDocumentGesture(kind: DocumentGestureKind, pointerId: number | null): void {
+export function releaseDocumentGesture(
+  kind: DocumentGestureKind,
+  pointerId: number | null,
+  receipt: DocumentGestureReceipt | null = null
+): void {
   if (openGesture === null) return;
   // A claim a pending operation holds is released by its ticket and nothing else, even by a
   // release whose kind and pointer match (a synthetic pointer id is `null` for everyone).
   if (openGesture.operation) return;
-  if (openGesture.kind !== kind || openGesture.pointerId !== pointerId) return;
+  if (openGesture.kind !== kind || openGesture.pointerId !== pointerId || openGesture.receipt !== receipt) return;
 
   openGesture = null;
   notifyDocumentGestureListeners();
@@ -196,8 +217,9 @@ export function releaseDocumentGesture(kind: DocumentGestureKind, pointerId: num
  *
  * The claim is never released and re-taken, so no keystroke or second gesture can slip in between
  * pointer-up and the operation's own end: the document stays held. Returns the ticket that
- * releases it, or `null` when the open claim is not this kind and pointer, or already belongs to an
- * operation (the caller then owns nothing and must cancel its operation).
+ * releases it, or `null` when the open claim is not this kind, pointer and receipt, or already belongs
+ * to an operation (the caller then owns nothing and must cancel its operation). The ticket replaces
+ * the receipt: after this the gesture that claimed holds nothing.
  *
  * While an operation holds the claim, `isDocumentGestureOpen` stays true, so every refusal that
  * guards a gesture guards the operation too. An undo, redo, keyboard shortcut, tool switch or layer
@@ -208,13 +230,14 @@ export function releaseDocumentGesture(kind: DocumentGestureKind, pointerId: num
 export function transferDocumentGestureToOperation(
   kind: DocumentGestureKind,
   pointerId: number | null,
-  hold: DocumentOperationHold
+  hold: DocumentOperationHold,
+  receipt: DocumentGestureReceipt | null = null
 ): DocumentOperationTicket | null {
   if (openGesture === null || openGesture.operation) return null;
-  if (openGesture.kind !== kind || openGesture.pointerId !== pointerId) return null;
+  if (openGesture.kind !== kind || openGesture.pointerId !== pointerId || openGesture.receipt !== receipt) return null;
 
   const ticket: DocumentOperationTicket = Symbol(`document-operation:${kind}`);
-  openGesture = { kind, pointerId, operation: { ticket, hold } };
+  openGesture = { kind, pointerId, receipt: null, operation: { ticket, hold } };
   notifyDocumentGestureListeners();
 
   return ticket;
@@ -325,6 +348,19 @@ export function isDocumentOperationHeld(): boolean {
 /** Whether a document-committing gesture is open. This is the keyboard gate's whole question. */
 export function isDocumentGestureOpen(): boolean {
   return openGesture !== null;
+}
+
+/** Whether the open claim is still the one that minted `receipt`. */
+export function holdsDocumentGesture(receipt: DocumentGestureReceipt | null): boolean {
+  return receipt !== null && openGesture?.receipt === receipt;
+}
+
+/**
+ * Whether a claim other than the one that minted `receipt` is open. While one is, a gesture that lost its claim takes back only
+ * what is still the very object it put in a shared slot: a layer id or a draft's source tool would name the successor's too.
+ */
+export function isDocumentGestureHeldByAnother(receipt: DocumentGestureReceipt | null): boolean {
+  return openGesture !== null && !holdsDocumentGesture(receipt);
 }
 
 /** The open claim, for a caller that needs to name it. Never a stored reference to a live object. */

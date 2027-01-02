@@ -24,6 +24,7 @@ import {
   readDocumentGesture,
   releaseDocumentGesture,
   resetDocumentGestures,
+  holdsDocumentGesture,
 } from '../../../hooks/document-gesture.ts';
 import type { UseRectProps } from '../../../hooks/useRect.ts';
 import { TextToolArea } from '../TextToolArea.tsx';
@@ -408,5 +409,25 @@ describe('a second finger or button during a Text press (PEWORK-2234)', () => {
     expect(h.setActiveLayer).not.toHaveBeenCalled();
     expect(h.beginTextLayerEdit).not.toHaveBeenCalled();
     expect(h.requestTextEditFocus).not.toHaveBeenCalled();
+  });
+});
+
+describe('a Text drag whose claim was taken from it', () => {
+  it.each([
+    ['move', (area: HTMLElement) => fireEvent.pointerMove(area, { pointerId: 7 })],
+    ['release', (area: HTMLElement) => fireEvent.pointerUp(area, { button: 0, pointerId: 7 })],
+  ])('answers its %s as a cancellation and leaves the successor alone', (_name, report) => {
+    const { area } = mount();
+    fireEvent.pointerDown(area, { button: 0, pointerId: 7 });
+    resetDocumentGestures();
+    const successor = { current: null };
+    claimDocumentGesture('text-box', 7, successor);
+
+    report(area);
+
+    expect(h.rectPointerMove).not.toHaveBeenCalled();
+    expect(h.rectPointerUp).not.toHaveBeenCalled();
+    expect(h.rectPointerCancel).toHaveBeenCalledTimes(1);
+    expect(holdsDocumentGesture(successor.current)).toBe(true);
   });
 });
