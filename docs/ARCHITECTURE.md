@@ -462,6 +462,33 @@ an unavailability through `acceptPaintedPresentation` (a legacy mark or repaint 
 owner's judge that also accepts a paint of a later lifetime or activation of the same element,
 since a canvas is reused from photo to photo. Until then nothing marks a canvas unavailable.
 
+**The intent of a History command.** `history-intent.ts` (dormant, pure) seals what an event
+asked for, in the tick of the event, as a frozen record of primitives: the kind (`jump` or
+`toggle`), the original row by its stable id, the lifetime it was made in (document id,
+document revision and the registry's activation epoch, with the photo the active one) and, for a
+toggle, whether the row was switched off at the event (a toggle is a flip, so it pins what the
+user saw). No row, ref or closure is kept, so a later click or render moves no pending intent.
+A panel row also says what it was rendered for: the document, its revision, the activation and
+the branch it was picked on; an event closure of another photo, revision or activation (A to B
+to A) or branch is `stale` and is never read as a command for the photo that is live now. A
+keyboard or menu event is read fresh from the live photo and says none. Every field of the ask,
+the observation and the intent is read once, so what was validated is what is judged. The command
+runs that intent (`run(label, intent)`), and `plan(intent)` resolves it against the accepted
+state read once after the Text flush: the same lifetime or it is `stale` (an A to B to A round
+trip is another activation of the same ids), never the cursor or the branch (a flush moves
+both), and the ORIGINAL row id in the timeline as it is then, or it is `missing` (pruned) and a
+toggle whose row survived but was flipped meanwhile is `stale`; never the old position, the
+nearest row or the opposite action. What cannot hold is refused before the Text draft is
+touched: the protected opening row, a timeline with a hole or a row without an id
+(`malformed`), an id that is two rows (`ambiguous`), and two refusals stricter than the Store
+and the legacy navigation, which act on them: a jump to the cursor row (`unchanged`, a no-op
+that must not commit a Text draft) and the flipped row. The plan it returns is the request
+against the five things of the accepted state that were read (the rows by reference, which is
+what the Store compares), frozen; the Store still derives the timeline itself. The wiring maps
+the refusal to its notice (the runner's plan port answers only a plan or nothing): one
+persistent runner per mounted Store authority, the owned Text flush and the activation of the
+accepted path are not in this module.
+
 Per layer: `ctx.globalAlpha = layer.opacity` and then
 `ctx.globalCompositeOperation = layer.blendMode`, both inside `drawLayer()`, then
 `ctx.filter = getLayerFilter(layer.operations)` before the draw, the string itself
