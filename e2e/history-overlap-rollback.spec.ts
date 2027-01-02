@@ -9,6 +9,10 @@ import { clickToolButton, expectToolSelected } from './helpers/toolbar-helpers';
  * PEWORK-297: an Undo or Redo that is refused, or overtaken by another one, leaves the last accepted state, on the real
  * canvas and in the History panel.
  *
+ * PEWORK-2281: History is to be first-wins: a press made while one is still pending must not change anything. Two tests
+ * below say so and FAIL while the runtime lets the newer press win. Three others still describe latest-wins, as marked;
+ * they record today's behaviour and a first-wins runtime replaces them. The whole file is not a first-wins proof.
+ *
  * Two things are forced from the page, both deterministic:
  * - a refused restore: the next staging canvas that the navigation's own draw asks for throws, once;
  * - a restore held in flight: `createImageBitmap` requests are parked until the test releases them.
@@ -153,9 +157,15 @@ async function expectAccepted(page: Page, cursor: number, rows: number, colour: 
   await expect(getRedoButton(page), step).toBeEnabled({ enabled: cursor < rows - 1 });
 }
 
-const presentationStatus = (page: Page) =>
+/** Two animation frames: what a key press queued for a microtask or the next frame has run. Later work is not seen. */
+const twoFrames = (page: Page) =>
   page.evaluate(
-    () => (window as unknown as StoreWindow).__historyStore[0].getCurrentState().durablePresentation.status
+    () =>
+      new Promise<void>((resolve) => {
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => resolve());
+        });
+      })
   );
 
 const settled = (page: Page) =>
@@ -281,6 +291,7 @@ test.describe('history navigation overlap and rollback, shipped UI', () => {
     expect(errors).toEqual([REFUSED_LOG]);
   });
 
+  // Transitional (latest-wins): this test and the next are today's behaviour, not the intended one.
   test('a second Undo that overtakes the first lands two states back', async ({ page }) => {
     const errors = consoleErrors(page);
     await threeFills(page);
@@ -426,28 +437,46 @@ test.describe('history navigation held in the compositor, seeded opening state',
     expect(errors).toEqual([REFUSED_LOG]);
   });
 
-  test('a newer Undo refused while an older one is held restores the accepted state, and the late one is dropped', async ({
+  /** What a competing press must leave alone: the History state, the parked work and the pixels on screen. */
+  const snapshot = async (page: Page) => ({
+    ...(await readState(page)),
+    parked: await parked(page),
+    colour: await canvasColour(page),
+  });
+
+  test('a second Undo pressed while one is held changes nothing, and the held one rolls back when its draw fails', async ({
     page,
   }) => {
     const errors = consoleErrors(page);
     await threeSeededFills(page);
     await holdUndoAndSwitchTool(page);
+    // Today the held Undo already shows cursor 2 before it is accepted. PEWORK-2020 keeps 3 until publication.
+    const held = await snapshot(page);
 
     await page.keyboard.press('ControlOrMeta+z');
-    await expect.poll(() => parked(page)).toEqual(['compose', 'compose']);
-    expect(await readState(page)).toMatchObject({ cursor: 1, pending: true });
+    await twoFrames(page);
+    expect(await snapshot(page)).toEqual(held);
+
+    // Still one composition. The second press was refused: nothing starts when the first one settles. A runtime that
+    // holds the press and starts it after the drain (PEWORK-2020) needs the rest of this test changed.
+    expect(await parked(page)).toEqual(['compose']);
     await failNextDraw(page);
     await hold(page, false);
-    await release(page, 'compose', 'newest');
-    await expectAccepted(page, 3, 4, BLUE, 'the newer Undo rolled back to the accepted state');
-    expect(await failedDraws(page)).toBe(1);
-
     await release(page, 'compose', 'all');
-    await expectAccepted(page, 3, 4, BLUE, 'the older Undo completed late and changed nothing');
+    await expectAccepted(page, 3, 4, BLUE, 'the held Undo rolled back');
+    expect(await failedDraws(page)).toBe(1);
+    expect(await parked(page)).toEqual([]);
+
+    // Once it has settled, the next Undo and Redo are admitted.
+    await page.keyboard.press('ControlOrMeta+z');
+    await expectAccepted(page, 2, 4, GREEN, 'a fresh Undo');
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expectAccepted(page, 3, 4, BLUE, 'a fresh Redo');
     await expectLayersDrawable(page, 3, 5, BLUE);
     expect(errors).toEqual([REFUSED_LOG]);
   });
 
+  // Transitional (latest-wins): today's behaviour, not the intended one.
   test('a newer Undo accepted while an older one is held is not repainted by the late one', async ({ page }) => {
     const errors = consoleErrors(page);
     await threeSeededFills(page);
@@ -461,7 +490,9 @@ test.describe('history navigation held in the compositor, seeded opening state',
     expect(errors).toEqual([]);
   });
 
-  test('a background presentation landing during a held Redo keeps the rollback pixels drawable', async ({ page }) => {
+  test('a Redo pressed while an earlier composition is pending changes nothing, and a later refused Redo rolls back', async ({
+    page,
+  }) => {
     const errors = consoleErrors(page);
     // States: 0 opened with a red top layer, 1 that layer hidden (white).
     await seedDocument(page, '#ff0000');
@@ -485,18 +516,26 @@ test.describe('history navigation held in the compositor, seeded opening state',
     await page.keyboard.press('z');
     await settled(page);
 
+    // The hide's composition is still out, so this press must start no second one and change nothing.
+    const before = await snapshot(page);
+    expect(before.parked).toEqual(['compose']);
     await hold(page, true);
     await page.keyboard.press('ControlOrMeta+Shift+z');
-    await expect.poll(() => parked(page)).toEqual(['compose', 'compose']);
+    await twoFrames(page);
+    expect(await snapshot(page)).toEqual(before);
+
     await hold(page, false);
-    await release(page, 'compose', 'oldest');
-    // The late presentation was accepted while the Redo is still held, which is when bitmaps get retired.
-    await expect.poll(() => presentationStatus(page)).toBe('durable');
-    expect(await readState(page)).toMatchObject({ cursor: 1, pending: true, closedRasters: 0 });
-    await failNextDraw(page);
     await release(page, 'compose', 'all');
-    await expectAccepted(page, 0, 2, RED, 'the held Redo rolled back');
-    expect(await failedDraws(page)).toBe(2);
+    await expect.poll(() => parked(page)).toEqual([]);
+    await twoFrames(page);
+    // This pins a refusal. A runtime that holds the press and starts it once after the drain (PEWORK-2020) would be at
+    // cursor 1 here, and needs the rest of this test changed. The older check that a presentation landing during a held
+    // Redo keeps the rollback pixels drawable is gone: under first-wins no Redo is held then.
+    await expectAccepted(page, 0, 2, RED, 'after the earlier composition drained');
+    await failNextDraw(page);
+    await page.keyboard.press('ControlOrMeta+Shift+z');
+    await expect.poll(() => failedDraws(page)).toBe(2);
+    await expectAccepted(page, 0, 2, RED, 'the refused Redo rolled back');
 
     // Editing at state 0 drops the redo state, so the hide takes its place.
     await expectLayersDrawable(page, 0, 2, RED);
