@@ -1,0 +1,294 @@
+/**
+ * Deleting a layer is authorised for the exact layer a row showed. Neither a confirmation nor an Alt-click or a drop on
+ * the trash may remove whatever holds that id by now, and a request a render has shown to be stale does not come back
+ * (PEWORK-2365).
+ *
+ * The stale schedules are made with one `act`: the real Store accepts the replacement, and the event reaches the control
+ * that is still on screen.
+ */
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { useEffect } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createMockImageBitmap } from '@/__tests__/fixtures/canvas.ts';
+import { createMockLayer } from '@/__tests__/fixtures/layer.ts';
+import type { Layer, LayersRecord } from '@/contexts/layer-types.ts';
+import { StoreProvider, useStore } from '@/contexts/StoreContext.tsx';
+import { useHistory } from '@/contexts/useHistory.ts';
+import { resetDocumentGestures } from '@/hooks/document-gesture.ts';
+import { OPEN_DOCUMENT_ACTION, REMOVE_ACTION } from '@/util/constants.ts';
+import LayersTab from '../LayersTab.tsx';
+
+const tool = vi.hoisted(() => ({ args: {} as Record<string, unknown> }));
+vi.mock('@/contexts/useCurrentTool.tsx', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/contexts/useCurrentTool.tsx')>()),
+  useCurrentTool: () => ({
+    toolArgs: tool.args,
+    getToolArgs: () => tool.args,
+    setToolArgs: () => undefined,
+    requestTextEditFocus: () => undefined,
+  }),
+}));
+
+const removal = vi.hoisted(() => vi.fn());
+vi.mock('@/contexts/useLayer.ts', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/contexts/useLayer.ts')>();
+  return {
+    ...real,
+    useLayers: () => {
+      const layers = real.useLayers();
+      return {
+        ...layers,
+        removeLayer: (...args: Parameters<typeof layers.removeLayer>) => {
+          removal(...args);
+          return layers.removeLayer(...args);
+        },
+      };
+    },
+  };
+});
+
+const size = { width: 80, height: 60 };
+const frame = { x: 0, y: 0, ...size };
+
+let editor: {
+  store: ReturnType<typeof useStore>[0];
+  dispatch: ReturnType<typeof useStore>[1];
+  history: ReturnType<typeof useHistory>;
+};
+function Harness() {
+  const [store, dispatch] = useStore();
+  const history = useHistory();
+  useEffect(() => {
+    editor = { store, dispatch, history };
+  });
+  return <LayersTab />;
+}
+
+const live = () => editor.store.getCurrentState();
+
+const layer = (id: string, order: number, color: string): Layer => ({
+  ...createMockLayer({ id, name: id, order, isBedrock: false, pos: frame }),
+  bitmap: createMockImageBitmap(size.width, size.height),
+  source: { kind: 'blank', color, opacity: 1, isBedrock: false, pos: frame },
+});
+
+function load(documentId: string, layers: LayersRecord) {
+  editor.dispatch({
+    type: 'REPLACE_DOCUMENT',
+    payload: {
+      documentId,
+      history: [
+        { id: 'open', actionName: OPEN_DOCUMENT_ACTION, layerId: 'a', documentSource: { layers, size, frame } },
+      ],
+      historyIndex: 0,
+      updates: { layers, activeLayerId: 'a', hasImage: true, totalSize: size, documentFrame: frame, fileName: 'a.png' },
+    },
+  });
+}
+
+let view: ReturnType<typeof render>;
+function open() {
+  view = render(
+    <StoreProvider>
+      <Harness />
+    </StoreProvider>
+  );
+  act(() => load('doc-delete', { a: layer('a', 1, '#ff0000'), b: layer('b', 0, '#0000ff') }));
+}
+
+const replaceLayers = (layers: LayersRecord) => editor.dispatch({ type: 'SET_LAYERS', payload: layers });
+/** Another object under the id `a`, in the same document and revision. */
+const replaceA = () => replaceLayers({ ...live().layers, a: layer('a', 1, '#00ff00') });
+
+const trash = () => screen.getByTestId('layers-delete-active-button');
+const dialog = () => screen.queryByTestId('confirm-dialog');
+const confirmButton = () => screen.getByTestId('confirm-dialog-confirm-button');
+const row = (name: string) =>
+  screen
+    .getByText(name, { selector: '[data-testid="layer-name"]' })
+    .closest('li')!
+    .querySelector<HTMLElement>('[data-testid="layer-row-content"]')!;
+const transfer = () => ({ setData: vi.fn(), setDragImage: vi.fn(), effectAllowed: '', dropEffect: '' });
+
+/** Starts each direct removal of `a`, and returns what finishes it. */
+const DIRECT = [
+  ['an Alt-click on the trash', () => () => fireEvent.click(trash(), { altKey: true })],
+  [
+    'a drop on the trash',
+    () => {
+      const dataTransfer = transfer();
+      fireEvent.dragStart(row('a'), { dataTransfer });
+      fireEvent.dragOver(trash(), { dataTransfer });
+      return () => fireEvent.drop(trash(), { dataTransfer });
+    },
+  ],
+  [
+    'a pen drag to the trash',
+    () => {
+      const node = row('a');
+      Object.assign(node, { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn() });
+      Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => trash() });
+      const pen = { pointerType: 'pen', pointerId: 3 };
+      fireEvent.pointerDown(node, { ...pen, clientX: 0, clientY: 0 });
+      fireEvent.pointerMove(node, { ...pen, clientX: 40, clientY: 40 });
+      return () => fireEvent.pointerUp(node, { ...pen, clientX: 40, clientY: 40 });
+    },
+  ],
+] as const;
+
+/** Runs `use` after `makeStale` and before React renders, and proves that nothing was removed or recorded. */
+function useStale(makeStale: () => void, use: () => void) {
+  act(() => {
+    makeStale();
+    const before = live();
+    const bitmaps = Object.values(before.layers).map((entry) => entry.bitmap);
+    use();
+    expect(removal).not.toHaveBeenCalled();
+    expect(live().layers).toBe(before.layers);
+    expect(live().history).toBe(before.history);
+    expect(live().hasUnsavedChanges).toBe(before.hasUnsavedChanges);
+    expect(Object.values(live().layers).map((entry) => entry.bitmap)).toEqual(bitmaps);
+    bitmaps.forEach((bitmap) => expect((bitmap as ImageBitmap).close).not.toHaveBeenCalled());
+  });
+}
+
+beforeEach(() => {
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  tool.args = { toolName: 'move' };
+});
+
+afterEach(() => {
+  cleanup();
+  resetDocumentGestures();
+  Reflect.deleteProperty(document, 'elementFromPoint');
+  removal.mockReset();
+  vi.restoreAllMocks();
+});
+
+describe('a control that is older than the accepted layer', () => {
+  it('does not remove the replacement when the old prompt is confirmed', () => {
+    open();
+    fireEvent.click(trash());
+    const confirm = confirmButton();
+    useStale(replaceA, () => fireEvent.click(confirm));
+    expect(dialog()).toBeNull();
+  });
+
+  it.each(DIRECT)('removes nothing on %s', (_, start) => {
+    open();
+    const finish = start();
+    useStale(replaceA, finish);
+  });
+
+  it('asks nothing on a plain click on the trash', () => {
+    open();
+    useStale(replaceA, () => fireEvent.click(trash()));
+    expect(dialog()).toBeNull();
+  });
+});
+
+describe('a prompt that a render shows to be stale', () => {
+  it('does not come back when the original layer object is restored', () => {
+    open();
+    const original = live().layers;
+    fireEvent.click(trash());
+    act(() => replaceA());
+    expect(dialog()).toBeNull();
+    act(() => replaceLayers(original));
+    expect(live().layers.a).toBe(original.a);
+    expect(dialog()).toBeNull();
+    expect(removal).not.toHaveBeenCalled();
+  });
+
+  it('is dropped when the document is replaced under the same id and the same layer objects', () => {
+    open();
+    const layers = live().layers;
+    const revision = live().documentRevision;
+    fireEvent.click(trash());
+    act(() => load('doc-delete', layers));
+    expect(live().documentRevision).not.toBe(revision);
+    expect(live().layers.a).toBe(layers.a);
+    expect(dialog()).toBeNull();
+  });
+
+  it('is dropped when the layer is locked', () => {
+    open();
+    const original = live().layers;
+    fireEvent.click(trash());
+    act(() => replaceLayers({ ...original, a: { ...original.a!, locked: true } }));
+    expect(dialog()).toBeNull();
+    act(() => replaceLayers(original));
+    expect(dialog()).toBeNull();
+  });
+
+  it('is dropped when the text of the layer starts being edited', () => {
+    open();
+    fireEvent.click(trash());
+    tool.args = { toolName: 'text', rect: { x1: 0, y1: 0, x2: 80, y2: 60 }, editingLayerId: 'a' };
+    view.rerender(
+      <StoreProvider>
+        <Harness />
+      </StoreProvider>
+    );
+    expect(dialog()).toBeNull();
+    tool.args = { toolName: 'move' };
+    view.rerender(
+      <StoreProvider>
+        <Harness />
+      </StoreProvider>
+    );
+    expect(dialog()).toBeNull();
+    expect(removal).not.toHaveBeenCalled();
+  });
+});
+
+describe('a control that shows the accepted layer', () => {
+  it('removes exactly that layer on confirmation, as one History entry that Undo reverses', async () => {
+    open();
+    const { a } = live().layers;
+    const entries = live().history.length;
+    fireEvent.click(trash());
+    fireEvent.click(confirmButton());
+    expect(removal).toHaveBeenCalledExactlyOnceWith('a');
+    expect(Object.keys(live().layers)).toEqual(['b']);
+    expect(live().history).toHaveLength(entries + 1);
+    expect(live().history.at(-1)).toMatchObject({ actionName: REMOVE_ACTION, layerId: 'a' });
+
+    await act(async () => {
+      await editor.history.undo();
+    });
+    expect(Object.keys(live().layers).sort()).toEqual(['a', 'b']);
+    expect(live().layers.a).toMatchObject({ name: a!.name, order: a!.order, source: a!.source, pos: a!.pos });
+  });
+
+  it.each(DIRECT)('removes it on %s', (_, start) => {
+    open();
+    const finish = start();
+    act(() => void finish());
+    expect(removal).toHaveBeenCalledExactlyOnceWith('a');
+    expect(Object.keys(live().layers)).toEqual(['b']);
+    expect(dialog()).toBeNull();
+  });
+
+  it('removes the replacement when it is asked for again from the row that shows it', () => {
+    open();
+    fireEvent.click(trash());
+    act(() => replaceA());
+    fireEvent.click(trash());
+    fireEvent.click(confirmButton());
+    expect(removal).toHaveBeenCalledExactlyOnceWith('a');
+    expect(Object.keys(live().layers)).toEqual(['b']);
+  });
+
+  it('keeps the layer and returns focus to the trash button on Cancel', () => {
+    open();
+    trash().focus();
+    fireEvent.click(trash());
+    fireEvent.click(screen.getByTestId('confirm-dialog-cancel-button'));
+    expect(dialog()).toBeNull();
+    expect(removal).not.toHaveBeenCalled();
+    expect(Object.keys(live().layers).sort()).toEqual(['a', 'b']);
+    expect(document.activeElement).toBe(trash());
+  });
+});

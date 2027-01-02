@@ -30,6 +30,8 @@ import LayerThumbnail from './LayerThumbnail.tsx';
 import { useLayerPercentGesture } from './useLayerPercentGesture.ts';
 
 type UpdateLayer = ReturnType<typeof useLayers>['updateLayer'];
+/** A layer as a row showed it: the exact object, its document and that document's replacement revision. */
+type AcceptedRow = { documentId: string; documentRevision: number; layer: Layer };
 
 const ARRANGE_LAYER_COMMANDS = [
   ['bring-to-front', 'Bring to Front'],
@@ -322,8 +324,19 @@ function LayerOpacityControl({ layer, updateLayer, textEditActive }: LayerOpacit
 }
 
 export default function LayersTab() {
-  const [{ documentId, layers, activeLayerId, documentFrame, totalSize, previewLayers, hasImage, getCurrentState }] =
-    useStore();
+  const [
+    {
+      documentId,
+      documentRevision,
+      layers,
+      activeLayerId,
+      documentFrame,
+      totalSize,
+      previewLayers,
+      hasImage,
+      getCurrentState,
+    },
+  ] = useStore();
   const {
     toggleVisibility,
     removeLayer,
@@ -352,10 +365,18 @@ export default function LayersTab() {
   const [isOverTrash, setIsOverTrash] = useState(false);
 
   const [editingLayerId, setEditingLayerId] = useState<LayerId | null>(null);
-  const [pendingDelete, setPendingDelete] = useState<{ id: LayerId; layer: Layer } | null>(null);
+  const [pendingDelete, setPendingDelete] = useState<AcceptedRow | null>(null);
   const layersPanelRef = useRef<HTMLDivElement>(null);
-  const pendingDeleteLayer =
-    pendingDelete && layers[pendingDelete.id] === pendingDelete.layer ? pendingDelete.layer : null;
+  // A request a render shows to be stale is dropped for good, so that the layer coming back cannot reopen it.
+  if (
+    pendingDelete &&
+    (pendingDelete.documentId !== documentId ||
+      pendingDelete.documentRevision !== documentRevision ||
+      layers[pendingDelete.layer.id] !== pendingDelete.layer ||
+      textEditingLayerId === pendingDelete.layer.id)
+  ) {
+    setPendingDelete(null);
+  }
 
   const canReorderLayer = (layerId: LayerId | null): layerId is LayerId =>
     isMovableLayer(layerId) && editingLayerId !== layerId;
@@ -581,22 +602,33 @@ export default function LayersTab() {
     }, 200);
   }
 
+  /** Whether the Store still holds exactly what a row showed, which it can stop doing before React renders again. */
+  const isAcceptedRow = (row: AcceptedRow) => {
+    const live = getCurrentState();
+    return (
+      live.documentRevision === row.documentRevision && getLiveLayer(live, row.documentId, row.layer.id) === row.layer
+    );
+  };
+
+  const canRemoveRow = (row: AcceptedRow) =>
+    isAcceptedRow(row) && !row.layer.locked && textEditingLayerId !== row.layer.id;
+
   function requestLayerRemoval(layerId: LayerId, skipConfirmation = false) {
     const layer = layers[layerId];
-    if (!layer || layer.locked || textEditingLayerId === layerId) return;
+    if (!layer) return;
+    const row = { documentId, documentRevision, layer };
+    if (!canRemoveRow(row)) return;
     if (skipConfirmation) {
       removeLayer(layerId);
       return;
     }
-    setPendingDelete({ id: layerId, layer });
+    setPendingDelete(row);
   }
 
   function confirmLayerRemoval() {
     const request = pendingDelete;
     setPendingDelete(null);
-    if (request && layers[request.id] === request.layer && !request.layer.locked && textEditingLayerId !== request.id) {
-      removeLayer(request.id);
-    }
+    if (request && canRemoveRow(request)) removeLayer(request.layer.id);
   }
 
   function handleNameChange(layerId: LayerId, newName: string, labelNode: HTMLElement) {
@@ -1173,10 +1205,10 @@ export default function LayersTab() {
         </button>
       </div>
 
-      {pendingDelete && pendingDeleteLayer && (
+      {pendingDelete && (
         <ConfirmDialog
           title="Delete Layer?"
-          message={`Are you sure you want to delete "${pendingDeleteLayer.name}"?`}
+          message={`Are you sure you want to delete "${pendingDelete.layer.name}"?`}
           confirmLabel="Delete"
           onConfirm={confirmLayerRemoval}
           onCancel={() => setPendingDelete(null)}
